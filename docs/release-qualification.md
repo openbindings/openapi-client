@@ -23,9 +23,10 @@ From the repository root, with the documented toolchain:
 python3 rust/qualification/verify.py
 ```
 
-The existing runner checks formatting, lint, `cargo test --locked --workspace`,
-two native fixture inventories, the dynamic example, a packaged core consumer
-across Serde feature graphs and a native companion package consumer. See
+The existing runner checks dependency requirements, formatting, lint,
+`cargo test --locked --workspace`, two native fixture inventories, the dynamic
+example, a packaged core consumer across Serde feature graphs and a native
+companion package consumer; packaged consumers start from the qualified lock. See
 [Rust verification](../rust/README.md) for prerequisites and commands. Native
 CI exercises Linux, macOS and Windows. Host CI builds the qualification bridge
 and runs real Chromium and local workerd probes. Those probes are qualification
