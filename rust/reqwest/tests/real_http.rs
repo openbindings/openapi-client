@@ -105,6 +105,35 @@ async fn execute(
 }
 
 #[tokio::test]
+async fn accept_encoding_defaults_to_identity_only_when_absent() {
+    let client = Client::new().unwrap();
+    for (supplied, expected) in [
+        (None, "identity"),
+        (Some("gzip, br"), "gzip, br"),
+        (Some(""), ""),
+    ] {
+        let (origin, server) = one_reply(response("200 OK", "", b"{}")).await;
+        let doc = document(&origin, 4096, false);
+        let op = doc.operation_id("run").unwrap();
+        let mut request = op.request().parameter(ParameterLocation::Path, "id", &"a");
+        if let Some(value) = supplied {
+            request = request.header(Header::new("aCCept-EnCoding", value.as_bytes()));
+        }
+        assert_eq!(client.send(request).await.status(), Some(200));
+
+        let received = server.await.unwrap();
+        let values: Vec<_> = received
+            .head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+            .map(|(_, value)| value.trim())
+            .collect();
+        assert_eq!(values, [expected]);
+    }
+}
+
+#[tokio::test]
 async fn configured_auth_exact_body_and_explicit_server_close() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

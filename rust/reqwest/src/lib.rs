@@ -341,6 +341,10 @@ fn backend_request(prepared: &PreparedRequest) -> Result<reqwest::Request, &'sta
         value.set_sensitive(header.is_sensitive());
         request.headers_mut().append(name, value);
     }
+    request
+        .headers_mut()
+        .entry(reqwest::header::ACCEPT_ENCODING)
+        .or_insert(reqwest::header::HeaderValue::from_static("identity"));
     Ok(request)
 }
 
@@ -363,6 +367,34 @@ fn request_error(error: &reqwest::Error) -> &'static str {
         "connection or TLS establishment failed"
     } else {
         "request dispatch failed"
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+    use dynamic_openapi_client::{Document, Limits};
+
+    #[test]
+    fn backend_request_defaults_accept_encoding_to_identity() {
+        let doc = Document::parse(
+            br#"{
+                "openapi": "3.1.0",
+                "info": {"title": "test", "version": "1"},
+                "servers": [{"url": "http://example.test"}],
+                "paths": {"/": {"get": {"operationId": "read", "responses": {"200": {"description": "ok"}}}}}
+            }"#,
+            None,
+            Limits::default(),
+        )
+        .unwrap();
+        let op = doc.operation_id("read").unwrap();
+        let prepared = op.request().prepare().unwrap();
+        let request = backend_request(&prepared).unwrap();
+        assert_eq!(
+            request.headers().get(reqwest::header::ACCEPT_ENCODING),
+            Some(&reqwest::header::HeaderValue::from_static("identity"))
+        );
     }
 }
 
