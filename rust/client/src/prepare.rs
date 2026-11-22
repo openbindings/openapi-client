@@ -80,6 +80,8 @@ pub(crate) struct Selection {
     pub server: Option<usize>,
     /// Server-variable overrides; values are checked after substitution.
     pub variables: BTreeMap<String, String>,
+    /// Caller base URL replacing the effective servers; no server or variable is then elected.
+    pub base_url: Option<String>,
     /// Exact concrete request media spelling (surrounding whitespace is trimmed).
     /// None selects a unique concrete declaration compatible with the supplied body.
     pub media: Option<String>,
@@ -1153,6 +1155,25 @@ impl Operation {
             .collect()
     }
     fn choose_target(&self, selection: &Selection) -> Result<String, Diagnostic> {
+        if let Some(base) = &selection.base_url {
+            // The base URL replaces the effective servers, leaving none to elect.
+            if let Some(index) = selection.server {
+                return Err(Diagnostic::new(Code::InvalidSelection).election(
+                    SelectionKind::Server,
+                    Some(index),
+                    None,
+                ));
+            }
+            if let Some(name) = selection.variables.keys().next() {
+                return Err(Diagnostic::new(Code::InvalidSelection).election(
+                    SelectionKind::ServerVariable,
+                    None,
+                    Some(name.clone()),
+                ));
+            }
+            return uri::base_target(base)
+                .map_err(|e| e.election(SelectionKind::BaseUrl, None, None));
+        }
         let root = self.store.json.root();
         if self.store.edition.clone()? != Edition::Swagger20 {
             let servers = self.inspect().servers;
@@ -2352,7 +2373,10 @@ fn admit_input(input: &Input, limits: &Limits) -> Result<(), Diagnostic> {
         add(k.len())?;
         add(v.len())?;
     }
-    if let Some(s) = &input.selection.media {
+    for s in [&input.selection.media, &input.selection.base_url]
+        .into_iter()
+        .flatten()
+    {
         add(s.len())?;
     }
     for (k, c) in &input.credentials {
@@ -3355,6 +3379,7 @@ impl std::fmt::Debug for Selection {
             .field("security", &self.security)
             .field("variable_count", &self.variables.len())
             .field("has_media", &self.media.is_some())
+            .field("has_base_url", &self.base_url.is_some())
             .finish()
     }
 }

@@ -89,6 +89,11 @@ Multiple usable servers, compatible media or security alternatives require
 `.server(index)`, `.media(concrete_type)` or `.security(index)`. Credentials
 are supplied by scheme and permitted origins; they never elect a security
 alternative. These election and credential rules are client policies.
+To call a deployment the document does not list, such as staging, replace the
+effective servers with `.base_url("https://staging.example/v2")`: one absolute
+`http` or `https` URL without userinfo, query or fragment. The operation path is
+appended to it, credential origins and redirects are checked against it, and
+`.server` or `.server_variable` alongside it refuse.
 Configure shared credentials, deadlines and TLS roots in the
 [native companion](../reqwest/README.md). For named forms and finite uploads,
 use [forms](FORMS.md). Custom transports use the [host reference](HOSTS.md).

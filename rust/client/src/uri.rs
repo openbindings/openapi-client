@@ -177,6 +177,17 @@ pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, 
     origin(&resolved)?;
     Ok(resolved)
 }
+/// A caller's base URL, refused unless absolute, then checked as an absolute server URL.
+pub(crate) fn base_target(base: &str) -> Result<String, Diagnostic> {
+    if UriRef::parse(base)
+        .map_err(|_| invalid())?
+        .scheme()
+        .is_none()
+    {
+        return Err(invalid());
+    }
+    server_target(base, None)
+}
 pub(crate) fn percent_decode(value: &str) -> Result<String, Diagnostic> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

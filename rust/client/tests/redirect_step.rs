@@ -709,3 +709,43 @@ fn each_hop_is_a_separate_admitted_call_and_the_step_never_sends() {
     assert_eq!(derived.response_admission(), original.response_admission());
     assert_eq!(derived.operation().id(), original.operation().id());
 }
+
+#[test]
+fn a_base_url_decides_which_redirects_keep_credentials() {
+    let document = parse(Limits::default());
+    let staging = "https://staging.example";
+    let request = request(&document, "secured")
+        .base_url("https://staging.example/v2")
+        .json(&serde_json::json!({"a": 1}))
+        .credential("bearer", Credential::bearer("TOKEN", vec![staging.into()]))
+        .credential("key", Credential::api_key("KEY", vec![staging.into()]))
+        .credential(
+            "session",
+            Credential::api_key("SESSION", vec![staging.into()]),
+        )
+        .credential(
+            "header",
+            Credential::api_key("HEADER-KEY", vec![staging.into()]),
+        )
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        request.target(),
+        "https://staging.example/v2/items/alpha?api_key=KEY"
+    );
+    let same = next(&request, 307, "/v2/moved");
+    assert_eq!(
+        same.target(),
+        "https://staging.example/v2/moved?api_key=KEY"
+    );
+    assert_eq!(
+        value(&same, "authorization"),
+        Some(b"Bearer TOKEN".as_slice())
+    );
+    // The document's own server is another origin once a base URL replaces it.
+    let other = next(&request, 307, "https://api.example/v1/items/alpha");
+    assert_eq!(other.target(), "https://api.example/v1/items/alpha");
+    assert_eq!(value(&other, "authorization"), None);
+    assert_eq!(value(&other, "x-api-key"), None);
+    assert_eq!(value(&other, "cookie"), None);
+}

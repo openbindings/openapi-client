@@ -30,7 +30,8 @@ The [Rust API guide](../rust/client/README.md) documents the actual surface:
   `parameter_exact` and `json_exact` retain `exact::Value` handles for exact data;
   `form_fields` accepts explicit `form::FormField` value/exact/part/parts inputs.
   `prepare()` returns a `transport::PreparedRequest` or a `Diagnostic`.
-- Use `server`, `media`, `security` and `server_variable` for explicit elections.
+- Use `server`, `media`, `security` and `server_variable` for explicit elections,
+  or `base_url` to replace the effective servers with an absolute URL of your own.
   Supply credentials with `Credential::bearer(token, origins)`,
   `basic(username, password, origins)` or `api_key(value, origins)`, then
   `credential(scheme, credential)`. Constructors require an explicit origin list.

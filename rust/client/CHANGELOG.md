@@ -1,5 +1,12 @@
 # Unreleased (0.0.0)
 
+- Add `RequestBuilder::base_url`, which replaces an operation's effective
+  servers with one absolute http or https URL without userinfo, query or
+  fragment, such as a staging deployment. The request target, credential
+  origins and the redirect step's origin checks use it; `server` and
+  `server_variable` refuse alongside it. Add `SelectionKind::BaseUrl` for its
+  diagnostics; exhaustive matches need an added arm.
+
 - Apply the schemes of a security alternative in ascending order of scheme name,
   so two query or two cookie API keys are written in that order rather than in
   the requirement object's member order. Parameters keep their effective order:

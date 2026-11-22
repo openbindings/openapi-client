@@ -318,3 +318,204 @@ fn security_alternatives_require_an_election_independent_of_credentials() {
         assert_eq!(request.headers()[0].value(), b"synthetic");
     }
 }
+
+fn base_url_document(source: Json) -> Document {
+    Document::parse(source.to_string(), None, Limits::default()).unwrap()
+}
+
+#[test]
+fn a_base_url_replaces_the_effective_servers() {
+    let path_item = json!({"get": {
+        "operationId": "call",
+        "parameters": [
+            {"name": "id", "in": "path", "required": true, "schema": {}},
+            {"name": "q", "in": "query", "schema": {}}
+        ],
+        "security": [{"key": []}]
+    }});
+    let schemes = json!({"key": {"type": "apiKey", "in": "query", "name": "api_key"}});
+    // Two templated servers, one with a variable the base URL never needs.
+    let modern = base_url_document(json!({
+        "openapi": "3.1.2",
+        "servers": [
+            {"url": "https://{region}.api.example/v1", "variables": {"region": {"default": "eu"}}},
+            {"url": "https://backup.api.example/v1"}
+        ],
+        "paths": {"/items/{id}": path_item},
+        "components": {"securitySchemes": schemes}
+    }));
+    // No servers and no retrieval base: the protocol default cannot be resolved.
+    let unresolved = base_url_document(json!({
+        "openapi": "3.1.2",
+        "paths": {"/items/{id}": path_item},
+        "components": {"securitySchemes": schemes}
+    }));
+    let legacy = base_url_document(json!({
+        "swagger": "2.0",
+        "host": "api.example",
+        "basePath": "/v1",
+        "schemes": ["https", "http"],
+        "paths": {"/items/{id}": {"get": {
+            "operationId": "call",
+            "parameters": [
+                {"name": "id", "in": "path", "required": true, "type": "string"},
+                {"name": "q", "in": "query", "type": "string"}
+            ],
+            "security": [{"key": []}]
+        }}},
+        "securityDefinitions": schemes
+    }));
+    for document in [&modern, &unresolved, &legacy] {
+        let operation = document.operation_id("call").unwrap();
+        let call = |base: &str, origin: &str| {
+            operation
+                .request()
+                .base_url(base)
+                .parameter(ParameterLocation::Path, "id", &7)
+                .parameter(ParameterLocation::Query, "q", &"x")
+                .credential("key", Credential::api_key("K", vec![origin.into()]))
+                .prepare()
+        };
+        for (base, target) in [
+            (
+                "https://staging.example/v2",
+                "https://staging.example/v2/items/7?q=x&api_key=K",
+            ),
+            (
+                "https://staging.example/v2/",
+                "https://staging.example/v2/items/7?q=x&api_key=K",
+            ),
+            (
+                "https://staging.example",
+                "https://staging.example/items/7?q=x&api_key=K",
+            ),
+            (
+                "https://staging.example/a/../v2",
+                "https://staging.example/v2/items/7?q=x&api_key=K",
+            ),
+        ] {
+            assert_eq!(
+                call(base, "https://staging.example").unwrap().target(),
+                target
+            );
+        }
+        let request = call("http://127.0.0.1:8080/", "http://127.0.0.1:8080").unwrap();
+        assert_eq!(
+            request.target(),
+            "http://127.0.0.1:8080/items/7?q=x&api_key=K"
+        );
+        // Credential origins are checked against the base URL, not the document's servers.
+        let error = call("https://staging.example/v2", "https://api.example").unwrap_err();
+        assert_eq!(error.code(), Code::CredentialOrigin);
+    }
+}
+
+#[test]
+fn a_base_url_must_be_an_absolute_http_url_without_userinfo_query_or_fragment() {
+    let document = base_url_document(json!({
+        "openapi": "3.1.2",
+        "servers": [{"url": "https://api.example"}],
+        "paths": {"/": {"get": {"operationId": "call"}}}
+    }));
+    let operation = document.operation_id("call").unwrap();
+    for base in [
+        "",
+        "/v2",
+        "staging.example/v2",
+        "//staging.example/v2",
+        "ftp://staging.example",
+        "wss://staging.example",
+        "https://user@staging.example",
+        "https://user:pass@staging.example",
+        "https://staging.example/v2?key=value",
+        "https://staging.example/v2?",
+        "https://staging.example/v2#part",
+        "https:///v2",
+        "https://staging.example:99999",
+        "https://{region}.example",
+        "https://staging example",
+    ] {
+        let error = operation.request().base_url(base).prepare().unwrap_err();
+        assert_eq!(error.code(), Code::InvalidDestination, "{base:?}");
+        assert!(
+            matches!(
+                error.context(),
+                Some(DiagnosticContext::Selection {
+                    kind: SelectionKind::BaseUrl,
+                    index: None,
+                    key: None
+                })
+            ),
+            "{base:?}"
+        );
+    }
+}
+
+#[test]
+fn a_base_url_leaves_no_server_to_elect() {
+    let document = base_url_document(json!({
+        "openapi": "3.1.2",
+        "servers": [{"url": "https://{host}", "variables": {"host": {"default": "api.example"}}}],
+        "paths": {"/": {"get": {"operationId": "call"}}}
+    }));
+    let operation = document.operation_id("call").unwrap();
+    let base = "https://staging.example";
+    let error = operation
+        .request()
+        .base_url(base)
+        .server(0)
+        .prepare()
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidSelection);
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Selection(SelectionKind::Server))
+    );
+    assert!(matches!(
+        error.context(),
+        Some(DiagnosticContext::Selection {
+            kind: SelectionKind::Server,
+            index: Some(0),
+            ..
+        })
+    ));
+    let error = operation
+        .request()
+        .server_variable("host", "other.example")
+        .base_url(base)
+        .prepare()
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidSelection);
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Selection(SelectionKind::ServerVariable))
+    );
+    assert!(matches!(
+        error.context(),
+        Some(DiagnosticContext::Selection {
+            kind: SelectionKind::ServerVariable,
+            key: Some(key),
+            ..
+        }) if key == "host"
+    ));
+    let error = operation
+        .request()
+        .base_url(base)
+        .base_url(base)
+        .prepare()
+        .unwrap_err();
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::DuplicateAssignment {
+            first_assignment: 0,
+            repeated_assignment: 1
+        })
+    );
+    assert!(matches!(
+        error.context(),
+        Some(DiagnosticContext::Selection {
+            kind: SelectionKind::BaseUrl,
+            ..
+        })
+    ));
+}

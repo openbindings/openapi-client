@@ -41,9 +41,9 @@ Evidence: [Host contract](../rust/client/HOSTS.md), [replay tests](../rust/clien
 
 Automatic server election accepts exactly one usable effective server. Multiple usable servers produce `AmbiguousSelection`; authored order is not a tie-breaker.
 
-Configuration: Use builder `server(index)` and `server_variable(name, value)` setters. The automatic election rule is fixed.
+Configuration: Use builder `server(index)` and `server_variable(name, value)` setters, or replace the effective servers with `base_url(url)`, an absolute http or https URL without userinfo, query or fragment that every origin check then uses; `base_url` refuses alongside the other two. The automatic election rule is fixed.
 
-Evidence: [Selection and server implementation](../rust/client/src/prepare.rs) (`choose_server`), [selection recovery tests](../rust/client/tests/quality_repairs.rs) (`r09_corrective_input_selection_and_limits`).
+Evidence: [Selection and server implementation](../rust/client/src/prepare.rs) (`choose_server`), [selection recovery tests](../rust/client/tests/quality_repairs.rs) (`r09_corrective_input_selection_and_limits`), [base URL tests](../rust/client/tests/preparation_policy.rs) (`a_base_url_replaces_the_effective_servers`, `a_base_url_must_be_an_absolute_http_url_without_userinfo_query_or_fragment`, `a_base_url_leaves_no_server_to_elect`).
 
 ## P05
 
@@ -194,7 +194,7 @@ contract. Applications can require Complete upload explicitly. See matrix R01/R0
 Resolve and expand the server, then append the complete operation path. At a
 slash/slash boundary remove exactly one final server slash; preserve all other
 repeated/trailing slashes. OpenAPI specifies appending without fixing those bytes.
-This is client policy, configurable only through server/variable election. See B01.
+This is client policy, configurable only through server/variable election or a base URL. See B01.
 
 ## CP25: Explicit redirect step
 
