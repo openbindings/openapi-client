@@ -335,7 +335,8 @@ pub struct ResponseDescription {
     /// their original values remain accessible through `declaration`.
     pub media: Vec<crate::inspect::MediaDescription>,
 }
-/// One effective target choice. Swagger components become a URL template without source rewriting.
+/// One effective target choice, from `Operation::servers`. Swagger components become a
+/// URL template without source rewriting.
 #[derive(Clone, Debug)]
 pub struct ServerDescription {
     /// Effective URL or URL template before variable substitution.
@@ -429,8 +430,6 @@ pub struct EffectiveOperationDescription {
     pub operation_id: Option<String>,
     /// Effective non-body parameter declarations.
     pub parameters: Vec<Parameter>,
-    /// Effective target choices, in election order.
-    pub servers: Vec<ServerDescription>,
     /// Effective logical body; ignored edition-specific body declarations are absent here.
     pub request_body: Option<crate::inspect::RequestBodyDescription>,
     /// Effective status and representation declarations.
@@ -1206,8 +1205,9 @@ impl Operation {
             _ => Err(root.error(Code::AmbiguousSelection)),
         }
     }
-    /// Inspect effective edition-independent inputs, target choices, representations and security.
-    /// This performs no request preparation, credential acquisition or schema evaluation.
+    /// Inspect effective edition-independent inputs, representations and security.
+    /// Target choices are separate: see `servers`. This performs no request preparation,
+    /// credential acquisition or schema evaluation.
     /// Newly copied strings, entries and declaration/reference work have per-construction
     /// budgets controlled by document_bytes, nodes and descriptor_work respectively.
     /// Each reference chain is independently bounded by reference_steps.
@@ -1221,6 +1221,28 @@ impl Operation {
         cancellation: &crate::Cancellation,
     ) -> Result<EffectiveOperationDescription, Diagnostic> {
         self.describe_inner(cancellation)
+            .map_err(|e| e.bind_graph(&self.store))
+    }
+    /// Effective target choices in election order, built on each call under the same
+    /// per-construction budgets as `describe`. Operations often inherit one list: for
+    /// OpenAPI 3.x, `inspect().servers` is the declaration they share, so a caller
+    /// describing many operations can build each distinct list once.
+    pub fn servers(&self) -> Result<Vec<ServerDescription>, Diagnostic> {
+        self.servers_with_cancellation(&crate::Cancellation::default())
+    }
+    /// Effective target choices with cancellation checkpoints.
+    pub fn servers_with_cancellation(
+        &self,
+        cancellation: &crate::Cancellation,
+    ) -> Result<Vec<ServerDescription>, Diagnostic> {
+        cancellation
+            .check()
+            .and_then(|()| {
+                self.server_descriptions(&mut DescriptorWork::with_cancellation(
+                    &self.store.limits,
+                    cancellation,
+                ))
+            })
             .map_err(|e| e.bind_graph(&self.store))
     }
     fn describe_inner(
@@ -1261,7 +1283,6 @@ impl Operation {
                 .map(|v| work.text(&v, v.as_str().expect("string operation ID")))
                 .transpose()?,
             parameters,
-            servers: self.server_descriptions(&mut work)?,
             request_body,
             responses,
             security: self.security_descriptions(&mut work)?,

@@ -205,3 +205,49 @@ fn inert_fields_in_reference_chains_do_not_conflict_or_add_id_evidence() {
         );
     }
 }
+
+#[test]
+fn servers_are_described_apart_from_the_rest_of_an_operation() {
+    // The second server has no url, so its description fails. Describing the
+    // operation does not read the server list at all, so that call succeeds.
+    let doc = Document::parse(
+        json!({
+            "openapi": "3.1.2",
+            "servers": [{"url": "https://{region}.api.example", "variables": {"region": {"default": "eu"}}}, {}],
+            "paths": {
+                "/a": {"get": {"operationId": "a", "responses": {"200": {"description": "ok"}}}},
+                "/b": {"servers": [{"url": "https://b.example"}], "get": {"operationId": "b"}}
+            }
+        })
+        .to_string(),
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let a = doc.operation_id("a").unwrap();
+    let described = a.describe().unwrap();
+    assert_eq!(described.responses[0].status, "200");
+    assert_eq!(a.servers().unwrap_err().code(), Code::InvalidDeclaration);
+    // Operations inheriting one list share its declaration, which identifies it
+    // without building any description.
+    let b = doc.operation_id("b").unwrap();
+    assert_ne!(
+        a.inspect().servers.unwrap().location(),
+        b.inspect().servers.unwrap().location()
+    );
+    let servers = b.servers().unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].url, "https://b.example");
+    assert_eq!(
+        servers[0].authored[0].location().pointer,
+        "/paths/~1b/servers/0"
+    );
+    let cancellation = dynamic_openapi_client::Cancellation::default();
+    cancellation.cancel();
+    assert_eq!(
+        b.servers_with_cancellation(&cancellation)
+            .unwrap_err()
+            .code(),
+        Code::Cancelled
+    );
+}

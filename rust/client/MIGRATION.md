@@ -70,6 +70,7 @@ Outcome, Cancellation, Diagnostic and Limits.
 | Old route | New route |
 | --- | --- |
 | `Parameters` iterator wrapper | `Vec<inspect::Parameter>` from `parameters()` and effective descriptions |
+| `describe().servers` | `servers()` or `servers_with_cancellation(token)`; effective descriptions no longer build server choices |
 | `parameter.schema()` | `parameter.schema_description().map(|description| description.value)` |
 | SchemaReferences / DialectCapability | Owning `references()` iterator / `keywords_supported()` boolean, which does not assert validation |
 | SchemaDescription edition/dialect fields | `SchemaDescription.profile` |

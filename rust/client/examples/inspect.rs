@@ -20,7 +20,7 @@ fn main() -> Result<(), support::Error> {
         for p in d.parameters.iter() {
             println!("{:?} {} required={}", p.location(), p.name(), p.required());
         }
-        for (i, s) in d.servers.iter().enumerate() {
+        for (i, s) in operation.servers()?.iter().enumerate() {
             println!("server {i}: {}", s.url);
             if let Some(v) = &s.variables {
                 println!("variables: {}", v.raw());

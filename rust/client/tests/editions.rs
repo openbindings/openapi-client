@@ -110,7 +110,10 @@ fn effective_description_retains_schema_dialects_and_source_without_conversion()
         let doc = document(&value);
         let operation = doc.operation_id("create").unwrap();
         let desc = operation.describe().unwrap();
-        assert_eq!(desc.servers[0].url, "https://api.example/v1");
+        assert_eq!(
+            operation.servers().unwrap()[0].url,
+            "https://api.example/v1"
+        );
         assert_eq!(desc.parameters.len(), 1);
         let body = desc.request_body.unwrap();
         assert!(body.required);
@@ -157,7 +160,7 @@ fn legacy_collections_servers_and_bodyless_calls_follow_original_declarations() 
             format!("https://api.example/v2/list?q={expected}")
         );
         assert!(request.body().map(AsRef::as_ref).is_none());
-        assert_eq!(op.describe().unwrap().servers.len(), 1);
+        assert_eq!(op.servers().unwrap().len(), 1);
     }
     let doc = document(
         &json!({"swagger":"2.0","host":"other.example:8443","paths":{"/list":{"get":{"operationId":"list","responses":{"204":{"description":"empty"}}}}}}),

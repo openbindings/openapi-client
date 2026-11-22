@@ -1,5 +1,13 @@
 # Unreleased (0.0.0)
 
+- Move effective server choices out of `describe()` into `Operation::servers()`
+  and `servers_with_cancellation()`. Operations usually inherit one server list,
+  so describing every operation rebuilt the same descriptions each time; a
+  caller can now build each distinct list once, identifying it for OpenAPI 3.x
+  by `inspect().servers`. A malformed server list no longer stops `describe()`.
+  Unpublished breaking change: `EffectiveOperationDescription` has no `servers`
+  field; call `servers()` instead.
+
 - Add `RequestBuilder::base_url`, which replaces an operation's effective
   servers with one absolute http or https URL without userinfo, query or
   fragment, such as a staging deployment. The request target, credential
