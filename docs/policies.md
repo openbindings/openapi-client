@@ -210,6 +210,14 @@ Configuration: `Limits::redirects` bounds a chain. The method, content, credenti
 
 Evidence: [redirect step tests](../rust/client/tests/redirect_step.rs), [native chain](../rust/reqwest/tests/real_http.rs) (`redirect_step_follows_a_native_chain_explicitly`), [Fetch host probe](../rust/qualification/host/fetch-probes.mjs) (`redirect-step`), [host contract](../rust/client/HOSTS.md).
 
+## CP26: Query and cookie pair order
+
+Preparation writes query pairs, and cookie pairs, in effective parameter order, then the API keys of the elected security alternative. Effective parameter order is the Path Item's `parameters` in array order, with each one the Operation overrides replaced in place by the Operation's declaration, then the Operation's remaining parameters in array order. The order in which values are supplied to the builder does not matter. API keys follow in ascending order of security scheme name, compared byte by byte: a Security Requirement Object is a map, so its member order carries no meaning and does not change the request. OpenAPI fixes neither order.
+
+Configuration: Fixed.
+
+Evidence: [parameter merging tests](../rust/client/tests/parameter_merging.rs) (`query_and_cookie_pairs_follow_effective_parameters_then_api_keys_by_scheme_name`, `overrides_keep_source_order_provenance_and_location_identity`).
+
 The optional companions impose additional documented host restrictions. Native
 HTTP timeout and trust-root configuration is in the
 [native guide](../rust/reqwest/README.md); Browser/Worker representation and

@@ -220,3 +220,77 @@ fn cache_disabled_still_merges_and_prepares() {
         assert_eq!(qualification::cached_operations(&doc), 0);
     }
 }
+
+#[test]
+fn query_and_cookie_pairs_follow_effective_parameters_then_api_keys_by_scheme_name() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let key = |location: &str, name: &str| json!({"type":"apiKey","in":location,"name":name});
+        let doc = Document::parse(
+            json!({
+                "openapi": version,
+                "servers": [{"url": "https://api.example"}],
+                "paths": {"/": {
+                    "parameters": [
+                        parameter(version, "query", "a"),
+                        parameter(version, "cookie", "x"),
+                        parameter(version, "query", "b"),
+                        parameter(version, "cookie", "y"),
+                    ],
+                    "get": {
+                        "operationId": "read",
+                        "parameters": [
+                            parameter(version, "query", "z"),
+                            parameter(version, "query", "b"),
+                            parameter(version, "cookie", "w"),
+                            parameter(version, "cookie", "x"),
+                        ],
+                        "security": "REQUIREMENTS"
+                    }
+                }},
+                "components": {"securitySchemes": {
+                    "zeta": key("query", "k1"),
+                    "yank": key("cookie", "c1"),
+                    "alpha": key("query", "k2"),
+                    "bravo": key("cookie", "c2")
+                }}
+            })
+            .to_string()
+            // serde_json sorts object members; author the requirement out of name order.
+            .replace(
+                r#""REQUIREMENTS""#,
+                r#"[{"zeta":[],"yank":[],"alpha":[],"bravo":[]}]"#,
+            ),
+            None,
+            Limits::default(),
+        )
+        .unwrap();
+        let origins = || vec!["https://api.example".to_owned()];
+        let mut request = doc.operation_id("read").unwrap().request();
+        // Supplied order does not decide the written order.
+        for (location, name, value) in [
+            (ParameterLocation::Query, "z", "3"),
+            (ParameterLocation::Cookie, "w", "6"),
+            (ParameterLocation::Query, "b", "2"),
+            (ParameterLocation::Cookie, "y", "5"),
+            (ParameterLocation::Cookie, "x", "4"),
+            (ParameterLocation::Query, "a", "1"),
+        ] {
+            request = request.parameter(location, name, &value);
+        }
+        for (scheme, value) in [("bravo", "B"), ("zeta", "Z"), ("yank", "Y"), ("alpha", "A")] {
+            request = request.credential(scheme, Credential::api_key(value, origins()));
+        }
+        let prepared = request.prepare().unwrap();
+        assert_eq!(
+            prepared.target(),
+            "https://api.example/?a=1&b=2&z=3&k2=A&k1=Z",
+            "{version}"
+        );
+        let cookie = prepared
+            .headers()
+            .iter()
+            .find(|h| h.name().eq_ignore_ascii_case("cookie"))
+            .unwrap();
+        assert_eq!(cookie.value(), b"x=4; y=5; w=6; c2=B; c1=Y", "{version}");
+    }
+}

@@ -3182,6 +3182,11 @@ fn apply_security(
             entries.len(),
         )));
     }
+    // A Security Requirement Object is a map, so its member order carries no
+    // meaning. Apply schemes in ascending name order; the request then does not
+    // depend on how the document was serialized.
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
     let mut work = DescriptorWork::new(limits);
     let origin = uri::origin(target)?;
     for (name, scopes) in entries {

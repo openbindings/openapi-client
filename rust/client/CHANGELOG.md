@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- Apply the schemes of a security alternative in ascending order of scheme name,
+  so two query or two cookie API keys are written in that order rather than in
+  the requirement object's member order. Parameters keep their effective order:
+  Path Item parameters with overrides in place, then the Operation's own. The
+  order is recorded as client policy CP26 in `docs/policies.md`.
+
 - Treat a media type whose subtype ends in `+json` as JSON under any top-level
   type, such as `model/gltf+json` (RFC 6839 §3.1), for request bodies, content
   parameters and response reads. Only `application/` subtypes counted before.
