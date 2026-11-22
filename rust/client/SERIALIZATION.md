@@ -74,7 +74,9 @@ reserved-triplet privileges. This policy does not recursively decode percent
 triples or infer a service's custom delimiter convention.
 
 A content parameter must declare exactly one concrete media entry. JSON media
-(`application/json` or an application subtype ending in `+json`) accepts any exact JSON value, preserving
+(`application/json`, or any type whose subtype ends in the `+json` suffix such as
+`model/gltf+json`, per [RFC6839 §3.1](https://www.rfc-editor.org/rfc/rfc6839#section-3.1))
+accepts any exact JSON value, preserving
 numeric tokens and whitespace inside the value. `text/plain` accepts scalar
 string/number/boolean data. Only UTF-8 is supported. Query content uses tuple
 encoding; path content uses percent-encoded data without style framing; header

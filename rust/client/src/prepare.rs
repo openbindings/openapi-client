@@ -2939,8 +2939,9 @@ pub(crate) fn parse_media(s: &str, ranges: bool) -> Result<Media, Diagnostic> {
         }
         rest = after.strip_prefix(';').ok_or_else(bad)?;
     }
-    let json = ty.eq_ignore_ascii_case("application")
-        && (sub.eq_ignore_ascii_case("json") || sub.to_ascii_lowercase().ends_with("+json"));
+    // RFC 6839 §3.1: the +json suffix names JSON under any top-level type.
+    let json = ty.eq_ignore_ascii_case("application") && sub.eq_ignore_ascii_case("json")
+        || sub.to_ascii_lowercase().ends_with("+json");
     Ok(Media {
         essence: essence.to_ascii_lowercase(),
         parameters,

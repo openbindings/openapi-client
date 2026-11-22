@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Treat a media type whose subtype ends in `+json` as JSON under any top-level
+  type, such as `model/gltf+json` (RFC 6839 §3.1), for request bodies, content
+  parameters and response reads. Only `application/` subtypes counted before.
+
 - Add `PreparedRequest::follow_redirect`, an explicit redirect step that derives
   the next request from a 301, 302, 303, 307 or 308 outcome and sends nothing.
   It applies the Fetch standard's method and content rules, resolves `Location`

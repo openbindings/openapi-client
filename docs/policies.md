@@ -47,11 +47,11 @@ Evidence: [Selection and server implementation](../rust/client/src/prepare.rs) (
 
 ## P05
 
-Automatic request media election counts concrete declarations compatible with the supplied body. A unique compatible declaration is selected; ambiguous choices refuse. A media range requires a concrete choice.
+Automatic request media election counts concrete declarations compatible with the supplied body. A JSON body is compatible with `application/json` and with any type whose subtype ends in `+json` ([RFC6839 §3.1](https://www.rfc-editor.org/rfc/rfc6839#section-3.1)). A unique compatible declaration is selected; ambiguous choices refuse. A media range requires a concrete choice.
 
 Configuration: Use builder `media(concrete_type)`. Selected media still must match the declaration and body representation.
 
-Evidence: [Preparation policy tests](../rust/client/tests/preparation_policy.rs) (`automatic_media_election_counts_body_compatible_choices`, `explicit_media_selection_keeps_range_and_body_compatibility_rules`).
+Evidence: [Preparation policy tests](../rust/client/tests/preparation_policy.rs) (`automatic_media_election_counts_body_compatible_choices`, `a_json_structured_suffix_is_json_under_any_top_level_type`, `explicit_media_selection_keeps_range_and_body_compatibility_rules`).
 
 ## P06
 

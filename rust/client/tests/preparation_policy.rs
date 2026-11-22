@@ -195,6 +195,57 @@ fn automatic_media_election_counts_body_compatible_choices() {
 }
 
 #[test]
+fn a_json_structured_suffix_is_json_under_any_top_level_type() {
+    // RFC 6839 §3.1: the +json suffix names JSON whatever the top-level type.
+    for content in [
+        json!({"model/gltf+json": {}}),
+        json!({"model/gltf+json": {}, "model/gltf-binary": {}}),
+        json!({"Text/Vnd.Example+JSON; charset=utf-8": {}}),
+    ] {
+        let key = content.as_object().unwrap().keys().next().unwrap().clone();
+        let request = operation("/", &[], Some(content))
+            .prepare_case(&CaseInput {
+                body: json_body(),
+                ..CaseInput::default()
+            })
+            .unwrap();
+        assert_eq!(request.body_kind(), "json");
+        assert_eq!(
+            request
+                .headers()
+                .iter()
+                .find(|h| h.name() == "Content-Type")
+                .unwrap()
+                .value(),
+            key.as_bytes()
+        );
+    }
+    let request = operation("/", &[], Some(json!({"model/*": {}})))
+        .prepare_case(&CaseInput {
+            body: json_body(),
+            selection: CaseSelection {
+                media: Some("model/gltf+json".into()),
+                ..CaseSelection::default()
+            },
+            ..CaseInput::default()
+        })
+        .unwrap();
+    assert_eq!(request.body_kind(), "json");
+    for content in [json!({"model/gltf-binary": {}}), json!({"text/json": {}})] {
+        assert_eq!(
+            operation("/", &[], Some(content))
+                .prepare_case(&CaseInput {
+                    body: json_body(),
+                    ..CaseInput::default()
+                })
+                .unwrap_err()
+                .code(),
+            Code::UnsupportedMedia
+        );
+    }
+}
+
+#[test]
 fn explicit_media_selection_keeps_range_and_body_compatibility_rules() {
     let request = operation("/", &[], Some(json!({"application/*": {}})))
         .prepare_case(&CaseInput {
