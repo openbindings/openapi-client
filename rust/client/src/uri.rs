@@ -146,7 +146,10 @@ pub fn origin(target: &str) -> Result<String, Diagnostic> {
 }
 /// Resolve a redirect's Location reference against the request target, drop any
 /// fragment and require an admitted HTTP(S) destination. Only literal dot
-/// segments are removed; no other normalization occurs.
+/// segments are removed, and path and query keep their spelling. Scheme and host
+/// are written in lowercase, a default or empty port is left out and an empty path
+/// is "/": RFC 9110 §4.2.3 makes each the same URI and RFC 3986 §6.2.3 its normal
+/// form, the one HTTP stacks send, so a `Location` naming only an origin is usable.
 pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Diagnostic> {
     let mut resolved = resolve(location, target)?;
     // Scheme, authority, path and query never contain a raw '#', so the first
@@ -154,8 +157,23 @@ pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Di
     if let Some(fragment) = resolved.find('#') {
         resolved.truncate(fragment);
     }
-    origin(&resolved)?;
-    Ok(resolved)
+    let origin = origin(&resolved)?;
+    let default = if origin.starts_with("https:") {
+        ":443"
+    } else {
+        ":80"
+    };
+    let u = UriRef::parse(resolved.as_str()).map_err(|_| invalid())?;
+    let mut next = origin.strip_suffix(default).unwrap_or(&origin).to_owned();
+    next.push_str(match u.path().as_str() {
+        "" => "/",
+        path => path,
+    });
+    if let Some(query) = u.query() {
+        next.push('?');
+        next.push_str(query.as_str());
+    }
+    Ok(next)
 }
 pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, Diagnostic> {
     let u = UriRef::parse(server).map_err(|_| invalid())?;

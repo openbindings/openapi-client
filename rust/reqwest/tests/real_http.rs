@@ -294,10 +294,21 @@ async fn replies(replies: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<
 
 #[tokio::test]
 async fn redirect_step_follows_a_native_chain_explicitly() {
-    let (elsewhere, destination) = replies(vec![response(
+    let (last, end) = replies(vec![response(
         "200 OK",
         "Connection: close\r\n",
         br#"{"done":true}"#,
+    )])
+    .await;
+    // A Location naming only an origin, in capitals: the next target is written
+    // in the normal form, which the native stack sends unchanged.
+    let (elsewhere, destination) = replies(vec![response(
+        "307 Temporary Redirect",
+        &format!(
+            "Location: {}\r\nConnection: close\r\n",
+            last.replace("http", "HTTP")
+        ),
+        b"",
     )])
     .await;
     let (origin, server) = replies(vec![
@@ -335,7 +346,8 @@ async fn redirect_step_follows_a_native_chain_explicitly() {
         outcome = execute(&client, &request, cancellation.clone()).await;
         statuses.push(outcome.status().unwrap());
     }
-    assert_eq!(statuses, [303, 307, 200]);
+    assert_eq!(statuses, [303, 307, 307, 200]);
+    assert_eq!(request.target(), format!("{last}/"));
     assert_eq!(
         outcome.received_2xx_json_exact().unwrap().raw(),
         r#"{"done":true}"#
@@ -357,6 +369,8 @@ async fn redirect_step_follows_a_native_chain_explicitly() {
     let [moved] = <[Captured; 1]>::try_from(destination.await.unwrap()).unwrap();
     assert!(moved.head.starts_with("GET /files/alpha HTTP/1.1\r\n"));
     assert!(!moved.head.to_ascii_lowercase().contains("authorization"));
+    let [root] = <[Captured; 1]>::try_from(end.await.unwrap()).unwrap();
+    assert!(root.head.starts_with("GET / HTTP/1.1\r\n"));
 }
 
 #[tokio::test]

@@ -250,10 +250,22 @@ fn relative_and_absolute_locations_resolve_against_the_target() {
             "https://other.example/x/../y?z=1#top",
             "https://other.example/y?z=1",
         ),
+        // Path and query keep their spelling; scheme and host are written in
+        // lowercase, a default or empty port is left out and an empty path is "/".
         (
-            "https://API.Example:8443/A/%7e?",
-            "https://API.Example:8443/A/%7e?",
+            "HTTPS://API.Example:8443/A/%7e?",
+            "https://api.example:8443/A/%7e?",
         ),
+        ("https://other.example", "https://other.example/"),
+        ("https://other.example?q=1", "https://other.example/?q=1"),
+        ("//Other.Example:443", "https://other.example/"),
+        ("https://other.example:/x", "https://other.example/x"),
+        ("https://other.example:0443/x", "https://other.example/x"),
+        (
+            "https://other.example:08443/x",
+            "https://other.example:8443/x",
+        ),
+        ("https://[2001:DB8::1]:443/x", "https://[2001:db8::1]/x"),
     ] {
         assert_eq!(
             next(&original, 302, location).target(),
@@ -336,8 +348,9 @@ fn same_origin_redirect_keeps_header_and_cookie_credentials_and_targets_the_loca
         ),
         ("/v2?api_key=OTHER", "https://api.example/v2?api_key=OTHER"),
         ("/v2?api_key", "https://api.example/v2?api_key"),
-        // Host case and an explicit default port compare as the same origin.
-        ("https://API.EXAMPLE:443/v3", "https://API.EXAMPLE:443/v3"),
+        // Host case and an explicit default port compare as the same origin
+        // and are written in the normal form.
+        ("https://API.EXAMPLE:443/v3", "https://api.example/v3"),
     ] {
         let derived = next(&original, 307, location);
         assert_eq!(derived.target(), target, "{location}");

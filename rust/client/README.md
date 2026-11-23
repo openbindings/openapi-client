@@ -161,7 +161,8 @@ Run `cargo run --manifest-path rust/Cargo.toml -p dynamic-openapi-client-reqwest
 `follow_redirect` sends nothing and returns `None` when the outcome is final: no
 response, a status other than 301, 302, 303, 307 or 308, or no `Location`. It
 applies each status's method and content rule and targets the resolved `Location`
-exactly, so a query credential follows only if the `Location` carries it. It keeps
+with no query pair added or removed, so a query credential follows only if the
+`Location` carries it. It keeps
 header and cookie credentials on the same origin, removes them and every `Cookie`
 field on another origin, refuses https to http and stops past `Limits::redirects`
 (default 20). These are client

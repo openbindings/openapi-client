@@ -1,5 +1,12 @@
 # Unreleased (0.0.0)
 
+- Write a followed redirect's target in the normal form of an http URI: scheme
+  and host in lowercase, no default or empty port, and `/` for an empty path
+  (RFC 9110 §4.2.3). A `Location` naming only an origin, such as
+  `https://cdn.example`, was derived as written, and the native and Fetch hosts
+  refused it because their URL parsers would change it. Path and query keep
+  their spelling.
+
 - Stop treating a Path Item `$ref` whose referring and referenced items both
   carry `summary` or `description` as a conflict. Neither field changes a
   request, so the path's operations stay discoverable and preparable, and
