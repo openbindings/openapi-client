@@ -315,7 +315,7 @@ fn multipart_style_is_literal_and_30_ignores_style_fields() {
                 "name=\"p\"\r\nContent-Type: application/json\r\n\r\n{\"x\":\"a%2F&=+é\"}"
             ));
         } else {
-            assert!(body.contains("name=\"p[x]\"\r\nContent-Type: text/plain\r\n\r\na%2F&=+é\r\n"));
+            assert!(body.contains("name=\"p[x]\"\r\n\r\na%2F&=+é\r\n"));
         }
     }
 }

@@ -104,7 +104,8 @@ snapshot-bound resource-need recovery path as other protocol references. The
 matrix, pipe and exact JSON content parameters without network dispatch.
 
 Multipart data remains literal, including percent triples, spaces and Unicode.
-OAS 3.0 ignores multipart style fields; 3.1/3.2 apply them without URI escaping.
+OAS 3.0 ignores multipart style fields; 3.1/3.2 apply them without URI escaping,
+in a part that carries no Content-Type.
 OAS 3.2 expands outer named arrays before applying the encoding to each item.
 Exact JSON part tokens and exact numbers retain their existing representation.
 No defaults, schema branches, content codings or implicit fetches are introduced.

@@ -1,5 +1,13 @@
 # Unreleased (0.0.0)
 
+- Send a multipart part that is serialized by style (its Encoding Object sets
+  `style`, `explode` or `allowReserved`, OAS 3.1 and 3.2) without a
+  `Content-Type`, where it used to carry `Content-Type: text/plain`. OAS ignores
+  `contentType` for such a part and places only its name and value (3.1.2
+  §4.8.15.1.2, Appendix C); RFC 7578 §4.4 reads the absent header as
+  `text/plain`, and it is the form browsers and common HTTP clients write for a
+  text field. Parts with a declared or default content type are unchanged.
+
 - Support `content` cookie parameters, which OAS recommends for a cookie whose
   value percent-encoding does not suit (§4.8.12.2.3, Appendix D.1). The
   representation is sent unchanged and must be a cookie-value (RFC 6265

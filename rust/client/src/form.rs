@@ -592,7 +592,9 @@ impl Piece<'_> {
 struct Emission<'a> {
     name: String,
     filename: Option<String>,
-    media: String,
+    // None for a part serialized by style: OAS ignores `contentType` there, and
+    // RFC 7578 §4.4 reads a part without a Content-Type as text/plain.
+    media: Option<String>,
     pieces: Vec<Piece<'a>>,
     style: Option<crate::style::Escape>,
 }
@@ -999,7 +1001,7 @@ fn plan<'a>(
                     emit(
                         name,
                         part,
-                        work.text("text/plain")?,
+                        Some(work.text("text/plain")?),
                         pieces,
                         multipart,
                         out,
@@ -1085,11 +1087,10 @@ fn plan_style<'a>(
                 push_piece(&mut pieces, piece, work)?;
             }
             Event::End => {
-                let media = work.text("text/plain")?;
                 emit_named(
                     std::mem::take(&mut emitted_name),
                     part,
-                    media,
+                    None,
                     std::mem::take(&mut pieces),
                     rules.multipart,
                     out,
@@ -1234,7 +1235,7 @@ fn plan_one<'a>(
         }
     }
     let content_type = if styled.is_some() {
-        work.text("text/plain")?
+        "text/plain".to_owned()
     } else {
         choose_part_media(
             part.media.as_deref(),
@@ -1306,7 +1307,8 @@ fn plan_one<'a>(
             .error(Code::UnsupportedValue)
             .reasoned(DiagnosticReason::UnsupportedStyleCombination));
     }
-    emit(name, part, content_type, vec![piece], multipart, out, work)?;
+    let media = styled.is_none().then_some(content_type);
+    emit(name, part, media, vec![piece], multipart, out, work)?;
     if let Some(config) = styled {
         out.last_mut().unwrap().style = Some(crate::style::Escape::Style {
             reserved: config.reserved,
@@ -1454,7 +1456,7 @@ fn choose_part_media(
 fn emit<'a>(
     name: &str,
     part: &ReadyPart<'_>,
-    media: String,
+    media: Option<String>,
     pieces: Vec<Piece<'a>>,
     multipart: bool,
     out: &mut Vec<Emission<'a>>,
@@ -1466,7 +1468,7 @@ fn emit<'a>(
 fn emit_named<'a>(
     name: String,
     part: &ReadyPart<'_>,
-    media: String,
+    media: Option<String>,
     pieces: Vec<Piece<'a>>,
     multipart: bool,
     out: &mut Vec<Emission<'a>>,
@@ -1498,7 +1500,7 @@ fn emit_named<'a>(
         }
         add(
             &mut work.headers,
-            2,
+            1 + usize::from(media.is_some()),
             work.limits.headers,
             LimitKind::HeaderCount,
         )?;
@@ -1596,8 +1598,10 @@ fn part_bytes(e: &Emission<'_>, writer: &mut Writer<'_, '_>) -> Result<(), Diagn
         writer.quoted(filename)?;
         writer.put(b"\"")?;
     }
-    writer.put(b"\r\nContent-Type: ")?;
-    writer.put(e.media.as_bytes())?;
+    if let Some(media) = &e.media {
+        writer.put(b"\r\nContent-Type: ")?;
+        writer.put(media.as_bytes())?;
+    }
     writer.put(b"\r\n\r\n")?;
     for piece in &e.pieces {
         writer.put(piece.bytes()?)?;
@@ -2039,7 +2043,7 @@ mod tests {
             vec![Emission {
                 name: "x".into(),
                 filename: None,
-                media: "text/plain".into(),
+                media: Some("text/plain".into()),
                 pieces: vec![Piece::Scalar(value)],
                 style: None,
             }],

@@ -30,7 +30,11 @@ internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
   `explode: false`, subject to the 3.2 outer-item rule below.
   Component-safe reserved expansion and the shared name/data rules are documented
   in [SERIALIZATION.md](SERIALIZATION.md). OAS 3.0 ignores multipart style/explode/
-  allowReserved. OAS 3.1 applies multipart style without URI escaping.
+  allowReserved. OAS 3.1 applies multipart style without URI escaping. A part
+  serialized by style carries only its Content-Disposition: OAS ignores
+  `contentType` for it, and [RFC7578 §4.4](https://www.rfc-editor.org/rfc/rfc7578#section-4.4)
+  reads a part without a Content-Type as `text/plain`, which is what
+  `describe_form_field` reports.
 - OAS 3.2 expands named array properties before applying encoding to each item,
   for both named form media. This differs from 3.1 `explode: false` on an array.
   Arrays of Parts with joining styles in pre-3.2 editions currently refuse;
@@ -67,7 +71,8 @@ OAS schema `required` remains a hint; Swagger
 ## Header and boundary policy
 
 Multipart/form-data follows [RFC7578 §4.8](https://www.rfc-editor.org/rfc/rfc7578#section-4.8).
-The library generates Content-Disposition and Content-Type. Omitted optional
+The library generates Content-Disposition and, for parts not serialized by
+style, Content-Type. Omitted optional
 custom declarations remain inspectable and do not block a request. Required
 unsupported authored headers refuse precisely. Part inputs accept filename and
 media metadata; there is no caller-supplied part-header route. References whose

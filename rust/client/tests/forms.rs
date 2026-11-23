@@ -154,10 +154,10 @@ fn arrays_and_media_style_precedence_follow_minor_profiles() {
             assert!(body.contains("Content-Type: application/json\r\n\r\n\"a\""));
         } else if version == "3.1.2" {
             assert_eq!(body.matches("name=\"values\"").count(), 1);
-            assert!(body.contains("Content-Type: text/plain\r\n\r\na,b"));
+            assert!(body.contains("name=\"values\"\r\n\r\na,b\r\n"));
         } else {
             assert_eq!(body.matches("name=\"values\"").count(), 2);
-            assert!(body.contains("Content-Type: text/plain\r\n\r\na\r\n"));
+            assert!(body.contains("name=\"values\"\r\n\r\na\r\n"));
         }
     }
 }
@@ -591,4 +591,59 @@ fn swagger_form_parameters_cannot_be_sent_as_json_even_when_consumes_is_invalid(
             .code(),
         Code::UnsupportedMedia
     );
+}
+
+fn multipart_body(doc: &Document, fields: Vec<FormField<'_>>) -> String {
+    let request = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields(fields)
+        .prepare()
+        .unwrap();
+    let boundary = content_type(&request)
+        .split_once("boundary=")
+        .unwrap()
+        .1
+        .to_owned();
+    let body = std::str::from_utf8(request.body().map(AsRef::as_ref).unwrap()).unwrap();
+    body.replace(&boundary, "B")
+}
+
+#[test]
+fn a_multipart_part_serialized_by_style_carries_no_content_type() {
+    for version in ["3.1.2", "3.2.1"] {
+        let doc = document(
+            version,
+            "multipart/form-data",
+            json!({
+                "styled":{"type":"string"},
+                "ignored":{"type":"object"},
+                "plain":{"type":"string"}
+            }),
+            json!({
+                "styled":{"style":"form"},
+                "ignored":{"explode":true,"contentType":"application/json"}
+            }),
+            Limits::default(),
+        );
+        let object = [("k", TestValue::String("v"))];
+        let body = multipart_body(
+            &doc,
+            vec![
+                FormField::value("styled", "a b", Limits::default()).unwrap(),
+                FormField::value("ignored", &TestValue::Object(&object), Limits::default())
+                    .unwrap(),
+                FormField::value("plain", "c", Limits::default()).unwrap(),
+            ],
+        );
+        assert_eq!(
+            body,
+            "--B\r\nContent-Disposition: form-data; name=\"styled\"\r\n\r\na b\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"plain\"\r\n\
+             Content-Type: text/plain\r\n\r\nc\r\n--B--\r\n",
+            "{version}"
+        );
+    }
 }

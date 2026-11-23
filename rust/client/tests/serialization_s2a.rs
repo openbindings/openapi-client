@@ -98,7 +98,12 @@ fn check(
         let boundary = media.split_once("boundary=").unwrap().1;
         let mut expected = String::new();
         for part in parts {
-            expected.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\nContent-Type: {}\r\n\r\n{}\r\n",part["name"].as_str().unwrap(),part["content_type"].as_str().unwrap(),part["body_utf8"].as_str().unwrap()));
+            // A null content_type is a part serialized by style: it carries none.
+            let content_type = part["content_type"]
+                .as_str()
+                .map(|media| format!("\r\nContent-Type: {media}"))
+                .unwrap_or_default();
+            expected.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"{content_type}\r\n\r\n{}\r\n",part["name"].as_str().unwrap(),part["body_utf8"].as_str().unwrap()));
         }
         expected.push_str(&format!("--{boundary}--\r\n"));
         assert_eq!(
