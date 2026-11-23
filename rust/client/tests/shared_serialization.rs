@@ -678,3 +678,34 @@ fn cookie_content_is_its_representation_unchanged() {
         }
     }
 }
+
+#[test]
+fn a_content_query_name_is_form_urlencoded_with_its_value() {
+    // A content query parameter is one form-urlencoded pair: RFC 1866 §8.2.1
+    // escapes the name and the value alike (OAS 3.1.2 Appendix E.4). A style
+    // name is an RFC 6570 variable name and keeps its RFC 3986 spelling.
+    for version in VERSIONS {
+        for (parameter, expected) in [
+            (json!({"content":{"text/plain":{}}}), "a+b*%7E=a+b*%7E"),
+            (json!({"schema":{}}), "a%20b%2A~=a%20b%2A~"),
+        ] {
+            let mut parameter = parameter;
+            parameter["name"] = json!("a b*~");
+            parameter["in"] = json!("query");
+            let source = json!({"openapi":version,"servers":[{"url":"https://api.example"}],"paths":{"/send":{"get":{"operationId":"send","parameters":[parameter]}}}});
+            let document = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+            let request = document
+                .operation_id("send")
+                .unwrap()
+                .request()
+                .parameter_exact(ParameterLocation::Query, "a b*~", &exact(r#""a b*~""#))
+                .prepare()
+                .unwrap();
+            assert_eq!(
+                request.target(),
+                format!("https://api.example/send?{expected}"),
+                "{version}"
+            );
+        }
+    }
+}
