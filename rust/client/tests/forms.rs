@@ -647,3 +647,157 @@ fn a_multipart_part_serialized_by_style_carries_no_content_type() {
         );
     }
 }
+
+#[test]
+fn a_null_alternative_does_not_block_a_members_default_media() {
+    let fields = || {
+        let object = [("k", TestValue::String("v"))];
+        vec![
+            FormField::value("text", "a b", Limits::default()).unwrap(),
+            FormField::value("count", &7, Limits::default()).unwrap(),
+            FormField::value("object", &TestValue::Object(&object), Limits::default()).unwrap(),
+        ]
+    };
+    for (version, properties) in [
+        (
+            "3.1.2",
+            json!({
+                "text":{"type":["string","null"]},
+                "count":{"type":["null","integer"]},
+                "object":{"type":["object","null"]}
+            }),
+        ),
+        (
+            "3.2.1",
+            json!({
+                "text":{"type":["null","string"]},
+                "count":{"type":["integer","null"]},
+                "object":{"type":["null","object"]}
+            }),
+        ),
+        (
+            "3.0.4",
+            json!({
+                "text":{"type":"string","nullable":true},
+                "count":{"type":"integer","nullable":true},
+                "object":{"type":"object","nullable":true}
+            }),
+        ),
+    ] {
+        let doc = document(
+            version,
+            "multipart/form-data",
+            properties.clone(),
+            json!({}),
+            Limits::default(),
+        );
+        assert_eq!(
+            multipart_body(&doc, fields()),
+            "--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\
+             Content-Type: text/plain\r\n\r\na b\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"count\"\r\n\
+             Content-Type: text/plain\r\n\r\n7\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"object\"\r\n\
+             Content-Type: application/json\r\n\r\n{\"k\":\"v\"}\r\n--B--\r\n",
+            "{version}"
+        );
+        let doc = document(
+            version,
+            "application/x-www-form-urlencoded",
+            properties,
+            json!({}),
+            Limits::default(),
+        );
+        let request = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields(fields())
+            .prepare()
+            .unwrap();
+        assert_eq!(
+            request.body().map(AsRef::as_ref).unwrap(),
+            b"text=a+b&count=7&object=%7B%22k%22%3A%22v%22%7D",
+            "{version}"
+        );
+        let description = doc
+            .operation_id("send")
+            .unwrap()
+            .describe_form_field("multipart/form-data", "text");
+        if let Ok(description) = description {
+            assert_eq!(
+                description.representation.unwrap().media_types,
+                ["text/plain"]
+            );
+        }
+    }
+    // Null decides nothing: the other types must still agree, and a member that
+    // can only be null has no row in the default table.
+    for ty in [
+        json!(["string", "object", "null"]),
+        json!("null"),
+        json!(["null"]),
+    ] {
+        let doc = document(
+            "3.1.2",
+            "multipart/form-data",
+            json!({"p":{"type":ty}}),
+            json!({}),
+            Limits::default(),
+        );
+        let error = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::value("p", "a", Limits::default()).unwrap()])
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::UnsupportedSchema);
+    }
+    // A null value itself still has no text representation.
+    let doc = document(
+        "3.1.2",
+        "multipart/form-data",
+        json!({"p":{"type":["string","null"]}}),
+        json!({}),
+        Limits::default(),
+    );
+    let error = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields([FormField::value("p", &TestValue::Null, Limits::default()).unwrap()])
+        .prepare()
+        .unwrap_err();
+    assert_eq!(error.code(), Code::UnsupportedValue);
+}
+
+#[test]
+fn a_member_without_a_typed_schema_defaults_to_octet_stream() {
+    for properties in [
+        json!({}),
+        json!({"file":{}}),
+        json!({"file":{"description":"any"}}),
+    ] {
+        let doc = document(
+            "3.1.2",
+            "multipart/form-data",
+            properties,
+            json!({}),
+            Limits::default(),
+        );
+        assert_eq!(
+            multipart_body(&doc, vec![FormField::part("file", Part::bytes(b"\x00a"))]),
+            "--B\r\nContent-Disposition: form-data; name=\"file\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n\u{0}a\r\n--B--\r\n"
+        );
+        let error = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::value("file", "a", Limits::default()).unwrap()])
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::UnsupportedMedia);
+    }
+}

@@ -8,6 +8,12 @@
   `text/plain`, and it is the form browsers and common HTTP clients write for a
   text field. Parts with a declared or default content type are unchanged.
 
+- Choose a form member's default media from its non-null types when its schema
+  also allows `null` (`type: ["string", "null"]`, or OAS 3.0 `nullable: true`),
+  instead of refusing with `UnsupportedSchema`. OAS 3.1.2 §4.8.15.1.1 makes the
+  null alternative irrelevant to a value that is sent. Non-null types that
+  disagree, and a schema that allows only `null`, still refuse.
+
 - Support `content` cookie parameters, which OAS recommends for a cookie whose
   value percent-encoding does not suit (§4.8.12.2.3, Appendix D.1). The
   representation is sent unchanged and must be a cookie-value (RFC 6265

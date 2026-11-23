@@ -47,6 +47,11 @@ internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
   parts accept finite bytes. OAS 3.0 binary/byte format and OAS 3.1+ absent type
   affect default media; OAS 3.1+ format strings do not transform payloads. JSON
   parts preserve the exact supplied token spelling, including numeric exponents.
+  A `null` alternative (`type: ["string", "null"]`, or 3.0 `nullable: true`)
+  decides nothing for a value that is sent: the other declared types choose the
+  default, and they must agree. A member with no declared type, or no property
+  schema at all, takes the table's `application/octet-stream` and so needs bytes
+  or an Encoding `contentType`; its media is not guessed from the supplied value.
 
 Sources: [Swagger parameters](https://spec.openapis.org/oas/v2.0.html#parameter-object),
 [3.0 encoding](https://spec.openapis.org/oas/v3.0.4.html#encoding-object),

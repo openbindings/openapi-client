@@ -248,13 +248,9 @@ pub(crate) fn default_media(
                 "text/plain"
             }
             SchemaType::Object | SchemaType::Array => "application/json",
-            SchemaType::Null => {
-                return Err(crate::schema::schema_error(
-                    source,
-                    Code::UnsupportedSchema,
-                    crate::schema::SchemaReason::ConflictingFacts,
-                ));
-            }
+            // A null alternative decides nothing for a value that is sent:
+            // the other declared types choose the row.
+            SchemaType::Null => continue,
         };
         if result.is_some_and(|previous| previous != media) {
             return Err(crate::schema::schema_error(
@@ -274,7 +270,14 @@ pub(crate) fn default_media(
     let media = if binary.is_some() {
         "application/octet-stream"
     } else {
-        result.unwrap_or("application/octet-stream")
+        // Only `null` is declared: the default table has no row for it.
+        result.ok_or_else(|| {
+            crate::schema::schema_error(
+                source,
+                Code::UnsupportedSchema,
+                crate::schema::SchemaReason::ConflictingFacts,
+            )
+        })?
     };
     facts.charge(legacy_sites.len(), source)?;
     sites.extend(legacy_sites);
