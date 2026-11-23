@@ -55,9 +55,10 @@ A cookie name is sent as it is, because a server matches cookie names exactly
 ([RFC6265 §4.1.1](https://www.rfc-editor.org/rfc/rfc6265#section-4.1.1)). That holds
 for a declared name, for the member names of an exploded object and for an API key's
 name; a name that is not a token refuses with `InvalidHeader`. A `form` cookie value is
-percent-encoded as in a URI, which is what `form` (RFC 6570) defines. An API key's
-cookie value is the key unchanged, so it must be a cookie-value (cookie-octets,
-optionally in double quotes) or the request refuses with `InvalidHeader`.
+percent-encoded as in a URI, which is what `form` (RFC 6570) defines; a value to send
+unchanged is a `content` parameter, below. An API key's cookie value is the key
+unchanged, so it must be a cookie-value (cookie-octets, optionally in double quotes) or
+the request refuses with `InvalidHeader`.
 
 `allowReserved` applies to query in 3.0/3.1 and additionally path and form-style
 cookies in 3.2. Our component-safe expansion preserves applicable reserved data
@@ -89,9 +90,12 @@ accepts any exact JSON value, preserving
 numeric tokens and whitespace inside the value. `text/plain` accepts scalar
 string/number/boolean data. Only UTF-8 is supported. Query content uses tuple
 encoding; path content uses percent-encoded data without style framing; header
-content remains literal UTF-8 with header-injection checks. JSON null is supported;
-text null and containers are not coerced. Schema-only style flags do not govern
-content parameters. Cookie content and other codecs remain unsupported.
+content remains literal UTF-8 with header-injection checks. Cookie content is the
+representation unchanged, as OAS recommends for a cookie that percent-encoding does not
+suit (§4.8.12.2.3, Appendix D.1); one that is not a cookie-value refuses with
+`InvalidHeader`. JSON null is supported; text null and containers are not coerced.
+Schema-only style flags do not govern content parameters. Other codecs remain
+unsupported.
 
 Content codecs do not evaluate the payload schema. An opaque schema reference
 does not block these codecs. An actual OAS 3.2 Media Type reference uses the same

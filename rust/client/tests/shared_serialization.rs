@@ -631,3 +631,50 @@ fn cookie_names_are_sent_unchanged_and_values_follow_the_style() {
         }
     }
 }
+#[test]
+fn cookie_content_is_its_representation_unchanged() {
+    for version in VERSIONS {
+        // OAS recommends content for a cookie whose value percent-encoding does
+        // not suit (§4.8.12.2.3, Appendix D.1): the representation is the value.
+        for (media, value, expected) in [
+            ("text/plain", r#""a+b/c=d%20!""#, "c=a+b/c=d%20!"),
+            ("text/plain", "7", "c=7"),
+            ("application/json", "42", "c=42"),
+            ("application/json", "true", "c=true"),
+            ("application/json", r#""abc""#, r#"c="abc""#),
+        ] {
+            let document = cookie_document(
+                version,
+                json!({"name":"c","in":"cookie","content":{media:{}}}),
+            );
+            assert_eq!(
+                send_cookie(&document, "c", value).unwrap(),
+                expected,
+                "{version}: {media} {value}"
+            );
+        }
+        // A representation outside cookie-octets cannot be sent unchanged.
+        for (media, value) in [
+            ("text/plain", r#""a b""#),
+            ("text/plain", r#""a;b""#),
+            ("text/plain", r#""a,b""#),
+            ("text/plain", r#""a\\b""#),
+            ("text/plain", r#""café""#),
+            ("application/json", r#"{"a":1}"#),
+            ("application/json", "[1,2]"),
+            ("application/json", r#""a b""#),
+        ] {
+            let document = cookie_document(
+                version,
+                json!({"name":"c","in":"cookie","content":{media:{}}}),
+            );
+            let error = send_cookie(&document, "c", value).unwrap_err();
+            assert_eq!(
+                error.code(),
+                Code::InvalidHeader,
+                "{version}: {media} {value}"
+            );
+            assert!(error.location().is_some(), "{version}: {media} {value}");
+        }
+    }
+}

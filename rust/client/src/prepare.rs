@@ -1826,7 +1826,6 @@ impl Operation {
                     crate::style::Style::Simple,
                     false,
                     codec.is_none()
-                        || location == ParameterLocation::Cookie
                         || location == ParameterLocation::Header
                             && name.eq_ignore_ascii_case("cookie"),
                     None,
@@ -2728,7 +2727,7 @@ fn serialize_style(
         reserved: parameter.reserved,
     };
     let cookie = location == ParameterLocation::Cookie;
-    let mode = if location == ParameterLocation::Header {
+    let mode = if location == ParameterLocation::Header || cookie && parameter.content.is_some() {
         Escape::Literal
     } else if parameter.content.is_some() && location == ParameterLocation::Query {
         Escape::FormContent
@@ -2746,22 +2745,35 @@ fn serialize_style(
         return Err(parameter.node.error(Code::InvalidHeader));
     }
     if let Some(codec) = parameter.content
-        && location == ParameterLocation::Header
+        && matches!(
+            location,
+            ParameterLocation::Header | ParameterLocation::Cookie
+        )
     {
         let bytes = match codec {
             crate::style::ContentCodec::Json => value.raw().as_bytes(),
             crate::style::ContentCodec::Text => crate::style::bytes(value)?,
         };
-        for chunk in bytes.chunks(4096) {
-            cancel.check()?;
-            if chunk.iter().any(|b| *b == 127 || *b < 32 && *b != b'\t') {
+        if cookie {
+            // Content is sent as it is, so it must already be a cookie-value.
+            for chunk in cookie_octets(bytes).chunks(4096) {
+                cancel.check()?;
+                if !chunk.iter().copied().all(cookie_octet) {
+                    return Err(value.error(Code::InvalidHeader));
+                }
+            }
+        } else {
+            for chunk in bytes.chunks(4096) {
+                cancel.check()?;
+                if chunk.iter().any(|b| *b == 127 || *b < 32 && *b != b'\t') {
+                    return Err(value.error(Code::InvalidHeader));
+                }
+            }
+            if bytes.first().is_some_and(|b| b" \t".contains(b))
+                || bytes.last().is_some_and(|b| b" \t".contains(b))
+            {
                 return Err(value.error(Code::InvalidHeader));
             }
-        }
-        if bytes.first().is_some_and(|b| b" \t".contains(b))
-            || bytes.last().is_some_and(|b| b" \t".contains(b))
-        {
-            return Err(value.error(Code::InvalidHeader));
         }
     }
     // Count each output name/value before any encoded strings are allocated.

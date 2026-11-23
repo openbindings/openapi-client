@@ -1,5 +1,10 @@
 # Unreleased (0.0.0)
 
+- Support `content` cookie parameters, which OAS recommends for a cookie whose
+  value percent-encoding does not suit (§4.8.12.2.3, Appendix D.1). The
+  representation is sent unchanged and must be a cookie-value (RFC 6265
+  §4.1.1); otherwise the request refuses with `InvalidHeader`.
+
 - Send cookie names unchanged, and cookie API key values too, since a server
   reads both as they are (RFC 6265 §4.1.1). Names that are not tokens and key
   values that are not cookie-values now refuse with `InvalidHeader` instead of
