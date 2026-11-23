@@ -2707,7 +2707,7 @@ fn serialize_style(
     cancel: &crate::Cancellation,
     aggregate: &mut usize,
 ) -> Result<Serialized, Diagnostic> {
-    use crate::style::{Atom, Config, Escape, Event};
+    use crate::style::{Atom, Config, Escape, Event, Name};
     let location = parameter.location;
     let pairs = matches!(
         location,
@@ -2727,6 +2727,7 @@ fn serialize_style(
         explode: parameter.explode,
         reserved: parameter.reserved,
     };
+    let cookie = location == ParameterLocation::Cookie;
     let mode = if location == ParameterLocation::Header {
         Escape::Literal
     } else if parameter.content.is_some() && location == ParameterLocation::Query {
@@ -2735,10 +2736,15 @@ fn serialize_style(
         Escape::Style {
             reserved: cfg.reserved,
             path: location == ParameterLocation::Path,
-            cookie: location == ParameterLocation::Cookie,
+            cookie,
             protected: cfg.protected(value),
         }
     };
+    // A cookie name is matched as it is, so it is never encoded (RFC 6265 §4.1.1).
+    let name_mode = if cookie { Escape::Literal } else { mode.name() };
+    if cookie && !cookie_name(&parameter.name) {
+        return Err(parameter.node.error(Code::InvalidHeader));
+    }
     if let Some(codec) = parameter.content
         && location == ParameterLocation::Header
     {
@@ -2784,16 +2790,15 @@ fn serialize_style(
                 }
                 let mut size = 0;
                 if pairs {
+                    if cookie && !matches!(name, Name::Plain(text) if cookie_name(text)) {
+                        return Err(value.error(Code::InvalidHeader));
+                    }
                     if !lengths.is_empty() {
-                        add(if location == ParameterLocation::Cookie {
-                            2
-                        } else {
-                            1
-                        })?;
+                        add(if cookie { 2 } else { 1 })?;
                     }
                     add(1)?; // '='
                     for text in name.pieces() {
-                        crate::style::encode(text.as_bytes(), mode.name(), |chunk| {
+                        crate::style::encode(text.as_bytes(), name_mode, |chunk| {
                             cancel.check()?;
                             add(chunk.len())?;
                             size += chunk.len();
@@ -2834,7 +2839,7 @@ fn serialize_style(
                 let mut encoded = String::with_capacity(n);
                 if pairs {
                     for text in name.pieces() {
-                        crate::style::encode(text.as_bytes(), mode.name(), |chunk| {
+                        crate::style::encode(text.as_bytes(), name_mode, |chunk| {
                             cancel.check()?;
                             encoded.push_str(std::str::from_utf8(chunk).expect("encoded name"));
                             Ok(())
@@ -3002,6 +3007,24 @@ pub(crate) fn media_matches(key: &Media, selected: &Media) -> Option<(u8, usize)
 }
 pub(crate) fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+/// RFC 6265 §4.1.1 cookie-name: a token.
+fn cookie_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(token)
+}
+/// RFC 6265 §4.1.1 cookie-octet: visible US-ASCII but DQUOTE, comma, semicolon and backslash.
+fn cookie_octet(b: u8) -> bool {
+    matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E)
+}
+/// The octets of an RFC 6265 §4.1.1 cookie-value, which may be in double quotes.
+fn cookie_octets(value: &[u8]) -> &[u8] {
+    match value {
+        [b'"', octets @ .., b'"'] => octets,
+        _ => value,
+    }
+}
+fn cookie_value(value: &[u8]) -> bool {
+    cookie_octets(value).iter().copied().all(cookie_octet)
 }
 type BodyEncoding = (Option<Arc<[u8]>>, &'static str, Option<String>);
 fn prepare_body(
@@ -3308,20 +3331,26 @@ fn apply_security(
                 }
                 headers.push(Header::sensitive(&name, value.as_bytes()));
             }
-            ParameterLocation::Query | ParameterLocation::Cookie => {
+            ParameterLocation::Query => {
                 if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
                     return Err(scheme.error(Code::InvalidQuery));
                 }
-                let pairs = if location == ParameterLocation::Query {
-                    &mut *query
-                } else {
-                    &mut *cookies
-                };
                 let encoded = uri::encode(&name);
-                if pairs.iter().any(|(n, _)| n == &encoded) {
+                if query.iter().any(|(n, _)| n == &encoded) {
                     return Err(scheme.error(Code::CredentialCollision));
                 }
-                pairs.push((encoded, uri::encode(&value)));
+                query.push((encoded, uri::encode(&value)));
+            }
+            // The server reads a cookie's name and value as they are (RFC 6265 §4.1.1),
+            // so the key is sent unchanged or not at all.
+            ParameterLocation::Cookie => {
+                if !cookie_name(&name) || !cookie_value(value.as_bytes()) {
+                    return Err(scheme.error(Code::InvalidHeader));
+                }
+                if cookies.iter().any(|(n, _)| n == &name) {
+                    return Err(scheme.error(Code::CredentialCollision));
+                }
+                cookies.push((name, value));
             }
             ParameterLocation::Path => unreachable!(),
         }

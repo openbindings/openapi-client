@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- Send cookie names unchanged, and cookie API key values too, since a server
+  reads both as they are (RFC 6265 §4.1.1). Names that are not tokens and key
+  values that are not cookie-values now refuse with `InvalidHeader` instead of
+  being percent-encoded into another cookie. `form` cookie values stay
+  percent-encoded, as RFC 6570 defines them.
+
 - Move effective server choices out of `describe()` into `Operation::servers()`
   and `servers_with_cancellation()`. Operations usually inherit one server list,
   so describing every operation rebuilt the same descriptions each time; a

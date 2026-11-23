@@ -519,3 +519,66 @@ fn a_base_url_leaves_no_server_to_elect() {
         })
     ));
 }
+
+fn cookie_key_request(name: &str, value: &str) -> Result<PreparedRequest, Diagnostic> {
+    Document::parse(
+        json!({
+            "openapi": "3.1.2", "servers": [{"url": "https://api.example"}],
+            "paths": {"/": {"get": {"operationId": "call", "security": [{"key": []}]}}},
+            "components": {"securitySchemes": {
+                "key": {"type": "apiKey", "in": "cookie", "name": name}
+            }}
+        })
+        .to_string(),
+        None,
+        Limits::default(),
+    )
+    .unwrap()
+    .operation_id("call")
+    .unwrap()
+    .request()
+    .credential(
+        "key",
+        Credential::api_key(value, vec!["https://api.example".into()]),
+    )
+    .prepare()
+}
+
+#[test]
+fn a_cookie_api_key_is_sent_unchanged() {
+    // RFC 6265 §4.1.1: a cookie name is a token and its value cookie-octets,
+    // optionally quoted. The server reads both as they are, so neither is encoded.
+    for (name, value, cookie) in [
+        ("sid", "abc+/=%", "sid=abc+/=%"),
+        ("sid+1!", "SYNTHETIC", "sid+1!=SYNTHETIC"),
+        ("sid", "\"quoted\"", "sid=\"quoted\""),
+        ("sid", "", "sid="),
+    ] {
+        let request = cookie_key_request(name, value).unwrap();
+        let field = request
+            .headers()
+            .iter()
+            .find(|h| h.name() == "Cookie")
+            .unwrap();
+        assert_eq!(field.value(), cookie.as_bytes(), "{name}");
+        assert!(field.is_sensitive());
+    }
+    // Anything else cannot be sent unchanged, and a credential is never rewritten.
+    for (name, value) in [
+        ("a b", "SYNTHETIC"),
+        ("a=b", "SYNTHETIC"),
+        ("", "SYNTHETIC"),
+        ("sid", "SYNTHETIC b"),
+        ("sid", "SYNTHETIC;b"),
+        ("sid", "SYNTHETIC,b"),
+        ("sid", "SYNTHETIC\\b"),
+        ("sid", "SYNTHETIC\u{e9}"),
+        ("sid", "\"SYNTHETIC"),
+        ("sid", "\""),
+    ] {
+        let error = cookie_key_request(name, value).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidHeader, "{name:?}");
+        assert!(error.location().is_some(), "{name:?}");
+        assert!(!format!("{error} {error:?}").contains("SYNTHETIC"));
+    }
+}

@@ -13,7 +13,7 @@ The implemented style profile is:
 | Path | `simple`, `label`, `matrix`: scalars, scalar arrays and flat objects |
 | Header | `simple`: scalars, scalar arrays and flat objects |
 | Query | `form`, flat `deepObject`, and `spaceDelimited`/`pipeDelimited` arrays or flat objects |
-| Cookie | `form` with the edition's applicable flag rules |
+| Cookie | `form` with the edition's applicable flag rules; names unchanged |
 | Named forms | `form`, flat `deepObject`, and `spaceDelimited`/`pipeDelimited`, subject to edition applicability |
 
 Flat `deepObject` requires scalar members. It requires `explode: true` under the
@@ -51,12 +51,21 @@ A collection comma stays `,`; a comma inside its data is `%2C`. Content-based
 forms retain the WHATWG-compatible tuple encoding profile, including `%7E` for
 `~` and literal `*`; default style expansion uses literal `~` and `%2A`.
 
+A cookie name is sent as it is, because a server matches cookie names exactly
+([RFC6265 §4.1.1](https://www.rfc-editor.org/rfc/rfc6265#section-4.1.1)). That holds
+for a declared name, for the member names of an exploded object and for an API key's
+name; a name that is not a token refuses with `InvalidHeader`. A `form` cookie value is
+percent-encoded as in a URI, which is what `form` (RFC 6570) defines. An API key's
+cookie value is the key unchanged, so it must be a cookie-value (cookie-octets,
+optionally in double quotes) or the request refuses with `InvalidHeader`.
+
 `allowReserved` applies to query in 3.0/3.1 and additionally path and form-style
 cookies in 3.2. Our component-safe expansion preserves applicable reserved data
 and valid `%HH` triples, including hex case. Invalid percent signs become `%25`.
 It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and an active
-collection comma or matrix framing. Names always remain logical names: `%74oken` is encoded as
-`%2574oken`, never silently renamed `token`. A generated name such as `meta[x]`
+collection comma or matrix framing. Query and form names always remain logical
+names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`. A
+generated name such as `meta[x]`
 participates in the same credential collision check as an authored name.
 Percent triples are not decoded while constructing a request.
 

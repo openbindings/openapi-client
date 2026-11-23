@@ -557,3 +557,77 @@ fn yaml_declaration_refusal_retains_authored_location_and_ignored_boolean_is_typ
         .unwrap_err();
     assert_eq!(e.reason(), Some(&DiagnosticReason::AmbiguousStyleDelimiter));
 }
+
+fn cookie_header(request: &transport::PreparedRequest) -> String {
+    let field = request
+        .headers()
+        .iter()
+        .find(|h| h.name().eq_ignore_ascii_case("cookie"))
+        .unwrap();
+    String::from_utf8(field.value().to_vec()).unwrap()
+}
+fn cookie_document(version: &str, parameter: Json) -> Document {
+    let d = json!({"openapi":version,"servers":[{"url":"https://api.example"}],
+        "paths":{"/send":{"get":{"operationId":"send","parameters":[parameter]}}}});
+    Document::parse(d.to_string(), None, Limits::default()).unwrap()
+}
+fn send_cookie(document: &Document, name: &str, value: &str) -> Result<String, Diagnostic> {
+    document
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .parameter_exact(ParameterLocation::Cookie, name, &exact(value))
+        .prepare()
+        .map(|request| cookie_header(&request))
+}
+#[test]
+fn cookie_names_are_sent_unchanged_and_values_follow_the_style() {
+    for version in VERSIONS {
+        // A cookie name is a token (RFC 6265 §4.1.1) the server matches as it
+        // is. form style percent-encodes the value, as RFC 6570 does.
+        for (name, config, value, expected) in [
+            ("a+b!", json!({}), r#""x y""#, "a+b!=x%20y"),
+            ("__Host-id", json!({}), r#""v""#, "__Host-id=v"),
+            ("p", json!({}), r#""a+b/c""#, "p=a%2Bb%2Fc"),
+            (
+                "p",
+                json!({"explode":true}),
+                r#"{"k+1":"v w"}"#,
+                "k+1=v%20w",
+            ),
+        ] {
+            let mut parameter = config;
+            parameter["name"] = json!(name);
+            parameter["in"] = json!("cookie");
+            parameter["schema"] = json!({});
+            let document = cookie_document(version, parameter);
+            assert_eq!(
+                send_cookie(&document, name, value).unwrap(),
+                expected,
+                "{version}: {name}"
+            );
+        }
+        // A name that is not a token cannot be a cookie name at all.
+        for (name, config, value) in [
+            ("a b", json!({}), r#""v""#),
+            ("a=b", json!({}), r#""v""#),
+            ("caf\u{e9}", json!({}), r#""v""#),
+            ("p", json!({"explode":true}), r#"{"a b":"v"}"#),
+            ("p", json!({"explode":true}), r#"{"a;b":"v"}"#),
+            ("p", json!({"explode":true}), r#"{"":"v"}"#),
+        ] {
+            let mut parameter = config;
+            parameter["name"] = json!(name);
+            parameter["in"] = json!("cookie");
+            parameter["schema"] = json!({});
+            let document = cookie_document(version, parameter);
+            let error = send_cookie(&document, name, value).unwrap_err();
+            assert_eq!(
+                error.code(),
+                Code::InvalidHeader,
+                "{version}: {name} {value}"
+            );
+            assert!(error.location().is_some(), "{version}: {name} {value}");
+        }
+    }
+}
