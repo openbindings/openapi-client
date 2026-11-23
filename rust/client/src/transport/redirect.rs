@@ -46,8 +46,9 @@ impl PreparedRequest {
     /// `Content-Encoding`, `Content-Language` and `Content-Location`. `Location`
     /// resolves against this request's target as an RFC 3986 reference, removing
     /// only literal dot segments, and its fragment is dropped. Scheme and host are
-    /// written in lowercase, a default or empty port is left out and an empty path
-    /// is `/` (RFC 9110 §4.2.3); path and query keep their spelling.
+    /// written in lowercase, with a host's percent triples in uppercase hexadecimal,
+    /// a default or empty port is left out and an empty path is `/` (RFC 9110
+    /// §4.2.3, RFC 3986 §6.2.2.1); path and query keep their spelling.
     ///
     /// The next target is that resolved `Location`: the step adds no query pair and
     /// removes none, so a query credential reaches it only when the `Location`

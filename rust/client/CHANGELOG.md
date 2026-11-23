@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Write a host's percent-encoded octets in uppercase hexadecimal when deriving
+  an origin and a followed redirect's target, the normal form RFC 3986 §6.2.2.1
+  gives them. They were lowercased with the rest of the host.
+
 - Stop refusing an exploded object cookie parameter (`form`, `explode: true`)
   whose own name is not a cookie token. Such a parameter writes only its
   members' names, and each of those must still be a token (RFC 6265 §4.1.1).

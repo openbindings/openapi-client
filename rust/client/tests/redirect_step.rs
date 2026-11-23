@@ -266,6 +266,8 @@ fn relative_and_absolute_locations_resolve_against_the_target() {
             "https://other.example:8443/x",
         ),
         ("https://[2001:DB8::1]:443/x", "https://[2001:db8::1]/x"),
+        // A percent triple's normal form is uppercase hexadecimal (RFC 3986 §6.2.2.1).
+        ("https://Ex%4a%4Ample.test/", "https://ex%4A%4Ample.test/"),
     ] {
         assert_eq!(
             next(&original, 302, location).target(),

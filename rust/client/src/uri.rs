@@ -139,17 +139,23 @@ pub fn origin(target: &str) -> Result<String, Diagnostic> {
         .port_to_u16()
         .map_err(|_| invalid())?
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
-    Ok(format!(
-        "{scheme}://{}:{port}",
-        a.host().to_ascii_lowercase()
-    ))
+    // A percent triple's normal form is uppercase hexadecimal (RFC 3986 §6.2.2.1).
+    let mut host = a.host().to_ascii_lowercase();
+    for (i, _) in a.host().match_indices('%') {
+        if let Some(hex) = host.get_mut(i + 1..i + 3) {
+            hex.make_ascii_uppercase();
+        }
+    }
+    Ok(format!("{scheme}://{host}:{port}"))
 }
 /// Resolve a redirect's Location reference against the request target, drop any
 /// fragment and require an admitted HTTP(S) destination. Only literal dot
 /// segments are removed, and path and query keep their spelling. Scheme and host
-/// are written in lowercase, a default or empty port is left out and an empty path
-/// is "/": RFC 9110 §4.2.3 makes each the same URI and RFC 3986 §6.2.3 its normal
-/// form, the one HTTP stacks send, so a `Location` naming only an origin is usable.
+/// are written in lowercase but for a host's percent triples, which take uppercase
+/// hexadecimal, a default or empty port is left out and an empty path is "/":
+/// RFC 9110 §4.2.3 makes each the same URI and RFC 3986 §6.2.2.1 and §6.2.3 its
+/// normal form, the one HTTP stacks send, so a `Location` naming only an origin is
+/// usable.
 pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Diagnostic> {
     let mut resolved = resolve(location, target)?;
     // Scheme, authority, path and query never contain a raw '#', so the first
