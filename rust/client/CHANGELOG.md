@@ -28,9 +28,11 @@
 - Add `PreparedRequest::follow_redirect`, an explicit redirect step that derives
   the next request from a 301, 302, 303, 307 or 308 outcome and sends nothing.
   It applies the Fetch standard's method and content rules, resolves `Location`
-  under the literal dot-segment policy, keeps credentials on the same origin and
-  removes them and `Cookie` on another, refuses https to http, requires complete
-  header delivery and refuses an opaque redirect. Add `Limits::redirects`
+  under the literal dot-segment policy and targets it exactly, adding and
+  removing no query pair, so a query credential follows only when the
+  `Location` carries it. It keeps header and cookie credentials on the same
+  origin and removes them and `Cookie` on another, refuses https to http,
+  requires complete header delivery and refuses an opaque redirect. Add `Limits::redirects`
   (default 20), `LimitKind::Redirects`, `DiagnosticReason::Redirect` and
   `diagnostics::RedirectRefusal`. Struct literals of `Limits` without
   `..Limits::default()` need the new field. Admission, `send` and existing

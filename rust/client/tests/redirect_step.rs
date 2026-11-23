@@ -308,7 +308,7 @@ fn unusable_locations_refuse_with_a_controlled_reason() {
 }
 
 #[test]
-fn same_origin_redirect_keeps_credentials_in_header_query_and_cookie() {
+fn same_origin_redirect_keeps_header_and_cookie_credentials_and_targets_the_location() {
     let document = parse(Limits::default());
     let original = secured(&document);
     assert_eq!(
@@ -319,18 +319,12 @@ fn same_origin_redirect_keeps_credentials_in_header_query_and_cookie() {
         value(&original, "cookie"),
         Some(b"theme=dark; session=SESSION".as_slice())
     );
+    // The target is the resolved Location: no query pair is added or removed,
+    // so a query credential reaches it only when the Location carries it.
     for (location, target) in [
-        // The Location's own query replaces the request's; the credential follows it.
-        (
-            "/v2/items/alpha",
-            "https://api.example/v2/items/alpha?api_key=KEY",
-        ),
-        (
-            "?page=2",
-            "https://api.example/v1/items/alpha?page=2&api_key=KEY",
-        ),
-        ("/v2?", "https://api.example/v2?api_key=KEY"),
-        // A query-preserving redirect already carries it; nothing is duplicated.
+        ("/v2/items/alpha", "https://api.example/v2/items/alpha"),
+        ("?page=2", "https://api.example/v1/items/alpha?page=2"),
+        ("/v2?", "https://api.example/v2?"),
         ("", "https://api.example/v1/items/alpha?q=x&api_key=KEY"),
         (
             "/v2?q=x&api_key=KEY",
@@ -338,13 +332,12 @@ fn same_origin_redirect_keeps_credentials_in_header_query_and_cookie() {
         ),
         (
             "/v2?api_key=KEY&q=x",
-            "https://api.example/v2?q=x&api_key=KEY",
+            "https://api.example/v2?api_key=KEY&q=x",
         ),
+        ("/v2?api_key=OTHER", "https://api.example/v2?api_key=OTHER"),
+        ("/v2?api_key", "https://api.example/v2?api_key"),
         // Host case and an explicit default port compare as the same origin.
-        (
-            "https://API.EXAMPLE:443/v3",
-            "https://API.EXAMPLE:443/v3?api_key=KEY",
-        ),
+        ("https://API.EXAMPLE:443/v3", "https://API.EXAMPLE:443/v3"),
     ] {
         let derived = next(&original, 307, location);
         assert_eq!(derived.target(), target, "{location}");
@@ -352,7 +345,7 @@ fn same_origin_redirect_keeps_credentials_in_header_query_and_cookie() {
         assert_eq!(derived.headers(), original.headers());
         // A derived request keeps the provenance a second hop needs.
         let again = next(&derived, 308, "/v4");
-        assert!(again.target().ends_with("/v4?api_key=KEY"), "{location}");
+        assert!(again.target().ends_with("/v4"), "{location}");
         assert_eq!(again.headers(), original.headers());
         let away = next(&derived, 308, "https://other.example/v4");
         assert_eq!(away.target(), "https://other.example/v4");
@@ -360,19 +353,15 @@ fn same_origin_redirect_keeps_credentials_in_header_query_and_cookie() {
 }
 
 #[test]
-fn cross_origin_redirect_removes_credentials_from_header_query_and_cookie() {
+fn cross_origin_redirect_removes_header_and_cookie_credentials_and_targets_the_location() {
     let document = parse(Limits::default());
     let original = secured(&document);
+    // The step removes what the request carries; the Location is the server's.
     for (location, target) in [
         (
             "https://other.example/v1/items/alpha?q=x&api_key=KEY",
-            "https://other.example/v1/items/alpha?q=x",
+            "https://other.example/v1/items/alpha?q=x&api_key=KEY",
         ),
-        (
-            "https://other.example/files?api_key=KEY",
-            "https://other.example/files",
-        ),
-        // Only the applied credential pair is ours; other values are the server's.
         (
             "https://other.example/files?api_key=OTHER",
             "https://other.example/files?api_key=OTHER",
@@ -500,7 +489,7 @@ fn redirect_limit_admits_twenty_and_refuses_the_twenty_first() {
         current = next(&current, 302, &format!("/v1/hop/{hop}"));
         assert_eq!(
             current.target(),
-            format!("https://api.example/v1/hop/{hop}?api_key=KEY")
+            format!("https://api.example/v1/hop/{hop}")
         );
     }
     let error = follow(&current, 302, "/v1/hop/21").unwrap_err();
@@ -547,22 +536,6 @@ fn redirect_target_respects_the_target_byte_limit() {
             ..
         })
     ));
-}
-
-#[test]
-fn same_origin_location_that_renames_a_query_credential_collides() {
-    let document = parse(Limits::default());
-    let original = secured(&document);
-    for location in [
-        "/v2?api_key=OTHER",
-        "/v2?api_key",
-        "?q=x&api_key=KEY&api_key=OTHER",
-    ] {
-        let error = follow(&original, 307, location).unwrap_err();
-        assert_eq!(error.code(), Code::CredentialCollision, "{location}");
-        assert_eq!(error.context(), Some(&DiagnosticContext::PreparedRequest));
-        assert!(!format!("{error} {error:?}").contains("KEY"));
-    }
 }
 
 #[test]
@@ -734,10 +707,7 @@ fn a_base_url_decides_which_redirects_keep_credentials() {
         "https://staging.example/v2/items/alpha?api_key=KEY"
     );
     let same = next(&request, 307, "/v2/moved");
-    assert_eq!(
-        same.target(),
-        "https://staging.example/v2/moved?api_key=KEY"
-    );
+    assert_eq!(same.target(), "https://staging.example/v2/moved");
     assert_eq!(
         value(&same, "authorization"),
         Some(b"Bearer TOKEN".as_slice())
