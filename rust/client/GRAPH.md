@@ -86,8 +86,10 @@ refuse with `AmbiguousReference`. ID lookup never selects a conflicting declarat
 as a winner; IDs from every layer still participate in global uniqueness checks.
 Unaffected operations remain discoverable, selectable and preparable.
 
-Repeated recognized shared fields (parameters, or the edition's metadata/server
-fields) still refuse the whole mount. The conservative whole-mount policy for two
+Repeated shared fields that shape a request (`parameters`, and `servers` where the
+edition has it) still refuse the whole mount. A repeated `summary` or `description`
+is no conflict, because neither changes a request; `ResolvedReference` reports the
+referring Path Item's text. The conservative whole-mount policy for two
 3.2 `additionalOperations` maps is unchanged. Missing resources, wrong-kind targets,
 cycles, incompatible editions and reference-depth limits still fail resolution.
 `discovery_complete()` describes declaration visibility, not operation validity;

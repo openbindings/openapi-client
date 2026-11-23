@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- Stop treating a Path Item `$ref` whose referring and referenced items both
+  carry `summary` or `description` as a conflict. Neither field changes a
+  request, so the path's operations stay discoverable and preparable, and
+  `ResolvedReference` reports the referring item's text. Repeated `parameters`,
+  `servers` and methods conflict as before.
+
 - Ignore an OAS 3.0 `requestBody` on OPTIONS as on GET, HEAD, DELETE and TRACE.
   OAS 3.0.4 §4.7.10.1 supports `requestBody` only where HTTP explicitly defines
   request body semantics and has consumers ignore it elsewhere; RFC 7231 §4.3.7
