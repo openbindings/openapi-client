@@ -54,7 +54,9 @@ forms retain the WHATWG-compatible tuple encoding profile, including `%7E` for
 A cookie name is sent as it is, because a server matches cookie names exactly
 ([RFC6265 §4.1.1](https://www.rfc-editor.org/rfc/rfc6265#section-4.1.1)). That holds
 for a declared name, for the member names of an exploded object and for an API key's
-name; a name that is not a token refuses with `InvalidHeader`. A `form` cookie value is
+name; a name that is not a token refuses with `InvalidHeader`. Only a name that is
+written must be a token: an exploded object writes its members' names, not the declared
+one. A `form` cookie value is
 percent-encoded as in a URI, which is what `form` (RFC 6570) defines; a value to send
 unchanged is a `content` parameter, below. An API key's cookie value is the key
 unchanged, so it must be a cookie-value (cookie-octets, optionally in double quotes) or

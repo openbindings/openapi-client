@@ -595,6 +595,13 @@ fn cookie_names_are_sent_unchanged_and_values_follow_the_style() {
                 r#"{"k+1":"v w"}"#,
                 "k+1=v%20w",
             ),
+            // An exploded object writes only its members' names.
+            (
+                "user prefs",
+                json!({}),
+                r#"{"theme":"dark","k+1":"v"}"#,
+                "theme=dark; k+1=v",
+            ),
         ] {
             let mut parameter = config;
             parameter["name"] = json!(name);
@@ -612,6 +619,7 @@ fn cookie_names_are_sent_unchanged_and_values_follow_the_style() {
             ("a b", json!({}), r#""v""#),
             ("a=b", json!({}), r#""v""#),
             ("caf\u{e9}", json!({}), r#""v""#),
+            ("a b", json!({"explode":true}), r#"["v","w"]"#),
             ("p", json!({"explode":true}), r#"{"a b":"v"}"#),
             ("p", json!({"explode":true}), r#"{"a;b":"v"}"#),
             ("p", json!({"explode":true}), r#"{"":"v"}"#),

@@ -2740,7 +2740,12 @@ fn serialize_style(
     };
     // A cookie name is matched as it is, so it is never encoded (RFC 6265 §4.1.1).
     let name_mode = if cookie { Escape::Literal } else { mode.name() };
-    if cookie && !cookie_name(&parameter.name) {
+    // An exploded form object writes only its members' names, each checked below.
+    let members = parameter.content.is_none()
+        && cfg.style == crate::style::Style::Form
+        && cfg.explode
+        && value.kind() == ValueKind::Object;
+    if cookie && !members && !cookie_name(&parameter.name) {
         return Err(parameter.node.error(Code::InvalidHeader));
     }
     if let Some(codec) = parameter.content

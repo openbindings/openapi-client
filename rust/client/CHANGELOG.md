@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Stop refusing an exploded object cookie parameter (`form`, `explode: true`)
+  whose own name is not a cookie token. Such a parameter writes only its
+  members' names, and each of those must still be a token (RFC 6265 §4.1.1).
+
 - Write a followed redirect's target in the normal form of an http URI: scheme
   and host in lowercase, no default or empty port, and `/` for an empty path
   (RFC 9110 §4.2.3). A `Location` naming only an origin, such as
