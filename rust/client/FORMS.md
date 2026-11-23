@@ -45,14 +45,19 @@ internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
   quotes/backslashes filenames safely, and rejects control characters in names
   and filenames. Filenames are never paths to open.
 - Primitive default parts are text; object parts are JSON; binary/default octet
-  parts accept finite bytes. OAS 3.0 binary/byte format and OAS 3.1+ absent type
-  affect default media; OAS 3.1+ format strings do not transform payloads. JSON
+  parts accept finite bytes. OAS 3.0 binary/byte format affects default media;
+  OAS 3.1+ format strings do not transform payloads. JSON
   parts preserve the exact supplied token spelling, including numeric exponents.
   A `null` alternative (`type: ["string", "null"]`, or 3.0 `nullable: true`)
   decides nothing for a value that is sent: the other declared types choose the
-  default, and they must agree. A member with no declared type, or no property
-  schema at all, takes the table's `application/octet-stream` and so needs bytes
-  or an Encoding `contentType`; its media is not guessed from the supplied value.
+  default. Where no declared type decides it (no property schema, no `type`, or
+  types that disagree), the supplied value's JSON type is the only evidence and
+  takes the table's row: an object is `application/json`; a string, number or
+  boolean is `text/plain`; an array is one part per item, each by its own type,
+  with a nested array as one JSON part; and a null is no part, as OAS 3.1.2 §4.8.15.1.1 allows for omitted nulls.
+  Bytes have no JSON type and are `application/octet-stream`. An Encoding
+  `contentType` always decides. `describe_form_field` reports no media for
+  such a member, since it has no value to inspect.
 
 Sources: [Swagger parameters](https://spec.openapis.org/oas/v2.0.html#parameter-object),
 [3.0 encoding](https://spec.openapis.org/oas/v3.0.4.html#encoding-object),
@@ -68,8 +73,9 @@ field schema while copying its exact JSON value. This does not resolve schema
 references speculatively. Supported static references, anchors and compatible
 type conjunctions supply declaration facts, including field membership, default
 media and effective content coding. Unresolved relevant references produce typed
-needs through [GRAPH.md](GRAPH.md); unsupported or conflicting facts refuse
-without being inferred from supplied data. `describe_form_field` uses the same
+needs through [GRAPH.md](GRAPH.md); unsupported facts refuse, and only a part's
+default media, where no declared type decides it, follows the supplied value
+(above). `describe_form_field` uses the same
 selected facts. Explicit JSON media cannot erase an unresolved relevant fact.
 OAS schema `required` remains a hint; Swagger
 `required` is a protocol requirement.

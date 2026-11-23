@@ -777,13 +777,8 @@ fn a_null_alternative_does_not_block_a_members_default_media() {
             );
         }
     }
-    // Null decides nothing: the other types must still agree, and a member that
-    // can only be null has no row in the default table.
-    for ty in [
-        json!(["string", "object", "null"]),
-        json!("null"),
-        json!(["null"]),
-    ] {
+    // A member that can only be null has no row in the default table.
+    for ty in [json!("null"), json!(["null"])] {
         let doc = document(
             "3.1.2",
             "multipart/form-data",
@@ -819,31 +814,120 @@ fn a_null_alternative_does_not_block_a_members_default_media() {
 }
 
 #[test]
-fn a_member_without_a_typed_schema_defaults_to_octet_stream() {
-    for properties in [
-        json!({}),
-        json!({"file":{}}),
-        json!({"file":{"description":"any"}}),
+fn a_members_value_decides_its_media_when_no_declared_type_does() {
+    // OAS bases a part's default contentType on the property's type (3.0.4
+    // Encoding Object, 3.1.2 §4.8.15.1.1). With no property schema, no type, or
+    // types that disagree, the supplied value's JSON type is the only evidence.
+    let object = [("k", TestValue::String("v"))];
+    let nested = [TestValue::String("y")];
+    let items = [
+        TestValue::String("x"),
+        TestValue::Object(&object),
+        TestValue::Null,
+        TestValue::Array(&nested),
+    ];
+    let fields = |file: bool| {
+        let mut fields = vec![
+            FormField::value("o", &TestValue::Object(&object), Limits::default()).unwrap(),
+            FormField::value("s", "a b", Limits::default()).unwrap(),
+            FormField::value("n", &7, Limits::default()).unwrap(),
+            FormField::value("t", &true, Limits::default()).unwrap(),
+            FormField::value("a", &TestValue::Array(&items), Limits::default()).unwrap(),
+            FormField::value("z", &TestValue::Null, Limits::default()).unwrap(),
+        ];
+        if file {
+            fields.push(FormField::part("f", Part::bytes(b"\x00a")));
+        }
+        fields
+    };
+    for (version, schema) in [
+        ("3.0.4", None),
+        ("3.0.4", Some(json!({}))),
+        ("3.0.4", Some(json!({"description":"any"}))),
+        ("3.1.2", None),
+        ("3.1.2", Some(json!({}))),
+        ("3.1.2", Some(json!({"type":["string","object"]}))),
+        ("3.1.2", Some(json!({"type":["object","null","integer"]}))),
+        ("3.2.1", Some(json!({"type":["boolean","object"]}))),
     ] {
+        let properties = schema.map_or(
+            json!({}),
+            |s| json!({"o":s,"s":s,"n":s,"t":s,"a":s,"z":s,"f":s}),
+        );
         let doc = document(
-            "3.1.2",
+            version,
             "multipart/form-data",
-            properties,
+            properties.clone(),
             json!({}),
             Limits::default(),
         );
+        // An array is one part per item, and a null is no part at all. Bytes
+        // have no JSON type and take application/octet-stream.
         assert_eq!(
-            multipart_body(&doc, vec![FormField::part("file", Part::bytes(b"\x00a"))]),
-            "--B\r\nContent-Disposition: form-data; name=\"file\"\r\n\
-             Content-Type: application/octet-stream\r\n\r\n\u{0}a\r\n--B--\r\n"
+            multipart_body(&doc, fields(true)),
+            "--B\r\nContent-Disposition: form-data; name=\"o\"\r\n\
+             Content-Type: application/json\r\n\r\n{\"k\":\"v\"}\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"s\"\r\n\
+             Content-Type: text/plain\r\n\r\na b\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"n\"\r\n\
+             Content-Type: text/plain\r\n\r\n7\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"t\"\r\n\
+             Content-Type: text/plain\r\n\r\ntrue\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"a\"\r\n\
+             Content-Type: text/plain\r\n\r\nx\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"a\"\r\n\
+             Content-Type: application/json\r\n\r\n{\"k\":\"v\"}\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"a\"\r\n\
+             Content-Type: application/json\r\n\r\n[\"y\"]\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"f\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n\u{0}a\r\n--B--\r\n",
+            "{version} {properties}"
         );
-        let error = doc
+        // Static inspection has no value, so it names no default media.
+        let description = doc
+            .operation_id("send")
+            .unwrap()
+            .describe_form_field("multipart/form-data", "o")
+            .unwrap();
+        assert!(
+            description.representation.unwrap().media_types.is_empty(),
+            "{version} {properties}"
+        );
+        let doc = document(
+            version,
+            "application/x-www-form-urlencoded",
+            properties.clone(),
+            json!({}),
+            Limits::default(),
+        );
+        let request = doc
             .operation_id("send")
             .unwrap()
             .request()
-            .form_fields([FormField::value("file", "a", Limits::default()).unwrap()])
+            .form_fields(fields(false))
             .prepare()
-            .unwrap_err();
-        assert_eq!(error.code(), Code::UnsupportedMedia);
+            .unwrap();
+        assert_eq!(
+            request.body().map(AsRef::as_ref).unwrap(),
+            b"o=%7B%22k%22%3A%22v%22%7D&s=a+b&n=7&t=true&a=x&a=%7B%22k%22%3A%22v%22%7D&a=%5B%22y%22%5D",
+            "{version} {properties}"
+        );
+        // A declared contentType still decides.
+        let doc = document(
+            version,
+            "multipart/form-data",
+            properties.clone(),
+            json!({"s":{"contentType":"application/json"}}),
+            Limits::default(),
+        );
+        assert_eq!(
+            multipart_body(
+                &doc,
+                vec![FormField::value("s", "a b", Limits::default()).unwrap()]
+            ),
+            "--B\r\nContent-Disposition: form-data; name=\"s\"\r\n\
+             Content-Type: application/json\r\n\r\n\"a b\"\r\n--B--\r\n",
+            "{version} {properties}"
+        );
     }
 }

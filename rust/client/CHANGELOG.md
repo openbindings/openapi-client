@@ -1,5 +1,17 @@
 # Unreleased (0.0.0)
 
+- Choose a form member's default media by the supplied value's JSON type when
+  no declared type decides it: no property schema, no `type`, or types that
+  disagree such as `["string", "object"]`. OAS bases the default on the
+  property's type (3.0.4 Encoding Object, 3.1.2 §4.8.15.1.1), and the value is
+  then the only evidence: an object is `application/json`, a string, number or
+  boolean `text/plain`, an array one part per item by the item's type (a
+  nested array is one JSON part), and a null no part. Such values used to
+  refuse with `UnsupportedMedia` or `UnsupportedSchema`. Bytes take
+  `application/octet-stream`, as they did with no type, and a declared
+  `contentType` or a schema whose types agree decides as before.
+  `describe_form_field` reports an empty `media_types` for such a member.
+
 - Refuse bytes with a filename for a multipart member whose Encoding Object sets
   `style`, `explode` or `allowReserved` (OAS 3.1 and 3.2), with
   `InvalidSelection`. A style serializes values and OAS gives a file no style

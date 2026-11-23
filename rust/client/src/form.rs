@@ -1236,16 +1236,10 @@ fn plan_one<'a>(
     }
     let content_type = if styled.is_some() {
         "text/plain".to_owned()
+    } else if let Some(media) = choose_part_media(part.media.as_deref(), payload, rules, work)? {
+        media
     } else {
-        choose_part_media(
-            part.media.as_deref(),
-            schema,
-            selection,
-            encoding,
-            source,
-            edition,
-            work,
-        )?
+        return Ok(());
     };
     if styled.is_some() && part.media.is_some() {
         return Err(located(
@@ -1327,24 +1321,42 @@ fn plan_one<'a>(
     }
     Ok(())
 }
+/// The part's media. None is a null value whose media no declaration decides; it
+/// is sent as no part, the omission OAS 3.1.2 §4.8.15.1.1 describes for nulls.
 fn choose_part_media(
     elected: Option<&str>,
-    schema: Option<&Value>,
-    selection: Option<&SchemaSelection>,
-    encoding: Option<&Value>,
-    source: &Value,
-    edition: Edition,
+    payload: &Payload<'_>,
+    rules: Rules<'_>,
     work: &mut Work<'_>,
-) -> Result<String, Diagnostic> {
+) -> Result<Option<String>, Diagnostic> {
+    let Rules {
+        schema,
+        selection,
+        encoding,
+        source,
+        edition,
+        ..
+    } = rules;
     let declared = encoding.and_then(|e| e.get("contentType"));
     let default;
     let text = if let Some(v) = &declared {
         v.as_str()
             .ok_or_else(|| v.error(Code::InvalidDeclaration))?
     } else if let Some(selection) = selection {
-        default =
+        let types =
             crate::form_description::default_media(work.graph, selection, &mut work.facts, source)?
                 .0;
+        // No declared type decides, so the value's JSON type takes OAS's row;
+        // bytes have none and keep application/octet-stream.
+        default = match (types, payload) {
+            (Some(media), _) => media,
+            (None, Payload::Bytes(_)) => "application/octet-stream",
+            (None, Payload::Value(v)) => match v.kind() {
+                ValueKind::Null => return Ok(None),
+                ValueKind::Object | ValueKind::Array => "application/json",
+                _ => "text/plain",
+            },
+        };
         default
     } else {
         let s = schema;
@@ -1459,7 +1471,7 @@ fn choose_part_media(
             FormReason::PartMediaRequired,
         ));
     };
-    work.text(chosen)
+    work.text(chosen).map(Some)
 }
 fn emit<'a>(
     name: &str,
@@ -1815,6 +1827,14 @@ pub(crate) fn describe_representation(
         let (media, sites) =
             crate::form_description::default_media(graph, selection, facts, source)?;
         record(sites, work)?;
+        // No declared type decides: preparation chooses by the supplied value.
+        let Some(media) = media else {
+            return Ok(crate::inspect::FormRepresentationDescription {
+                media_types: Vec::new(),
+                content_encoding: coding,
+                sources,
+            });
+        };
         default = media;
         default
     };
