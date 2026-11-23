@@ -41,8 +41,8 @@ impl PreparedRequest {
     /// `Location` field.
     ///
     /// 301 and 302 turn POST into GET without content and keep any other method;
-    /// 303 turns every method but HEAD into GET without content; 307 and 308 keep
-    /// the method and content. Dropping content also removes `Content-Type`,
+    /// 303 turns every method but GET and HEAD into GET without content, and a GET
+    /// keeps any content it has; 307 and 308 keep the method and content. Dropping content also removes `Content-Type`,
     /// `Content-Encoding`, `Content-Language` and `Content-Location`. `Location`
     /// resolves against this request's target as an RFC 3986 reference, removing
     /// only literal dot segments, and its fragment is dropped.
@@ -123,7 +123,7 @@ impl PreparedRequest {
         }
         let without_content = match status {
             301 | 302 => matches!(self.method, Method::Post),
-            303 => !matches!(self.method, Method::Head),
+            303 => !matches!(self.method, Method::Get | Method::Head),
             _ => false,
         };
         let headers = self

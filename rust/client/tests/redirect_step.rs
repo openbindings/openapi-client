@@ -149,7 +149,7 @@ fn each_redirect_status_sets_method_and_content() {
         ("put", 308, Put, true),
         ("get", 301, Get, true),
         ("get", 302, Get, true),
-        ("get", 303, Get, false),
+        ("get", 303, Get, true),
         ("get", 307, Get, true),
         ("get", 308, Get, true),
         ("delete", 301, Delete, true),
