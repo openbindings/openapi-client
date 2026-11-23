@@ -1,5 +1,16 @@
 # Unreleased (0.0.0)
 
+- Ignore an OAS 3.0 `requestBody` on OPTIONS as on GET, HEAD, DELETE and TRACE.
+  OAS 3.0.4 §4.7.10.1 supports `requestBody` only where HTTP explicitly defines
+  request body semantics and has consumers ignore it elsewhere; RFC 7231 §4.3.7
+  defines no use for an OPTIONS payload. A 3.0 OPTIONS operation that marks its
+  body required no longer refuses with `MissingBody`, and supplying a body for it
+  refuses with `InvalidSelection`. OAS 3.1 and 3.2 are unchanged.
+
+- Keep a GET's method, content and content fields when the redirect step follows
+  a 303. The Fetch standard changes the method and drops the body on a 303 only
+  when the method is neither GET nor HEAD.
+
 - Send a multipart part that is serialized by style (its Encoding Object sets
   `style`, `explode` or `allowReserved`, OAS 3.1 and 3.2) without a
   `Content-Type`, where it used to carry `Content-Type: text/plain`. OAS ignores

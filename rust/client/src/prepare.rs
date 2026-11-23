@@ -967,12 +967,11 @@ impl Operation {
                 media_unrestricted: media_unrestricted && !has_forms,
             }));
         }
-        // 3.0 requires consumers to ignore requestBody where HTTP semantics are undefined.
+        // 3.0 supports requestBody only where HTTP explicitly defines request body
+        // semantics and has consumers ignore it elsewhere. RFC 7231 §4.3.7 defines
+        // no use for an OPTIONS payload.
         if edition == Edition::OpenApi30
-            && !matches!(
-                self.method(),
-                Method::Post | Method::Put | Method::Patch | Method::Options
-            )
+            && !matches!(self.method(), Method::Post | Method::Put | Method::Patch)
         {
             return Ok(None);
         }
