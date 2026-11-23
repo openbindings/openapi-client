@@ -1254,6 +1254,14 @@ fn plan_one<'a>(
             FormReason::PartMediaMismatch,
         ));
     }
+    // A style serializes values; OAS gives a file no style serialization.
+    if multipart && styled.is_some() && part.filename.is_some() {
+        return Err(located(
+            source,
+            Code::InvalidSelection,
+            FormReason::ValueShape,
+        ));
+    }
     let parsed = crate::prepare::parse_media(&content_type, false)?;
     if parsed
         .parameters

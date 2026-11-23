@@ -1,5 +1,12 @@
 # Unreleased (0.0.0)
 
+- Refuse bytes with a filename for a multipart member whose Encoding Object sets
+  `style`, `explode` or `allowReserved` (OAS 3.1 and 3.2), with
+  `InvalidSelection`. A style serializes values and OAS gives a file no style
+  serialization; the part was sent with its filename and no `Content-Type`, so
+  a receiver read the file as `text/plain`. Bytes without a filename are still
+  the member's text.
+
 - Write a host's percent-encoded octets in uppercase hexadecimal when deriving
   an origin and a followed redirect's target, the normal form RFC 3986 §6.2.2.1
   gives them. They were lowercased with the rest of the host.

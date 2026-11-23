@@ -34,7 +34,8 @@ internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
   serialized by style carries only its Content-Disposition: OAS ignores
   `contentType` for it, and [RFC7578 §4.4](https://www.rfc-editor.org/rfc/rfc7578#section-4.4)
   reads a part without a Content-Type as `text/plain`, which is what
-  `describe_form_field` reports.
+  `describe_form_field` reports. A style serializes values, and OAS gives a file
+  none, so bytes with a filename for such a member refuse with `InvalidSelection`.
 - OAS 3.2 expands named array properties before applying encoding to each item,
   for both named form media. This differs from 3.1 `explode: false` on an array.
   Arrays of Parts with joining styles in pre-3.2 editions currently refuse;

@@ -649,6 +649,52 @@ fn a_multipart_part_serialized_by_style_carries_no_content_type() {
 }
 
 #[test]
+fn a_file_cannot_take_a_multipart_style() {
+    // A style serializes values; OAS gives a file no style serialization, so a
+    // part with bytes and a filename cannot be a styled member.
+    for version in ["3.1.2", "3.2.1"] {
+        for encoding in [
+            json!({"style":"form"}),
+            json!({"explode":true}),
+            json!({"allowReserved":true}),
+        ] {
+            let doc = document(
+                version,
+                "multipart/form-data",
+                json!({"styled":{"type":"string"}}),
+                json!({ "styled": encoding }),
+                Limits::default(),
+            );
+            let file = || Part::bytes(b"a b").filename("a.txt");
+            for field in [
+                FormField::part("styled", file()),
+                FormField::parts("styled", &[file()]),
+            ] {
+                let error = doc
+                    .operation_id("send")
+                    .unwrap()
+                    .request()
+                    .form_fields([field])
+                    .prepare()
+                    .unwrap_err();
+                assert_eq!(error.code(), Code::InvalidSelection, "{version} {encoding}");
+                assert_eq!(
+                    error.reason(),
+                    Some(&DiagnosticReason::Form(FormReason::ValueShape)),
+                    "{version} {encoding}"
+                );
+            }
+            // Bytes without a filename are the styled member's text.
+            assert_eq!(
+                multipart_body(&doc, vec![FormField::part("styled", Part::bytes(b"a b"))]),
+                "--B\r\nContent-Disposition: form-data; name=\"styled\"\r\n\r\na b\r\n--B--\r\n",
+                "{version} {encoding}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_null_alternative_does_not_block_a_members_default_media() {
     let fields = || {
         let object = [("k", TestValue::String("v"))];
