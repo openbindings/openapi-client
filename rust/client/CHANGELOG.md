@@ -88,6 +88,10 @@
 - Treat a media type whose subtype ends in `+json` as JSON under any top-level
   type, such as `model/gltf+json` (RFC 6839 §3.1), for request bodies, content
   parameters and response reads. Only `application/` subtypes counted before.
+  A request body that declares `application/json` beside such a type, for
+  example `model/gltf+json`, now has two media compatible with a JSON body, so
+  automatic election refuses with `AmbiguousSelection` where it used to choose
+  `application/json`; name the media with `media(..)`.
 
 - Add `PreparedRequest::follow_redirect`, an explicit redirect step that derives
   the next request from a 301, 302, 303, 307 or 308 outcome and sends nothing.
