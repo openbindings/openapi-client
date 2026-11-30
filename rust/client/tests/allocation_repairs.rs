@@ -151,12 +151,16 @@ fn joined_form_keys_keep_decoded_text_exact_numbers_and_owned_result() {
                 let (part_media, body) = if version == "3.0.4" {
                     // OAS 3.0 multipart ignores style/explode and selects the
                     // default object JSON representation, preserving lexemes.
-                    ("application/json", r#"{"caf\u00e9 x":1e+3,"q\"":-0}"#)
+                    (
+                        "\r\nContent-Type: application/json",
+                        r#"{"caf\u00e9 x":1e+3,"q\"":-0}"#,
+                    )
                 } else {
-                    ("text/plain", "café x|1e+3|q\"|-0")
+                    // A part serialized by style carries no Content-Type.
+                    ("", "café x|1e+3|q\"|-0")
                 };
                 format!(
-                    "--{boundary}\r\nContent-Disposition: form-data; name=\"p\"\r\nContent-Type: {part_media}\r\n\r\n{body}\r\n--{boundary}--\r\n"
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"p\"{part_media}\r\n\r\n{body}\r\n--{boundary}--\r\n"
                 )
             } else {
                 "p=caf%C3%A9%20x%7C1e%2B3%7Cq%22%7C-0".into()

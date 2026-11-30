@@ -12,8 +12,8 @@ Start with the native HTTP path in the [client tutorial](client/README.md).
    retrieval base, and `Limits`. It accepts Swagger 2.0 and OpenAPI 3.0, 3.1 and
    3.2 families without changing their edition. [Run `load`](client/examples/load.rs).
 2. **List and describe.** Enumerate `operations()`, check `discovery_complete()`
-   and `graph_issues()`, then read each operation's effective `describe()` or
-   focused `parameters()`. [Run `inspect`](client/examples/inspect.rs).
+   and `graph_issues()`, then read each operation's effective `describe()`,
+   `servers()` or focused `parameters()`. [Run `inspect`](client/examples/inspect.rs).
 3. **Build and send natively.** Create a native `Client`, build with
    `operation.request().parameter(..., &value).json(&model)`, and await
    `client.send(request)`. [Run `send`](reqwest/examples/send.rs).

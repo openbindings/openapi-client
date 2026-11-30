@@ -114,6 +114,8 @@ pub enum SelectionKind {
     Media,
     /// Index in the effective security alternatives.
     Security,
+    /// A caller base URL replacing the effective servers.
+    BaseUrl,
 }
 /// Why the document's edition cannot be interpreted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

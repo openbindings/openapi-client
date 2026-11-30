@@ -1817,9 +1817,11 @@ pub(crate) fn path_item_method(name: &str, edition: Edition) -> Option<crate::in
         _ => Some(method),
     }
 }
+// `summary` and `description` are left out: they change no request, and the
+// referring Path Item's text is the one reported.
 fn path_item_shared_field(name: &str, edition: Edition) -> bool {
     name == "parameters"
-        || edition != Edition::Swagger20 && matches!(name, "summary" | "description" | "servers")
+        || edition != Edition::Swagger20 && name == "servers"
         || edition == Edition::OpenApi32 && name == "additionalOperations"
 }
 fn enqueue(

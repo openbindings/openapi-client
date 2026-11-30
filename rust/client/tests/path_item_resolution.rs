@@ -196,12 +196,8 @@ fn external_conflict_evidence_retains_the_declaring_source_and_shared_parameters
 
 #[test]
 fn recognized_shared_conflicts_still_block_the_whole_mount() {
-    for field in ["summary", "description", "parameters", "servers"] {
-        let value = if matches!(field, "parameters" | "servers") {
-            json!([])
-        } else {
-            json!("same")
-        };
+    for field in ["parameters", "servers"] {
+        let value = json!([]);
         let doc = document(
             "3.1.2",
             json!({"/x":{"$ref":"#/components/pathItems/P",field:value}}),
@@ -229,6 +225,31 @@ fn recognized_shared_conflicts_still_block_the_whole_mount() {
         resolved(&doc, "/paths/~1x").unwrap_err().code(),
         Code::AmbiguousReference
     );
+}
+
+#[test]
+fn repeated_summary_and_description_do_not_conflict() {
+    // Neither field changes a request, so repeating one leaves every operation usable.
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let doc = document(
+            version,
+            json!({
+                "/x":{"$ref":"#/paths/~1definition","summary":"outer","description":"outer text"},
+                "/definition":{"summary":"inner","description":"inner text","get":{},"post":{}}
+            }),
+            json!({}),
+            Limits::default(),
+        );
+        assert!(doc.discovery_complete());
+        assert_eq!(doc.graph_issues().count(), 0);
+        let path = resolved(&doc, "/paths/~1x").unwrap();
+        assert!(path.path_item_conflicts.is_empty());
+        // The referring Path Item's text describes the mount.
+        assert_eq!(path.summary.unwrap().as_str(), Some("outer"));
+        assert_eq!(path.description.unwrap().as_str(), Some("outer text"));
+        prepared(&doc, Method::Get);
+        prepared(&doc, Method::Post);
+    }
 }
 
 #[test]

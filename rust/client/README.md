@@ -53,7 +53,10 @@ Check `discovery_complete()` and `graph_issues()` alongside the known inventory.
 An unresolved Path Item can hide duplicate IDs, so `operation_id(...)` refuses
 incomplete discovery. Explicit path/method lookup can still select unaffected
 operations. `parameters()` inspects effective parameters without compiling
-unrelated body or security declarations. `inspect()` exposes authored data.
+unrelated body or security declarations. `servers()` builds the effective server
+choices, which `describe()` leaves out because operations usually inherit one
+list: for OpenAPI 3.x, `inspect().servers` is the declaration they share, so a
+caller can build each distinct list once. `inspect()` exposes authored data.
 Descriptions can retain unsupported declarations; they do not guarantee a call
 can be prepared. See [graphs](GRAPH.md) and [schemas](SCHEMAS.md).
 
@@ -89,6 +92,11 @@ Multiple usable servers, compatible media or security alternatives require
 `.server(index)`, `.media(concrete_type)` or `.security(index)`. Credentials
 are supplied by scheme and permitted origins; they never elect a security
 alternative. These election and credential rules are client policies.
+To call a deployment the document does not list, such as staging, replace the
+effective servers with `.base_url("https://staging.example/v2")`: one absolute
+`http` or `https` URL without userinfo, query or fragment. The operation path is
+appended to it, credential origins and redirects are checked against it, and
+`.server` or `.server_variable` alongside it refuse.
 Configure shared credentials, deadlines and TLS roots in the
 [native companion](../reqwest/README.md). For named forms and finite uploads,
 use [forms](FORMS.md). Custom transports use the [host reference](HOSTS.md).
@@ -152,9 +160,12 @@ while let Some(next) = request.follow_redirect(&outcome)? {
 Run `cargo run --manifest-path rust/Cargo.toml -p dynamic-openapi-client-reqwest --example redirect`.
 `follow_redirect` sends nothing and returns `None` when the outcome is final: no
 response, a status other than 301, 302, 303, 307 or 308, or no `Location`. It
-applies each status's method and content rule, keeps credentials on the same
-origin, removes every credential and `Cookie` field on another origin, refuses
-https to http and stops past `Limits::redirects` (default 20). These are client
+applies each status's method and content rule and targets the resolved `Location`
+with no query pair added or removed, so a query credential follows only if the
+`Location` carries it. It keeps
+header and cookie credentials on the same origin, removes them and every `Cookie`
+field on another origin, refuses https to http and stops past `Limits::redirects`
+(default 20). These are client
 policies ([CP25](../../docs/policies.md#cp25-explicit-redirect-step)). The loop
 starts from a `PreparedRequest`, so supply credentials on the builder: the native
 companion applies its configured credentials only in `send`. A browser exposes a

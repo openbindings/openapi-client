@@ -110,7 +110,10 @@ fn effective_description_retains_schema_dialects_and_source_without_conversion()
         let doc = document(&value);
         let operation = doc.operation_id("create").unwrap();
         let desc = operation.describe().unwrap();
-        assert_eq!(desc.servers[0].url, "https://api.example/v1");
+        assert_eq!(
+            operation.servers().unwrap()[0].url,
+            "https://api.example/v1"
+        );
         assert_eq!(desc.parameters.len(), 1);
         let body = desc.request_body.unwrap();
         assert!(body.required);
@@ -157,7 +160,7 @@ fn legacy_collections_servers_and_bodyless_calls_follow_original_declarations() 
             format!("https://api.example/v2/list?q={expected}")
         );
         assert!(request.body().map(AsRef::as_ref).is_none());
-        assert_eq!(op.describe().unwrap().servers.len(), 1);
+        assert_eq!(op.servers().unwrap().len(), 1);
     }
     let doc = document(
         &json!({"swagger":"2.0","host":"other.example:8443","paths":{"/list":{"get":{"operationId":"list","responses":{"204":{"description":"empty"}}}}}}),
@@ -245,18 +248,24 @@ fn local_references_respect_edition_siblings_and_legacy_body_inheritance() {
 
 #[test]
 fn request_body_applicability_differs_between_30_and_later_editions() {
-    for version in ["3.0.4", "3.1.2", "3.2.1"] {
-        let doc = document(
-            &json!({"openapi":version,"paths":{"/":{"get":{"operationId":"get","requestBody":{"required":true,"content":{"application/json":{}}},"responses":{"200":{"description":"ok"}}}}}}),
-        );
-        let operation = doc.operation_id("get").unwrap();
-        let empty = operation.request().prepare();
-        if version == "3.0.4" {
-            assert!(empty.is_ok());
-            assert!(operation.describe().unwrap().request_body.is_none());
-        } else {
-            assert_eq!(empty.unwrap_err().code(), Code::MissingBody);
-            assert!(operation.describe().unwrap().request_body.is_some());
+    // 3.0 supports requestBody only where HTTP explicitly defines request body
+    // semantics, so it is ignored on every method but POST, PUT and PATCH.
+    for method in ["get", "head", "delete", "options", "trace"] {
+        for version in ["3.0.4", "3.1.2", "3.2.1"] {
+            let doc = document(
+                &json!({"openapi":version,"paths":{"/":{method:{"operationId":"op","requestBody":{"required":true,"content":{"application/json":{}}},"responses":{"200":{"description":"ok"}}}}}}),
+            );
+            let operation = doc.operation_id("op").unwrap();
+            let empty = operation.request().prepare();
+            if version == "3.0.4" {
+                assert!(empty.is_ok(), "{method}");
+                assert!(operation.describe().unwrap().request_body.is_none());
+                let supplied = operation.request().json(&json!({"a": 1})).prepare();
+                assert_eq!(supplied.unwrap_err().code(), Code::InvalidSelection);
+            } else {
+                assert_eq!(empty.unwrap_err().code(), Code::MissingBody, "{method}");
+                assert!(operation.describe().unwrap().request_body.is_some());
+            }
         }
     }
 }

@@ -1,5 +1,110 @@
 # Unreleased (0.0.0)
 
+- Choose a form member's default media by the supplied value's JSON type when
+  no declared type decides it: no property schema, no `type`, or types that
+  disagree such as `["string", "object"]`. OAS bases the default on the
+  property's type (3.0.4 Encoding Object, 3.1.2 §4.8.15.1.1), and the value is
+  then the only evidence: an object is `application/json`, a string, number or
+  boolean `text/plain`, an array one part per item by the item's type (a
+  nested array is one JSON part), and a null no part. Such values used to
+  refuse with `UnsupportedMedia` or `UnsupportedSchema`. Bytes take
+  `application/octet-stream`, as they did with no type, and a declared
+  `contentType` or a schema whose types agree decides as before.
+  `describe_form_field` reports an empty `media_types` for such a member.
+
+- Refuse bytes with a filename for a multipart member whose Encoding Object sets
+  `style`, `explode` or `allowReserved` (OAS 3.1 and 3.2), with
+  `InvalidSelection`. A style serializes values and OAS gives a file no style
+  serialization; the part was sent with its filename and no `Content-Type`, so
+  a receiver read the file as `text/plain`. Bytes without a filename are still
+  the member's text.
+
+- Write a host's percent-encoded octets in uppercase hexadecimal when deriving
+  an origin and a followed redirect's target, the normal form RFC 3986 §6.2.2.1
+  gives them. They were lowercased with the rest of the host.
+
+- Stop refusing an exploded object cookie parameter (`form`, `explode: true`)
+  whose own name is not a cookie token. Such a parameter writes only its
+  members' names, and each of those must still be a token (RFC 6265 §4.1.1).
+
+- Write a followed redirect's target in the normal form of an http URI: scheme
+  and host in lowercase, no default or empty port, and `/` for an empty path
+  (RFC 9110 §4.2.3). A `Location` naming only an origin, such as
+  `https://cdn.example`, was derived as written, and the native and Fetch hosts
+  refused it because their URL parsers would change it. Path and query keep
+  their spelling.
+
+- Stop treating a Path Item `$ref` whose referring and referenced items both
+  carry `summary` or `description` as a conflict. Neither field changes a
+  request, so the path's operations stay discoverable and preparable, and
+  `ResolvedReference` reports the referring item's text. Repeated `parameters`,
+  `servers` and methods conflict as before.
+
+- Ignore an OAS 3.0 `requestBody` on OPTIONS as on GET, HEAD, DELETE and TRACE.
+  OAS 3.0.4 §4.7.10.1 supports `requestBody` only where HTTP explicitly defines
+  request body semantics and has consumers ignore it elsewhere; RFC 7231 §4.3.7
+  defines no use for an OPTIONS payload. A 3.0 OPTIONS operation that marks its
+  body required no longer refuses with `MissingBody`, and supplying a body for it
+  refuses with `InvalidSelection`. OAS 3.1 and 3.2 are unchanged.
+
+- Keep a GET's method, content and content fields when the redirect step follows
+  a 303. The Fetch standard changes the method and drops the body on a 303 only
+  when the method is neither GET nor HEAD.
+
+- Send a multipart part that is serialized by style (its Encoding Object sets
+  `style`, `explode` or `allowReserved`, OAS 3.1 and 3.2) without a
+  `Content-Type`, where it used to carry `Content-Type: text/plain`. OAS ignores
+  `contentType` for such a part and places only its name and value (3.1.2
+  §4.8.15.1.2, Appendix C); RFC 7578 §4.4 reads the absent header as
+  `text/plain`, and it is the form browsers and common HTTP clients write for a
+  text field. Parts with a declared or default content type are unchanged.
+
+- Choose a form member's default media from its non-null types when its schema
+  also allows `null` (`type: ["string", "null"]`, or OAS 3.0 `nullable: true`),
+  instead of refusing with `UnsupportedSchema`. OAS 3.1.2 §4.8.15.1.1 makes the
+  null alternative irrelevant to a value that is sent. Non-null types that
+  disagree, and a schema that allows only `null`, still refuse.
+
+- Support `content` cookie parameters, which OAS recommends for a cookie whose
+  value percent-encoding does not suit (§4.8.12.2.3, Appendix D.1). The
+  representation is sent unchanged and must be a cookie-value (RFC 6265
+  §4.1.1); otherwise the request refuses with `InvalidHeader`.
+
+- Send cookie names unchanged, and cookie API key values too, since a server
+  reads both as they are (RFC 6265 §4.1.1). Names that are not tokens and key
+  values that are not cookie-values now refuse with `InvalidHeader` instead of
+  being percent-encoded into another cookie. `form` cookie values stay
+  percent-encoded, as RFC 6570 defines them.
+
+- Move effective server choices out of `describe()` into `Operation::servers()`
+  and `servers_with_cancellation()`. Operations usually inherit one server list,
+  so describing every operation rebuilt the same descriptions each time; a
+  caller can now build each distinct list once, identifying it for OpenAPI 3.x
+  by `inspect().servers`. A malformed server list no longer stops `describe()`.
+  Unpublished breaking change: `EffectiveOperationDescription` has no `servers`
+  field; call `servers()` instead.
+
+- Add `RequestBuilder::base_url`, which replaces an operation's effective
+  servers with one absolute http or https URL without userinfo, query or
+  fragment, such as a staging deployment. The request target, credential
+  origins and the redirect step's origin checks use it; `server` and
+  `server_variable` refuse alongside it. Add `SelectionKind::BaseUrl` for its
+  diagnostics; exhaustive matches need an added arm.
+
+- Apply the schemes of a security alternative in ascending order of scheme name,
+  so two query or two cookie API keys are written in that order rather than in
+  the requirement object's member order. Parameters keep their effective order:
+  Path Item parameters with overrides in place, then the Operation's own. The
+  order is recorded as client policy CP26 in `docs/policies.md`.
+
+- Treat a media type whose subtype ends in `+json` as JSON under any top-level
+  type, such as `model/gltf+json` (RFC 6839 §3.1), for request bodies, content
+  parameters and response reads. Only `application/` subtypes counted before.
+  A request body that declares `application/json` beside such a type, for
+  example `model/gltf+json`, now has two media compatible with a JSON body, so
+  automatic election refuses with `AmbiguousSelection` where it used to choose
+  `application/json`; name the media with `media(..)`.
+
 - Declare dependencies as caret ranges at their previous minimums instead of
   exact versions, so a consumer can resolve one compatible tokio, serde_json,
   http, bytes or wasm-bindgen with its other dependencies (for example a crate
@@ -11,9 +116,11 @@
 - Add `PreparedRequest::follow_redirect`, an explicit redirect step that derives
   the next request from a 301, 302, 303, 307 or 308 outcome and sends nothing.
   It applies the Fetch standard's method and content rules, resolves `Location`
-  under the literal dot-segment policy, keeps credentials on the same origin and
-  removes them and `Cookie` on another, refuses https to http, requires complete
-  header delivery and refuses an opaque redirect. Add `Limits::redirects`
+  under the literal dot-segment policy and targets it exactly, adding and
+  removing no query pair, so a query credential follows only when the
+  `Location` carries it. It keeps header and cookie credentials on the same
+  origin and removes them and `Cookie` on another, refuses https to http,
+  requires complete header delivery and refuses an opaque redirect. Add `Limits::redirects`
   (default 20), `LimitKind::Redirects`, `DiagnosticReason::Redirect` and
   `diagnostics::RedirectRefusal`. Struct literals of `Limits` without
   `..Limits::default()` need the new field. Admission, `send` and existing

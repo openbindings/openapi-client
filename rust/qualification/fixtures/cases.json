@@ -2518,15 +2518,34 @@
       "group": "P07",
       "action": "prepare",
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},\"components\":{\"securitySchemes\":{\"auth\":{\"type\":\"apiKey\",\"in\":\"cookie\",\"name\":\"sid\"}}},\"security\":[{\"auth\":[]}]}",
-      "authority": "OAS3.1.2 §§4.8.27,4.8.30; RFC7617 §2",
+      "authority": "OAS3.1.2 §§4.8.27,4.8.30; RFC6265 §4.1.1",
       "expected": {
         "headers": [
           [
             "Cookie",
-            "sid=DUMMY%20%2B%25"
+            "sid=DUMMY+/=%"
           ]
         ],
         "target": "https://api.example/v1/items"
+      },
+      "credentials": {
+        "auth": {
+          "kind": "cookie",
+          "value": "DUMMY+/=%",
+          "origins": [
+            "https://api.example:443"
+          ]
+        }
+      }
+    },
+    {
+      "id": "security-cookie-value",
+      "group": "P07",
+      "action": "prepare",
+      "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},\"components\":{\"securitySchemes\":{\"auth\":{\"type\":\"apiKey\",\"in\":\"cookie\",\"name\":\"sid\"}}},\"security\":[{\"auth\":[]}]}",
+      "authority": "OAS3.1.2 §§4.8.27,4.8.30; RFC6265 §4.1.1",
+      "expected": {
+        "error": "InvalidHeader"
       },
       "credentials": {
         "auth": {

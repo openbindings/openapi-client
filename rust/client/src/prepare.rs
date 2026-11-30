@@ -80,6 +80,8 @@ pub(crate) struct Selection {
     pub server: Option<usize>,
     /// Server-variable overrides; values are checked after substitution.
     pub variables: BTreeMap<String, String>,
+    /// Caller base URL replacing the effective servers; no server or variable is then elected.
+    pub base_url: Option<String>,
     /// Exact concrete request media spelling (surrounding whitespace is trimmed).
     /// None selects a unique concrete declaration compatible with the supplied body.
     pub media: Option<String>,
@@ -333,7 +335,8 @@ pub struct ResponseDescription {
     /// their original values remain accessible through `declaration`.
     pub media: Vec<crate::inspect::MediaDescription>,
 }
-/// One effective target choice. Swagger components become a URL template without source rewriting.
+/// One effective target choice, from `Operation::servers`. Swagger components become a
+/// URL template without source rewriting.
 #[derive(Clone, Debug)]
 pub struct ServerDescription {
     /// Effective URL or URL template before variable substitution.
@@ -427,8 +430,6 @@ pub struct EffectiveOperationDescription {
     pub operation_id: Option<String>,
     /// Effective non-body parameter declarations.
     pub parameters: Vec<Parameter>,
-    /// Effective target choices, in election order.
-    pub servers: Vec<ServerDescription>,
     /// Effective logical body; ignored edition-specific body declarations are absent here.
     pub request_body: Option<crate::inspect::RequestBodyDescription>,
     /// Effective status and representation declarations.
@@ -460,11 +461,6 @@ pub struct PreparedRequest {
     pub(crate) body: Option<Arc<[u8]>>,
     pub(crate) body_kind: &'static str,
     pub(crate) limits: Limits,
-    /// Byte offset in `target` where query pairs applied from credentials begin.
-    /// They follow every other pair, so they are the query's tail; equal to
-    /// `target.len()` when no credential is applied in the query. Credential
-    /// header lines are marked sensitive, as is the Cookie line built here.
-    pub(crate) credential_query: usize,
     /// Redirects followed to derive this request; zero when prepared directly.
     pub(crate) redirects: usize,
 }
@@ -971,12 +967,11 @@ impl Operation {
                 media_unrestricted: media_unrestricted && !has_forms,
             }));
         }
-        // 3.0 requires consumers to ignore requestBody where HTTP semantics are undefined.
+        // 3.0 supports requestBody only where HTTP explicitly defines request body
+        // semantics and has consumers ignore it elsewhere. RFC 7231 §4.3.7 defines
+        // no use for an OPTIONS payload.
         if edition == Edition::OpenApi30
-            && !matches!(
-                self.method(),
-                Method::Post | Method::Put | Method::Patch | Method::Options
-            )
+            && !matches!(self.method(), Method::Post | Method::Put | Method::Patch)
         {
             return Ok(None);
         }
@@ -1153,6 +1148,25 @@ impl Operation {
             .collect()
     }
     fn choose_target(&self, selection: &Selection) -> Result<String, Diagnostic> {
+        if let Some(base) = &selection.base_url {
+            // The base URL replaces the effective servers, leaving none to elect.
+            if let Some(index) = selection.server {
+                return Err(Diagnostic::new(Code::InvalidSelection).election(
+                    SelectionKind::Server,
+                    Some(index),
+                    None,
+                ));
+            }
+            if let Some(name) = selection.variables.keys().next() {
+                return Err(Diagnostic::new(Code::InvalidSelection).election(
+                    SelectionKind::ServerVariable,
+                    None,
+                    Some(name.clone()),
+                ));
+            }
+            return uri::base_target(base)
+                .map_err(|e| e.election(SelectionKind::BaseUrl, None, None));
+        }
         let root = self.store.json.root();
         if self.store.edition.clone()? != Edition::Swagger20 {
             let servers = self.inspect().servers;
@@ -1185,8 +1199,9 @@ impl Operation {
             _ => Err(root.error(Code::AmbiguousSelection)),
         }
     }
-    /// Inspect effective edition-independent inputs, target choices, representations and security.
-    /// This performs no request preparation, credential acquisition or schema evaluation.
+    /// Inspect effective edition-independent inputs, representations and security.
+    /// Target choices are separate: see `servers`. This performs no request preparation,
+    /// credential acquisition or schema evaluation.
     /// Newly copied strings, entries and declaration/reference work have per-construction
     /// budgets controlled by document_bytes, nodes and descriptor_work respectively.
     /// Each reference chain is independently bounded by reference_steps.
@@ -1200,6 +1215,28 @@ impl Operation {
         cancellation: &crate::Cancellation,
     ) -> Result<EffectiveOperationDescription, Diagnostic> {
         self.describe_inner(cancellation)
+            .map_err(|e| e.bind_graph(&self.store))
+    }
+    /// Effective target choices in election order, built on each call under the same
+    /// per-construction budgets as `describe`. Operations often inherit one list: for
+    /// OpenAPI 3.x, `inspect().servers` is the declaration they share, so a caller
+    /// describing many operations can build each distinct list once.
+    pub fn servers(&self) -> Result<Vec<ServerDescription>, Diagnostic> {
+        self.servers_with_cancellation(&crate::Cancellation::default())
+    }
+    /// Effective target choices with cancellation checkpoints.
+    pub fn servers_with_cancellation(
+        &self,
+        cancellation: &crate::Cancellation,
+    ) -> Result<Vec<ServerDescription>, Diagnostic> {
+        cancellation
+            .check()
+            .and_then(|()| {
+                self.server_descriptions(&mut DescriptorWork::with_cancellation(
+                    &self.store.limits,
+                    cancellation,
+                ))
+            })
             .map_err(|e| e.bind_graph(&self.store))
     }
     fn describe_inner(
@@ -1240,7 +1277,6 @@ impl Operation {
                 .map(|v| work.text(&v, v.as_str().expect("string operation ID")))
                 .transpose()?,
             parameters,
-            servers: self.server_descriptions(&mut work)?,
             request_body,
             responses,
             security: self.security_descriptions(&mut work)?,
@@ -1789,7 +1825,6 @@ impl Operation {
                     crate::style::Style::Simple,
                     false,
                     codec.is_none()
-                        || location == ParameterLocation::Cookie
                         || location == ParameterLocation::Header
                             && name.eq_ignore_ascii_case("cookie"),
                     None,
@@ -2167,7 +2202,6 @@ impl Operation {
             }
             headers.push(Header::new("Content-Type", media.as_bytes()));
         }
-        let parameter_pairs = query.len();
         apply_security(
             &self.store.graph,
             &root,
@@ -2217,18 +2251,6 @@ impl Operation {
             target.push('?');
             append_pairs(&mut target, &query, "&", cancellation)?;
         }
-        // Credential pairs were applied after every parameter pair, so they end
-        // the query: each spans its name, `=` and value, joined by one `&`.
-        let credential_query = match &query[parameter_pairs..] {
-            [] => target.len(),
-            pairs => {
-                target.len() + 1
-                    - pairs
-                        .iter()
-                        .map(|(name, value)| name.len() + value.len() + 2)
-                        .sum::<usize>()
-            }
-        };
         if target.len() > limits.target_bytes {
             return Err(Diagnostic::limited(
                 LimitKind::TargetBytes,
@@ -2257,7 +2279,6 @@ impl Operation {
             body,
             body_kind,
             limits,
-            credential_query,
             redirects: 0,
         })
     }
@@ -2352,7 +2373,10 @@ fn admit_input(input: &Input, limits: &Limits) -> Result<(), Diagnostic> {
         add(k.len())?;
         add(v.len())?;
     }
-    if let Some(s) = &input.selection.media {
+    for s in [&input.selection.media, &input.selection.base_url]
+        .into_iter()
+        .flatten()
+    {
         add(s.len())?;
     }
     for (k, c) in &input.credentials {
@@ -2681,7 +2705,7 @@ fn serialize_style(
     cancel: &crate::Cancellation,
     aggregate: &mut usize,
 ) -> Result<Serialized, Diagnostic> {
-    use crate::style::{Atom, Config, Escape, Event};
+    use crate::style::{Atom, Config, Escape, Event, Name};
     let location = parameter.location;
     let pairs = matches!(
         location,
@@ -2701,7 +2725,8 @@ fn serialize_style(
         explode: parameter.explode,
         reserved: parameter.reserved,
     };
-    let mode = if location == ParameterLocation::Header {
+    let cookie = location == ParameterLocation::Cookie;
+    let mode = if location == ParameterLocation::Header || cookie && parameter.content.is_some() {
         Escape::Literal
     } else if parameter.content.is_some() && location == ParameterLocation::Query {
         Escape::FormContent
@@ -2709,27 +2734,50 @@ fn serialize_style(
         Escape::Style {
             reserved: cfg.reserved,
             path: location == ParameterLocation::Path,
-            cookie: location == ParameterLocation::Cookie,
+            cookie,
             protected: cfg.protected(value),
         }
     };
+    // A cookie name is matched as it is, so it is never encoded (RFC 6265 §4.1.1).
+    let name_mode = if cookie { Escape::Literal } else { mode.name() };
+    // An exploded form object writes only its members' names, each checked below.
+    let members = parameter.content.is_none()
+        && cfg.style == crate::style::Style::Form
+        && cfg.explode
+        && value.kind() == ValueKind::Object;
+    if cookie && !members && !cookie_name(&parameter.name) {
+        return Err(parameter.node.error(Code::InvalidHeader));
+    }
     if let Some(codec) = parameter.content
-        && location == ParameterLocation::Header
+        && matches!(
+            location,
+            ParameterLocation::Header | ParameterLocation::Cookie
+        )
     {
         let bytes = match codec {
             crate::style::ContentCodec::Json => value.raw().as_bytes(),
             crate::style::ContentCodec::Text => crate::style::bytes(value)?,
         };
-        for chunk in bytes.chunks(4096) {
-            cancel.check()?;
-            if chunk.iter().any(|b| *b == 127 || *b < 32 && *b != b'\t') {
+        if cookie {
+            // Content is sent as it is, so it must already be a cookie-value.
+            for chunk in cookie_octets(bytes).chunks(4096) {
+                cancel.check()?;
+                if !chunk.iter().copied().all(cookie_octet) {
+                    return Err(value.error(Code::InvalidHeader));
+                }
+            }
+        } else {
+            for chunk in bytes.chunks(4096) {
+                cancel.check()?;
+                if chunk.iter().any(|b| *b == 127 || *b < 32 && *b != b'\t') {
+                    return Err(value.error(Code::InvalidHeader));
+                }
+            }
+            if bytes.first().is_some_and(|b| b" \t".contains(b))
+                || bytes.last().is_some_and(|b| b" \t".contains(b))
+            {
                 return Err(value.error(Code::InvalidHeader));
             }
-        }
-        if bytes.first().is_some_and(|b| b" \t".contains(b))
-            || bytes.last().is_some_and(|b| b" \t".contains(b))
-        {
-            return Err(value.error(Code::InvalidHeader));
         }
     }
     // Count each output name/value before any encoded strings are allocated.
@@ -2758,16 +2806,15 @@ fn serialize_style(
                 }
                 let mut size = 0;
                 if pairs {
+                    if cookie && !matches!(name, Name::Plain(text) if cookie_name(text)) {
+                        return Err(value.error(Code::InvalidHeader));
+                    }
                     if !lengths.is_empty() {
-                        add(if location == ParameterLocation::Cookie {
-                            2
-                        } else {
-                            1
-                        })?;
+                        add(if cookie { 2 } else { 1 })?;
                     }
                     add(1)?; // '='
                     for text in name.pieces() {
-                        crate::style::encode(text.as_bytes(), mode.name(), |chunk| {
+                        crate::style::encode(text.as_bytes(), name_mode, |chunk| {
                             cancel.check()?;
                             add(chunk.len())?;
                             size += chunk.len();
@@ -2808,7 +2855,7 @@ fn serialize_style(
                 let mut encoded = String::with_capacity(n);
                 if pairs {
                     for text in name.pieces() {
-                        crate::style::encode(text.as_bytes(), mode.name(), |chunk| {
+                        crate::style::encode(text.as_bytes(), name_mode, |chunk| {
                             cancel.check()?;
                             encoded.push_str(std::str::from_utf8(chunk).expect("encoded name"));
                             Ok(())
@@ -2939,8 +2986,9 @@ pub(crate) fn parse_media(s: &str, ranges: bool) -> Result<Media, Diagnostic> {
         }
         rest = after.strip_prefix(';').ok_or_else(bad)?;
     }
-    let json = ty.eq_ignore_ascii_case("application")
-        && (sub.eq_ignore_ascii_case("json") || sub.to_ascii_lowercase().ends_with("+json"));
+    // RFC 6839 §3.1: the +json suffix names JSON under any top-level type.
+    let json = ty.eq_ignore_ascii_case("application") && sub.eq_ignore_ascii_case("json")
+        || sub.to_ascii_lowercase().ends_with("+json");
     Ok(Media {
         essence: essence.to_ascii_lowercase(),
         parameters,
@@ -2975,6 +3023,24 @@ pub(crate) fn media_matches(key: &Media, selected: &Media) -> Option<(u8, usize)
 }
 pub(crate) fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+/// RFC 6265 §4.1.1 cookie-name: a token.
+fn cookie_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(token)
+}
+/// RFC 6265 §4.1.1 cookie-octet: visible US-ASCII but DQUOTE, comma, semicolon and backslash.
+fn cookie_octet(b: u8) -> bool {
+    matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E)
+}
+/// The octets of an RFC 6265 §4.1.1 cookie-value, which may be in double quotes.
+fn cookie_octets(value: &[u8]) -> &[u8] {
+    match value {
+        [b'"', octets @ .., b'"'] => octets,
+        _ => value,
+    }
+}
+fn cookie_value(value: &[u8]) -> bool {
+    cookie_octets(value).iter().copied().all(cookie_octet)
 }
 type BodyEncoding = (Option<Arc<[u8]>>, &'static str, Option<String>);
 fn prepare_body(
@@ -3181,6 +3247,11 @@ fn apply_security(
             entries.len(),
         )));
     }
+    // A Security Requirement Object is a map, so its member order carries no
+    // meaning. Apply schemes in ascending name order; the request then does not
+    // depend on how the document was serialized.
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
     let mut work = DescriptorWork::new(limits);
     let origin = uri::origin(target)?;
     for (name, scopes) in entries {
@@ -3276,20 +3347,26 @@ fn apply_security(
                 }
                 headers.push(Header::sensitive(&name, value.as_bytes()));
             }
-            ParameterLocation::Query | ParameterLocation::Cookie => {
+            ParameterLocation::Query => {
                 if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
                     return Err(scheme.error(Code::InvalidQuery));
                 }
-                let pairs = if location == ParameterLocation::Query {
-                    &mut *query
-                } else {
-                    &mut *cookies
-                };
                 let encoded = uri::encode(&name);
-                if pairs.iter().any(|(n, _)| n == &encoded) {
+                if query.iter().any(|(n, _)| n == &encoded) {
                     return Err(scheme.error(Code::CredentialCollision));
                 }
-                pairs.push((encoded, uri::encode(&value)));
+                query.push((encoded, uri::encode(&value)));
+            }
+            // The server reads a cookie's name and value as they are (RFC 6265 §4.1.1),
+            // so the key is sent unchanged or not at all.
+            ParameterLocation::Cookie => {
+                if !cookie_name(&name) || !cookie_value(value.as_bytes()) {
+                    return Err(scheme.error(Code::InvalidHeader));
+                }
+                if cookies.iter().any(|(n, _)| n == &name) {
+                    return Err(scheme.error(Code::CredentialCollision));
+                }
+                cookies.push((name, value));
             }
             ParameterLocation::Path => unreachable!(),
         }
@@ -3349,6 +3426,7 @@ impl std::fmt::Debug for Selection {
             .field("security", &self.security)
             .field("variable_count", &self.variables.len())
             .field("has_media", &self.media.is_some())
+            .field("has_base_url", &self.base_url.is_some())
             .finish()
     }
 }

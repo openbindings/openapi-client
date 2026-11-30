@@ -14,7 +14,8 @@ Authored inspection exposes retained declarations and exact values. Effective
 operation descriptions resolve applicable declarations and preserve their
 source. Inspection can describe an unsupported declaration without promising
 that preparation supports it. The [API guide](../rust/client/README.md) covers
-`Operation::inspect`, `Operation::describe` and `Operation::parameters`.
+`Operation::inspect`, `Operation::describe`, `Operation::servers` and
+`Operation::parameters`.
 
 The immutable [resource graph](../rust/client/GRAPH.md) owns supplied bytes,
 retrieval identities and reference targets. Callers supply missing resources

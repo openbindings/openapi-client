@@ -45,6 +45,7 @@ pub struct RequestBuilder {
     body: Option<(Body, usize)>,
     server: Option<(usize, usize)>,
     media: Option<(String, usize)>,
+    base_url: Option<(String, usize)>,
     security: Option<(usize, usize)>,
     variables: Vec<Variable>,
     credentials: Vec<CredentialDraft>,
@@ -75,6 +76,7 @@ impl Operation {
             body: None,
             server: None,
             media: None,
+            base_url: None,
             security: None,
             variables: vec![],
             credentials: vec![],
@@ -113,6 +115,7 @@ impl RequestBuilder {
             self.headers = vec![];
             self.body = None;
             self.media = None;
+            self.base_url = None;
             self.owners.clear();
             self.sources.clear();
         }
@@ -567,24 +570,41 @@ impl RequestBuilder {
         self.scalar_selection(index, SelectionKind::Security)
     }
     /// Elect a concrete request media type.
-    pub fn media(mut self, value: impl AsRef<str>) -> Self {
+    pub fn media(self, value: impl AsRef<str>) -> Self {
+        self.text_selection(value.as_ref(), SelectionKind::Media)
+    }
+    /// Replace the operation's effective servers with one absolute `http` or `https`
+    /// base URL that has no userinfo, query or fragment. The operation path is appended
+    /// to it as to an elected server, and every origin check uses it. It leaves no
+    /// server to elect, so `server` and `server_variable` refuse alongside it.
+    pub fn base_url(self, url: impl AsRef<str>) -> Self {
+        self.text_selection(url.as_ref(), SelectionKind::BaseUrl)
+    }
+    fn text_selection(mut self, value: &str, kind: SelectionKind) -> Self {
         if self.failure.is_some() {
             return self;
         }
         let event = self.event();
-        if let Some((_, first)) = &self.media {
+        let existing = match kind {
+            SelectionKind::Media => &self.media,
+            SelectionKind::BaseUrl => &self.base_url,
+            _ => unreachable!(),
+        };
+        if let Some((_, first)) = existing {
             self.latch(
                 self.duplicate(*first, event)
                     .contextual(DiagnosticContext::Selection {
-                        kind: SelectionKind::Media,
+                        kind,
                         index: None,
                         key: None,
                     }),
             );
-        } else if self.guard() {
-            let value = value.as_ref();
-            if self.bytes(value.len()) {
-                self.media = Some((value.to_owned(), event));
+        } else if self.guard() && self.bytes(value.len()) {
+            let value = Some((value.to_owned(), event));
+            match kind {
+                SelectionKind::Media => self.media = value,
+                SelectionKind::BaseUrl => self.base_url = value,
+                _ => unreachable!(),
             }
         }
         self
@@ -737,6 +757,7 @@ impl RequestBuilder {
         input.selection.server = self.server.map(|v| v.0);
         input.selection.security = self.security.map(|v| v.0);
         input.selection.media = self.media.map(|v| v.0);
+        input.selection.base_url = self.base_url.map(|v| v.0);
         for v in self.variables {
             input.selection.variables.insert(v.key, v.value);
         }

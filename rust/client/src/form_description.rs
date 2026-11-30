@@ -36,7 +36,8 @@ pub enum FieldOpenness {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct FormRepresentationDescription {
-    /// Ordered Encoding content types or the one inferred default.
+    /// Ordered Encoding content types or the one inferred default. Empty when no
+    /// declared type decides the default, which then follows the supplied value.
     pub media_types: Vec<String>,
     /// Applicable effective coding. None means proved absence for content-based
     /// paths, or inapplicability for an explicit style; it is not a raw-source claim.
@@ -230,15 +231,17 @@ pub(crate) fn effective_coding(
         sites,
     ))
 }
+/// The default media the declared types choose, or None when no type is declared or
+/// the declared types disagree, leaving the choice to the supplied value.
 pub(crate) fn default_media(
     graph: &Graph,
     roots: &SchemaSelection,
     facts: &mut FactWork<'_>,
     source: &Value,
-) -> Result<(&'static str, Vec<NodeKey>), Diagnostic> {
+) -> Result<(Option<&'static str>, Vec<NodeKey>), Diagnostic> {
     let (value, mut sites) = fact(graph, roots, FactQuery::Types, facts, source)?;
     let Some(FactValue::Types(types)) = value else {
-        return Ok(("application/octet-stream", sites));
+        return Ok((None, sites));
     };
     let needs_legacy_format = types.contains(&SchemaType::String);
     let mut result = None;
@@ -248,20 +251,12 @@ pub(crate) fn default_media(
                 "text/plain"
             }
             SchemaType::Object | SchemaType::Array => "application/json",
-            SchemaType::Null => {
-                return Err(crate::schema::schema_error(
-                    source,
-                    Code::UnsupportedSchema,
-                    crate::schema::SchemaReason::ConflictingFacts,
-                ));
-            }
+            // A null alternative decides nothing for a value that is sent:
+            // the other declared types choose the row.
+            SchemaType::Null => continue,
         };
         if result.is_some_and(|previous| previous != media) {
-            return Err(crate::schema::schema_error(
-                source,
-                Code::UnsupportedSchema,
-                crate::schema::SchemaReason::ConflictingFacts,
-            ));
+            return Ok((None, sites));
         }
         result = Some(media);
     }
@@ -274,11 +269,18 @@ pub(crate) fn default_media(
     let media = if binary.is_some() {
         "application/octet-stream"
     } else {
-        result.unwrap_or("application/octet-stream")
+        // Only `null` is declared: the default table has no row for it.
+        result.ok_or_else(|| {
+            crate::schema::schema_error(
+                source,
+                Code::UnsupportedSchema,
+                crate::schema::SchemaReason::ConflictingFacts,
+            )
+        })?
     };
     facts.charge(legacy_sites.len(), source)?;
     sites.extend(legacy_sites);
-    Ok((media, sites))
+    Ok((Some(media), sites))
 }
 impl Operation {
     pub(crate) fn describe_body(

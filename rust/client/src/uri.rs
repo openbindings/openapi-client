@@ -139,14 +139,23 @@ pub fn origin(target: &str) -> Result<String, Diagnostic> {
         .port_to_u16()
         .map_err(|_| invalid())?
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
-    Ok(format!(
-        "{scheme}://{}:{port}",
-        a.host().to_ascii_lowercase()
-    ))
+    // A percent triple's normal form is uppercase hexadecimal (RFC 3986 §6.2.2.1).
+    let mut host = a.host().to_ascii_lowercase();
+    for (i, _) in a.host().match_indices('%') {
+        if let Some(hex) = host.get_mut(i + 1..i + 3) {
+            hex.make_ascii_uppercase();
+        }
+    }
+    Ok(format!("{scheme}://{host}:{port}"))
 }
 /// Resolve a redirect's Location reference against the request target, drop any
 /// fragment and require an admitted HTTP(S) destination. Only literal dot
-/// segments are removed; no other normalization occurs.
+/// segments are removed, and path and query keep their spelling. Scheme and host
+/// are written in lowercase but for a host's percent triples, which take uppercase
+/// hexadecimal, a default or empty port is left out and an empty path is "/":
+/// RFC 9110 §4.2.3 makes each the same URI and RFC 3986 §6.2.2.1 and §6.2.3 its
+/// normal form, the one HTTP stacks send, so a `Location` naming only an origin is
+/// usable.
 pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Diagnostic> {
     let mut resolved = resolve(location, target)?;
     // Scheme, authority, path and query never contain a raw '#', so the first
@@ -154,8 +163,23 @@ pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Di
     if let Some(fragment) = resolved.find('#') {
         resolved.truncate(fragment);
     }
-    origin(&resolved)?;
-    Ok(resolved)
+    let origin = origin(&resolved)?;
+    let default = if origin.starts_with("https:") {
+        ":443"
+    } else {
+        ":80"
+    };
+    let u = UriRef::parse(resolved.as_str()).map_err(|_| invalid())?;
+    let mut next = origin.strip_suffix(default).unwrap_or(&origin).to_owned();
+    next.push_str(match u.path().as_str() {
+        "" => "/",
+        path => path,
+    });
+    if let Some(query) = u.query() {
+        next.push('?');
+        next.push_str(query.as_str());
+    }
+    Ok(next)
 }
 pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, Diagnostic> {
     let u = UriRef::parse(server).map_err(|_| invalid())?;
@@ -176,6 +200,17 @@ pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, 
     }
     origin(&resolved)?;
     Ok(resolved)
+}
+/// A caller's base URL, refused unless absolute, then checked as an absolute server URL.
+pub(crate) fn base_target(base: &str) -> Result<String, Diagnostic> {
+    if UriRef::parse(base)
+        .map_err(|_| invalid())?
+        .scheme()
+        .is_none()
+    {
+        return Err(invalid());
+    }
+    server_target(base, None)
 }
 pub(crate) fn percent_decode(value: &str) -> Result<String, Diagnostic> {
     let bytes = value.as_bytes();

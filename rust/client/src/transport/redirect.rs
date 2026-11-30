@@ -30,9 +30,6 @@ fn named(field: &Header, name: &str) -> bool {
 fn carries_credentials(field: &Header) -> bool {
     field.is_sensitive() || named(field, "authorization") || named(field, "cookie")
 }
-fn pair_name(pair: &str) -> &str {
-    pair.split_once('=').map_or(pair, |(name, _)| name)
-}
 
 impl PreparedRequest {
     /// The request that follows the redirect in `outcome`, which this request produced.
@@ -44,17 +41,21 @@ impl PreparedRequest {
     /// `Location` field.
     ///
     /// 301 and 302 turn POST into GET without content and keep any other method;
-    /// 303 turns every method but HEAD into GET without content; 307 and 308 keep
-    /// the method and content. Dropping content also removes `Content-Type`,
+    /// 303 turns every method but GET and HEAD into GET without content, and a GET
+    /// keeps any content it has; 307 and 308 keep the method and content. Dropping content also removes `Content-Type`,
     /// `Content-Encoding`, `Content-Language` and `Content-Location`. `Location`
     /// resolves against this request's target as an RFC 3986 reference, removing
-    /// only literal dot segments, and its fragment is dropped.
+    /// only literal dot segments, and its fragment is dropped. Scheme and host are
+    /// written in lowercase, with a host's percent triples in uppercase hexadecimal,
+    /// a default or empty port is left out and an empty path is `/` (RFC 9110
+    /// §4.2.3, RFC 3986 §6.2.2.1); path and query keep their spelling.
     ///
-    /// On the same origin (scheme, host and effective port, compared as credential
-    /// origins are) the request keeps its credentials, including query credentials,
-    /// which are reapplied after the Location's own query. On another origin every
-    /// credential the request carries is removed, whether applied in a header, the
-    /// query or a cookie, together with every sensitive, `Authorization` and `Cookie`
+    /// The next target is that resolved `Location`: the step adds no query pair and
+    /// removes none, so a query credential reaches it only when the `Location`
+    /// carries it. On the same origin (scheme, host and effective port, compared as
+    /// credential origins are) the request keeps its header fields, credentials
+    /// among them. On another origin it loses every credential applied in a header
+    /// or a cookie, together with every sensitive, `Authorization` and `Cookie`
     /// field. Prepare a new request to send a credential to another origin.
     ///
     /// Refusals: an opaque redirect is [`Code::OpaqueRedirect`]; invalid evidence is
@@ -63,8 +64,6 @@ impl PreparedRequest {
     /// an https to http redirect is [`Code::InvalidDestination`] with
     /// [`RedirectRefusal::Location`] or [`RedirectRefusal::Downgrade`]; a chain longer
     /// than `Limits::redirects` is a [`Code::Limit`] of [`LimitKind::Redirects`].
-    /// A same-origin Location query naming a query credential with another value is
-    /// [`Code::CredentialCollision`], as at preparation.
     pub fn follow_redirect(
         &self,
         outcome: &Outcome,
@@ -117,7 +116,6 @@ impl PreparedRequest {
             );
         }
         let same_origin = from == to;
-        let (target, credential_query) = self.credential_target(target, same_origin)?;
         if target.len() > self.limits.target_bytes {
             return Err(Diagnostic::limited(
                 LimitKind::TargetBytes,
@@ -128,7 +126,7 @@ impl PreparedRequest {
         }
         let without_content = match status {
             301 | 302 => matches!(self.method, Method::Post),
-            303 => !matches!(self.method, Method::Head),
+            303 => !matches!(self.method, Method::Get | Method::Head),
             _ => false,
         };
         let headers = self
@@ -154,64 +152,7 @@ impl PreparedRequest {
             body,
             body_kind,
             limits: self.limits.clone(),
-            credential_query,
             redirects: self.redirects + 1,
         }))
-    }
-
-    // Remove the query pairs this request applied from credentials wherever the
-    // resolved target carries them, then reapply them on the same origin. Other
-    // pairs keep their bytes and order. Returns the target and its credential offset.
-    fn credential_target(
-        &self,
-        target: String,
-        same_origin: bool,
-    ) -> Result<(String, usize), Diagnostic> {
-        let credentials = &self.target[self.credential_query..];
-        if credentials.is_empty() {
-            let end = target.len();
-            return Ok((target, end));
-        }
-        let applied: Vec<&str> = credentials.split('&').collect();
-        let (path, query) = match target.split_once('?') {
-            Some((path, query)) => (path, Some(query)),
-            None => (target.as_str(), None),
-        };
-        let mut pairs: Vec<&str> = query
-            .filter(|query| !query.is_empty())
-            .map_or_else(Vec::new, |query| query.split('&').collect());
-        let supplied = pairs.len();
-        pairs.retain(|pair| !applied.contains(pair));
-        if same_origin
-            && pairs
-                .iter()
-                .any(|pair| applied.iter().any(|a| pair_name(pair) == pair_name(a)))
-        {
-            return Err(Diagnostic::new(Code::CredentialCollision)
-                .contextual(DiagnosticContext::PreparedRequest));
-        }
-        // A query that held only credential pairs disappears with them.
-        let keep_query = query.is_some() && !(pairs.is_empty() && supplied > 0);
-        let mut output = String::with_capacity(target.len() + credentials.len() + 1);
-        output.push_str(path);
-        if keep_query || same_origin {
-            output.push('?');
-            for (index, pair) in pairs.iter().enumerate() {
-                if index != 0 {
-                    output.push('&');
-                }
-                output.push_str(pair);
-            }
-        }
-        if !same_origin {
-            let end = output.len();
-            return Ok((output, end));
-        }
-        if !pairs.is_empty() {
-            output.push('&');
-        }
-        let start = output.len();
-        output.push_str(credentials);
-        Ok((output, start))
     }
 }

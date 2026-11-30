@@ -592,7 +592,9 @@ impl Piece<'_> {
 struct Emission<'a> {
     name: String,
     filename: Option<String>,
-    media: String,
+    // None for a part serialized by style: OAS ignores `contentType` there, and
+    // RFC 7578 §4.4 reads a part without a Content-Type as text/plain.
+    media: Option<String>,
     pieces: Vec<Piece<'a>>,
     style: Option<crate::style::Escape>,
 }
@@ -999,7 +1001,7 @@ fn plan<'a>(
                     emit(
                         name,
                         part,
-                        work.text("text/plain")?,
+                        Some(work.text("text/plain")?),
                         pieces,
                         multipart,
                         out,
@@ -1085,11 +1087,10 @@ fn plan_style<'a>(
                 push_piece(&mut pieces, piece, work)?;
             }
             Event::End => {
-                let media = work.text("text/plain")?;
                 emit_named(
                     std::mem::take(&mut emitted_name),
                     part,
-                    media,
+                    None,
                     std::mem::take(&mut pieces),
                     rules.multipart,
                     out,
@@ -1234,23 +1235,25 @@ fn plan_one<'a>(
         }
     }
     let content_type = if styled.is_some() {
-        work.text("text/plain")?
+        "text/plain".to_owned()
+    } else if let Some(media) = choose_part_media(part.media.as_deref(), payload, rules, work)? {
+        media
     } else {
-        choose_part_media(
-            part.media.as_deref(),
-            schema,
-            selection,
-            encoding,
-            source,
-            edition,
-            work,
-        )?
+        return Ok(());
     };
     if styled.is_some() && part.media.is_some() {
         return Err(located(
             source,
             Code::InvalidSelection,
             FormReason::PartMediaMismatch,
+        ));
+    }
+    // A style serializes values; OAS gives a file no style serialization.
+    if multipart && styled.is_some() && part.filename.is_some() {
+        return Err(located(
+            source,
+            Code::InvalidSelection,
+            FormReason::ValueShape,
         ));
     }
     let parsed = crate::prepare::parse_media(&content_type, false)?;
@@ -1306,7 +1309,8 @@ fn plan_one<'a>(
             .error(Code::UnsupportedValue)
             .reasoned(DiagnosticReason::UnsupportedStyleCombination));
     }
-    emit(name, part, content_type, vec![piece], multipart, out, work)?;
+    let media = styled.is_none().then_some(content_type);
+    emit(name, part, media, vec![piece], multipart, out, work)?;
     if let Some(config) = styled {
         out.last_mut().unwrap().style = Some(crate::style::Escape::Style {
             reserved: config.reserved,
@@ -1317,24 +1321,42 @@ fn plan_one<'a>(
     }
     Ok(())
 }
+/// The part's media. None is a null value whose media no declaration decides; it
+/// is sent as no part, the omission OAS 3.1.2 §4.8.15.1.1 describes for nulls.
 fn choose_part_media(
     elected: Option<&str>,
-    schema: Option<&Value>,
-    selection: Option<&SchemaSelection>,
-    encoding: Option<&Value>,
-    source: &Value,
-    edition: Edition,
+    payload: &Payload<'_>,
+    rules: Rules<'_>,
     work: &mut Work<'_>,
-) -> Result<String, Diagnostic> {
+) -> Result<Option<String>, Diagnostic> {
+    let Rules {
+        schema,
+        selection,
+        encoding,
+        source,
+        edition,
+        ..
+    } = rules;
     let declared = encoding.and_then(|e| e.get("contentType"));
     let default;
     let text = if let Some(v) = &declared {
         v.as_str()
             .ok_or_else(|| v.error(Code::InvalidDeclaration))?
     } else if let Some(selection) = selection {
-        default =
+        let types =
             crate::form_description::default_media(work.graph, selection, &mut work.facts, source)?
                 .0;
+        // No declared type decides, so the value's JSON type takes OAS's row;
+        // bytes have none and keep application/octet-stream.
+        default = match (types, payload) {
+            (Some(media), _) => media,
+            (None, Payload::Bytes(_)) => "application/octet-stream",
+            (None, Payload::Value(v)) => match v.kind() {
+                ValueKind::Null => return Ok(None),
+                ValueKind::Object | ValueKind::Array => "application/json",
+                _ => "text/plain",
+            },
+        };
         default
     } else {
         let s = schema;
@@ -1449,12 +1471,12 @@ fn choose_part_media(
             FormReason::PartMediaRequired,
         ));
     };
-    work.text(chosen)
+    work.text(chosen).map(Some)
 }
 fn emit<'a>(
     name: &str,
     part: &ReadyPart<'_>,
-    media: String,
+    media: Option<String>,
     pieces: Vec<Piece<'a>>,
     multipart: bool,
     out: &mut Vec<Emission<'a>>,
@@ -1466,7 +1488,7 @@ fn emit<'a>(
 fn emit_named<'a>(
     name: String,
     part: &ReadyPart<'_>,
-    media: String,
+    media: Option<String>,
     pieces: Vec<Piece<'a>>,
     multipart: bool,
     out: &mut Vec<Emission<'a>>,
@@ -1498,7 +1520,7 @@ fn emit_named<'a>(
         }
         add(
             &mut work.headers,
-            2,
+            1 + usize::from(media.is_some()),
             work.limits.headers,
             LimitKind::HeaderCount,
         )?;
@@ -1596,8 +1618,10 @@ fn part_bytes(e: &Emission<'_>, writer: &mut Writer<'_, '_>) -> Result<(), Diagn
         writer.quoted(filename)?;
         writer.put(b"\"")?;
     }
-    writer.put(b"\r\nContent-Type: ")?;
-    writer.put(e.media.as_bytes())?;
+    if let Some(media) = &e.media {
+        writer.put(b"\r\nContent-Type: ")?;
+        writer.put(media.as_bytes())?;
+    }
     writer.put(b"\r\n\r\n")?;
     for piece in &e.pieces {
         writer.put(piece.bytes()?)?;
@@ -1803,6 +1827,14 @@ pub(crate) fn describe_representation(
         let (media, sites) =
             crate::form_description::default_media(graph, selection, facts, source)?;
         record(sites, work)?;
+        // No declared type decides: preparation chooses by the supplied value.
+        let Some(media) = media else {
+            return Ok(crate::inspect::FormRepresentationDescription {
+                media_types: Vec::new(),
+                content_encoding: coding,
+                sources,
+            });
+        };
         default = media;
         default
     };
@@ -2039,7 +2071,7 @@ mod tests {
             vec![Emission {
                 name: "x".into(),
                 filename: None,
-                media: "text/plain".into(),
+                media: Some("text/plain".into()),
                 pieces: vec![Piece::Scalar(value)],
                 style: None,
             }],

@@ -13,7 +13,7 @@ The implemented style profile is:
 | Path | `simple`, `label`, `matrix`: scalars, scalar arrays and flat objects |
 | Header | `simple`: scalars, scalar arrays and flat objects |
 | Query | `form`, flat `deepObject`, and `spaceDelimited`/`pipeDelimited` arrays or flat objects |
-| Cookie | `form` with the edition's applicable flag rules |
+| Cookie | `form` with the edition's applicable flag rules; names unchanged |
 | Named forms | `form`, flat `deepObject`, and `spaceDelimited`/`pipeDelimited`, subject to edition applicability |
 
 Flat `deepObject` requires scalar members. It requires `explode: true` under the
@@ -51,12 +51,24 @@ A collection comma stays `,`; a comma inside its data is `%2C`. Content-based
 forms retain the WHATWG-compatible tuple encoding profile, including `%7E` for
 `~` and literal `*`; default style expansion uses literal `~` and `%2A`.
 
+A cookie name is sent as it is, because a server matches cookie names exactly
+([RFC6265 §4.1.1](https://www.rfc-editor.org/rfc/rfc6265#section-4.1.1)). That holds
+for a declared name, for the member names of an exploded object and for an API key's
+name; a name that is not a token refuses with `InvalidHeader`. Only a name that is
+written must be a token: an exploded object writes its members' names, not the declared
+one. A `form` cookie value is
+percent-encoded as in a URI, which is what `form` (RFC 6570) defines; a value to send
+unchanged is a `content` parameter, below. An API key's cookie value is the key
+unchanged, so it must be a cookie-value (cookie-octets, optionally in double quotes) or
+the request refuses with `InvalidHeader`.
+
 `allowReserved` applies to query in 3.0/3.1 and additionally path and form-style
 cookies in 3.2. Our component-safe expansion preserves applicable reserved data
 and valid `%HH` triples, including hex case. Invalid percent signs become `%25`.
 It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and an active
-collection comma or matrix framing. Names always remain logical names: `%74oken` is encoded as
-`%2574oken`, never silently renamed `token`. A generated name such as `meta[x]`
+collection comma or matrix framing. Query and form names always remain logical
+names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`. A
+generated name such as `meta[x]`
 participates in the same credential collision check as an authored name.
 Percent triples are not decoded while constructing a request.
 
@@ -74,13 +86,18 @@ reserved-triplet privileges. This policy does not recursively decode percent
 triples or infer a service's custom delimiter convention.
 
 A content parameter must declare exactly one concrete media entry. JSON media
-(`application/json` or an application subtype ending in `+json`) accepts any exact JSON value, preserving
+(`application/json`, or any type whose subtype ends in the `+json` suffix such as
+`model/gltf+json`, per [RFC6839 §3.1](https://www.rfc-editor.org/rfc/rfc6839#section-3.1))
+accepts any exact JSON value, preserving
 numeric tokens and whitespace inside the value. `text/plain` accepts scalar
 string/number/boolean data. Only UTF-8 is supported. Query content uses tuple
 encoding; path content uses percent-encoded data without style framing; header
-content remains literal UTF-8 with header-injection checks. JSON null is supported;
-text null and containers are not coerced. Schema-only style flags do not govern
-content parameters. Cookie content and other codecs remain unsupported.
+content remains literal UTF-8 with header-injection checks. Cookie content is the
+representation unchanged, as OAS recommends for a cookie that percent-encoding does not
+suit (§4.8.12.2.3, Appendix D.1); one that is not a cookie-value refuses with
+`InvalidHeader`. JSON null is supported; text null and containers are not coerced.
+Schema-only style flags do not govern content parameters. Other codecs remain
+unsupported.
 
 Content codecs do not evaluate the payload schema. An opaque schema reference
 does not block these codecs. An actual OAS 3.2 Media Type reference uses the same
@@ -89,7 +106,8 @@ snapshot-bound resource-need recovery path as other protocol references. The
 matrix, pipe and exact JSON content parameters without network dispatch.
 
 Multipart data remains literal, including percent triples, spaces and Unicode.
-OAS 3.0 ignores multipart style fields; 3.1/3.2 apply them without URI escaping.
+OAS 3.0 ignores multipart style fields; 3.1/3.2 apply them without URI escaping,
+in a part that carries no Content-Type.
 OAS 3.2 expands outer named arrays before applying the encoding to each item.
 Exact JSON part tokens and exact numbers retain their existing representation.
 No defaults, schema branches, content codings or implicit fetches are introduced.

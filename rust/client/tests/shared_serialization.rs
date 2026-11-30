@@ -315,7 +315,7 @@ fn multipart_style_is_literal_and_30_ignores_style_fields() {
                 "name=\"p\"\r\nContent-Type: application/json\r\n\r\n{\"x\":\"a%2F&=+é\"}"
             ));
         } else {
-            assert!(body.contains("name=\"p[x]\"\r\nContent-Type: text/plain\r\n\r\na%2F&=+é\r\n"));
+            assert!(body.contains("name=\"p[x]\"\r\n\r\na%2F&=+é\r\n"));
         }
     }
 }
@@ -556,4 +556,164 @@ fn yaml_declaration_refusal_retains_authored_location_and_ignored_boolean_is_typ
         .prepare()
         .unwrap_err();
     assert_eq!(e.reason(), Some(&DiagnosticReason::AmbiguousStyleDelimiter));
+}
+
+fn cookie_header(request: &transport::PreparedRequest) -> String {
+    let field = request
+        .headers()
+        .iter()
+        .find(|h| h.name().eq_ignore_ascii_case("cookie"))
+        .unwrap();
+    String::from_utf8(field.value().to_vec()).unwrap()
+}
+fn cookie_document(version: &str, parameter: Json) -> Document {
+    let d = json!({"openapi":version,"servers":[{"url":"https://api.example"}],
+        "paths":{"/send":{"get":{"operationId":"send","parameters":[parameter]}}}});
+    Document::parse(d.to_string(), None, Limits::default()).unwrap()
+}
+fn send_cookie(document: &Document, name: &str, value: &str) -> Result<String, Diagnostic> {
+    document
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .parameter_exact(ParameterLocation::Cookie, name, &exact(value))
+        .prepare()
+        .map(|request| cookie_header(&request))
+}
+#[test]
+fn cookie_names_are_sent_unchanged_and_values_follow_the_style() {
+    for version in VERSIONS {
+        // A cookie name is a token (RFC 6265 §4.1.1) the server matches as it
+        // is. form style percent-encodes the value, as RFC 6570 does.
+        for (name, config, value, expected) in [
+            ("a+b!", json!({}), r#""x y""#, "a+b!=x%20y"),
+            ("__Host-id", json!({}), r#""v""#, "__Host-id=v"),
+            ("p", json!({}), r#""a+b/c""#, "p=a%2Bb%2Fc"),
+            (
+                "p",
+                json!({"explode":true}),
+                r#"{"k+1":"v w"}"#,
+                "k+1=v%20w",
+            ),
+            // An exploded object writes only its members' names.
+            (
+                "user prefs",
+                json!({}),
+                r#"{"theme":"dark","k+1":"v"}"#,
+                "theme=dark; k+1=v",
+            ),
+        ] {
+            let mut parameter = config;
+            parameter["name"] = json!(name);
+            parameter["in"] = json!("cookie");
+            parameter["schema"] = json!({});
+            let document = cookie_document(version, parameter);
+            assert_eq!(
+                send_cookie(&document, name, value).unwrap(),
+                expected,
+                "{version}: {name}"
+            );
+        }
+        // A name that is not a token cannot be a cookie name at all.
+        for (name, config, value) in [
+            ("a b", json!({}), r#""v""#),
+            ("a=b", json!({}), r#""v""#),
+            ("caf\u{e9}", json!({}), r#""v""#),
+            ("a b", json!({"explode":true}), r#"["v","w"]"#),
+            ("p", json!({"explode":true}), r#"{"a b":"v"}"#),
+            ("p", json!({"explode":true}), r#"{"a;b":"v"}"#),
+            ("p", json!({"explode":true}), r#"{"":"v"}"#),
+        ] {
+            let mut parameter = config;
+            parameter["name"] = json!(name);
+            parameter["in"] = json!("cookie");
+            parameter["schema"] = json!({});
+            let document = cookie_document(version, parameter);
+            let error = send_cookie(&document, name, value).unwrap_err();
+            assert_eq!(
+                error.code(),
+                Code::InvalidHeader,
+                "{version}: {name} {value}"
+            );
+            assert!(error.location().is_some(), "{version}: {name} {value}");
+        }
+    }
+}
+#[test]
+fn cookie_content_is_its_representation_unchanged() {
+    for version in VERSIONS {
+        // OAS recommends content for a cookie whose value percent-encoding does
+        // not suit (§4.8.12.2.3, Appendix D.1): the representation is the value.
+        for (media, value, expected) in [
+            ("text/plain", r#""a+b/c=d%20!""#, "c=a+b/c=d%20!"),
+            ("text/plain", "7", "c=7"),
+            ("application/json", "42", "c=42"),
+            ("application/json", "true", "c=true"),
+            ("application/json", r#""abc""#, r#"c="abc""#),
+        ] {
+            let document = cookie_document(
+                version,
+                json!({"name":"c","in":"cookie","content":{media:{}}}),
+            );
+            assert_eq!(
+                send_cookie(&document, "c", value).unwrap(),
+                expected,
+                "{version}: {media} {value}"
+            );
+        }
+        // A representation outside cookie-octets cannot be sent unchanged.
+        for (media, value) in [
+            ("text/plain", r#""a b""#),
+            ("text/plain", r#""a;b""#),
+            ("text/plain", r#""a,b""#),
+            ("text/plain", r#""a\\b""#),
+            ("text/plain", r#""café""#),
+            ("application/json", r#"{"a":1}"#),
+            ("application/json", "[1,2]"),
+            ("application/json", r#""a b""#),
+        ] {
+            let document = cookie_document(
+                version,
+                json!({"name":"c","in":"cookie","content":{media:{}}}),
+            );
+            let error = send_cookie(&document, "c", value).unwrap_err();
+            assert_eq!(
+                error.code(),
+                Code::InvalidHeader,
+                "{version}: {media} {value}"
+            );
+            assert!(error.location().is_some(), "{version}: {media} {value}");
+        }
+    }
+}
+
+#[test]
+fn a_content_query_name_is_form_urlencoded_with_its_value() {
+    // A content query parameter is one form-urlencoded pair: RFC 1866 §8.2.1
+    // escapes the name and the value alike (OAS 3.1.2 Appendix E.4). A style
+    // name is an RFC 6570 variable name and keeps its RFC 3986 spelling.
+    for version in VERSIONS {
+        for (parameter, expected) in [
+            (json!({"content":{"text/plain":{}}}), "a+b*%7E=a+b*%7E"),
+            (json!({"schema":{}}), "a%20b%2A~=a%20b%2A~"),
+        ] {
+            let mut parameter = parameter;
+            parameter["name"] = json!("a b*~");
+            parameter["in"] = json!("query");
+            let source = json!({"openapi":version,"servers":[{"url":"https://api.example"}],"paths":{"/send":{"get":{"operationId":"send","parameters":[parameter]}}}});
+            let document = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+            let request = document
+                .operation_id("send")
+                .unwrap()
+                .request()
+                .parameter_exact(ParameterLocation::Query, "a b*~", &exact(r#""a b*~""#))
+                .prepare()
+                .unwrap();
+            assert_eq!(
+                request.target(),
+                format!("https://api.example/send?{expected}"),
+                "{version}"
+            );
+        }
+    }
 }

@@ -41,17 +41,17 @@ Evidence: [Host contract](../rust/client/HOSTS.md), [replay tests](../rust/clien
 
 Automatic server election accepts exactly one usable effective server. Multiple usable servers produce `AmbiguousSelection`; authored order is not a tie-breaker.
 
-Configuration: Use builder `server(index)` and `server_variable(name, value)` setters. The automatic election rule is fixed.
+Configuration: Use builder `server(index)` and `server_variable(name, value)` setters, or replace the effective servers with `base_url(url)`, an absolute http or https URL without userinfo, query or fragment that every origin check then uses; `base_url` refuses alongside the other two. The automatic election rule is fixed.
 
-Evidence: [Selection and server implementation](../rust/client/src/prepare.rs) (`choose_server`), [selection recovery tests](../rust/client/tests/quality_repairs.rs) (`r09_corrective_input_selection_and_limits`).
+Evidence: [Selection and server implementation](../rust/client/src/prepare.rs) (`choose_server`), [selection recovery tests](../rust/client/tests/quality_repairs.rs) (`r09_corrective_input_selection_and_limits`), [base URL tests](../rust/client/tests/preparation_policy.rs) (`a_base_url_replaces_the_effective_servers`, `a_base_url_must_be_an_absolute_http_url_without_userinfo_query_or_fragment`, `a_base_url_leaves_no_server_to_elect`).
 
 ## P05
 
-Automatic request media election counts concrete declarations compatible with the supplied body. A unique compatible declaration is selected; ambiguous choices refuse. A media range requires a concrete choice.
+Automatic request media election counts concrete declarations compatible with the supplied body. A JSON body is compatible with `application/json` and with any type whose subtype ends in `+json` ([RFC6839 §3.1](https://www.rfc-editor.org/rfc/rfc6839#section-3.1)). A unique compatible declaration is selected; ambiguous choices refuse. A media range requires a concrete choice.
 
 Configuration: Use builder `media(concrete_type)`. Selected media still must match the declaration and body representation.
 
-Evidence: [Preparation policy tests](../rust/client/tests/preparation_policy.rs) (`automatic_media_election_counts_body_compatible_choices`, `explicit_media_selection_keeps_range_and_body_compatibility_rules`).
+Evidence: [Preparation policy tests](../rust/client/tests/preparation_policy.rs) (`automatic_media_election_counts_body_compatible_choices`, `a_json_structured_suffix_is_json_under_any_top_level_type`, `explicit_media_selection_keeps_range_and_body_compatibility_rules`).
 
 ## P06
 
@@ -194,21 +194,29 @@ contract. Applications can require Complete upload explicitly. See matrix R01/R0
 Resolve and expand the server, then append the complete operation path. At a
 slash/slash boundary remove exactly one final server slash; preserve all other
 repeated/trailing slashes. OpenAPI specifies appending without fixing those bytes.
-This is client policy, configurable only through server/variable election. See B01.
+This is client policy, configurable only through server/variable election or a base URL. See B01.
 
 ## CP25: Explicit redirect step
 
-`PreparedRequest::follow_redirect(&outcome)` derives the request that follows a 301, 302, 303, 307 or 308 response and sends nothing. No response, any other status (including 300, 304 and 305) or no `Location` field returns `None`: the outcome is final. 301 and 302 turn POST into GET without content and keep any other method and content; 303 turns every method but HEAD into GET without content, and HEAD stays HEAD; 307 and 308 keep the method and content. Dropping content also drops the `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` fields. These are the Fetch standard's rules, which [RFC9110 §15.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.4) describes as where practice converged; following a redirect is optional there.
+`PreparedRequest::follow_redirect(&outcome)` derives the request that follows a 301, 302, 303, 307 or 308 response and sends nothing. No response, any other status (including 300, 304 and 305) or no `Location` field returns `None`: the outcome is final. 301 and 302 turn POST into GET without content and keep any other method and content; 303 turns every method but GET and HEAD into GET without content, and a GET or HEAD keeps its method and any content; 307 and 308 keep the method and content. Dropping content also drops the `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` fields. These are the Fetch standard's rules, which [RFC9110 §15.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.4) describes as where practice converged; following a redirect is optional there.
 
-`Location` resolves against the request target as an [RFC3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2) reference with [P08](#p08)'s literal dot-segment removal and no other normalization. The fragment is dropped, and the result must be an absolute http or https URI with a host and no userinfo. A redirect from https to http refuses.
+`Location` resolves against the request target as an [RFC3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2) reference with [P08](#p08)'s literal dot-segment removal; path and query keep their spelling. The fragment is dropped, and the result must be an absolute http or https URI with a host and no userinfo. Its scheme and host are written in lowercase, with a host's percent-encoded octets in uppercase hexadecimal as [RFC3986 §6.2.2.1](https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2.1) normalizes them, a default or empty port is left out and an empty path is written `/`: [RFC9110 §4.2.3](https://www.rfc-editor.org/rfc/rfc9110#section-4.2.3) makes each the same URI, and it is the form HTTP stacks send, so a `Location` naming only an origin, such as `https://cdn.example`, can be followed on a host that keeps targets exact. A redirect from https to http refuses.
 
-On the same origin (scheme, host and effective port, compared as credential origins are) the request keeps its credentials, still within their origin grants. Query credentials are reapplied after the `Location`'s own query, so a redirect that preserves the query does not repeat them; a `Location` pair that names a query credential with another value refuses with `CredentialCollision`, as at preparation. On another origin the step removes every credential the request carries, wherever it was applied (header, query or cookie), together with every field the caller marked sensitive, every `Authorization` field (whose value consists of credentials, [RFC9110 §11.6.2](https://www.rfc-editor.org/rfc/rfc9110#section-11.6.2)) and every `Cookie` field. A removed credential does not return on a later hop.
+The next target is the resolved `Location` and nothing else ([RFC9110 §15.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.4) replaces the target URI with it): the step adds no query pair and removes none. A query credential is part of the target the `Location` replaces, so it reaches the next request only when the `Location` carries it, as a query-preserving redirect does. On the same origin (scheme, host and effective port, compared as credential origins are) the request keeps its header fields, so credentials applied in a header or a cookie stay, still within their origin grants. On another origin the step removes every credential applied in a header or a cookie, together with every field the caller marked sensitive, every `Authorization` field (whose value consists of credentials, [RFC9110 §11.6.2](https://www.rfc-editor.org/rfc/rfc9110#section-11.6.2)) and every `Cookie` field. A removed field does not return on a later hop.
 
 Each derived request records how many redirects led to it; deriving one past `Limits::redirects` (default 20, the Fetch standard's limit) refuses. The step requires `HeaderDelivery::Complete` evidence with no core omission, so a truncated header list cannot hide or forge a `Location`, and it does not read the body. A Browser opaque redirect has no status or `Location`; the step refuses it with `OpaqueRedirect` instead of guessing.
 
 Configuration: `Limits::redirects` bounds a chain. The method, content, credential, cookie and downgrade rules are fixed; to send a credential to another origin, prepare a new request with it. Each derived request is a separate call the caller chooses to make, through the same host admission as any request.
 
 Evidence: [redirect step tests](../rust/client/tests/redirect_step.rs), [native chain](../rust/reqwest/tests/real_http.rs) (`redirect_step_follows_a_native_chain_explicitly`), [Fetch host probe](../rust/qualification/host/fetch-probes.mjs) (`redirect-step`), [host contract](../rust/client/HOSTS.md).
+
+## CP26: Query and cookie pair order
+
+Preparation writes query pairs, and cookie pairs, in effective parameter order, then the API keys of the elected security alternative. Effective parameter order is the Path Item's `parameters` in array order, with each one the Operation overrides replaced in place by the Operation's declaration, then the Operation's remaining parameters in array order. The order in which values are supplied to the builder does not matter. API keys follow in ascending order of security scheme name, compared byte by byte: a Security Requirement Object is a map, so its member order carries no meaning and does not change the request. OpenAPI fixes neither order.
+
+Configuration: Fixed.
+
+Evidence: [parameter merging tests](../rust/client/tests/parameter_merging.rs) (`query_and_cookie_pairs_follow_effective_parameters_then_api_keys_by_scheme_name`, `overrides_keep_source_order_provenance_and_location_identity`).
 
 The optional companions impose additional documented host restrictions. Native
 HTTP timeout and trust-root configuration is in the

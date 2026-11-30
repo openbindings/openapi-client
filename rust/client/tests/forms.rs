@@ -154,10 +154,10 @@ fn arrays_and_media_style_precedence_follow_minor_profiles() {
             assert!(body.contains("Content-Type: application/json\r\n\r\n\"a\""));
         } else if version == "3.1.2" {
             assert_eq!(body.matches("name=\"values\"").count(), 1);
-            assert!(body.contains("Content-Type: text/plain\r\n\r\na,b"));
+            assert!(body.contains("name=\"values\"\r\n\r\na,b\r\n"));
         } else {
             assert_eq!(body.matches("name=\"values\"").count(), 2);
-            assert!(body.contains("Content-Type: text/plain\r\n\r\na\r\n"));
+            assert!(body.contains("name=\"values\"\r\n\r\na\r\n"));
         }
     }
 }
@@ -591,4 +591,343 @@ fn swagger_form_parameters_cannot_be_sent_as_json_even_when_consumes_is_invalid(
             .code(),
         Code::UnsupportedMedia
     );
+}
+
+fn multipart_body(doc: &Document, fields: Vec<FormField<'_>>) -> String {
+    let request = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields(fields)
+        .prepare()
+        .unwrap();
+    let boundary = content_type(&request)
+        .split_once("boundary=")
+        .unwrap()
+        .1
+        .to_owned();
+    let body = std::str::from_utf8(request.body().map(AsRef::as_ref).unwrap()).unwrap();
+    body.replace(&boundary, "B")
+}
+
+#[test]
+fn a_multipart_part_serialized_by_style_carries_no_content_type() {
+    for version in ["3.1.2", "3.2.1"] {
+        let doc = document(
+            version,
+            "multipart/form-data",
+            json!({
+                "styled":{"type":"string"},
+                "ignored":{"type":"object"},
+                "plain":{"type":"string"}
+            }),
+            json!({
+                "styled":{"style":"form"},
+                "ignored":{"explode":true,"contentType":"application/json"}
+            }),
+            Limits::default(),
+        );
+        let object = [("k", TestValue::String("v"))];
+        let body = multipart_body(
+            &doc,
+            vec![
+                FormField::value("styled", "a b", Limits::default()).unwrap(),
+                FormField::value("ignored", &TestValue::Object(&object), Limits::default())
+                    .unwrap(),
+                FormField::value("plain", "c", Limits::default()).unwrap(),
+            ],
+        );
+        assert_eq!(
+            body,
+            "--B\r\nContent-Disposition: form-data; name=\"styled\"\r\n\r\na b\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"plain\"\r\n\
+             Content-Type: text/plain\r\n\r\nc\r\n--B--\r\n",
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn a_file_cannot_take_a_multipart_style() {
+    // A style serializes values; OAS gives a file no style serialization, so a
+    // part with bytes and a filename cannot be a styled member.
+    for version in ["3.1.2", "3.2.1"] {
+        for encoding in [
+            json!({"style":"form"}),
+            json!({"explode":true}),
+            json!({"allowReserved":true}),
+        ] {
+            let doc = document(
+                version,
+                "multipart/form-data",
+                json!({"styled":{"type":"string"}}),
+                json!({ "styled": encoding }),
+                Limits::default(),
+            );
+            let file = || Part::bytes(b"a b").filename("a.txt");
+            for field in [
+                FormField::part("styled", file()),
+                FormField::parts("styled", &[file()]),
+            ] {
+                let error = doc
+                    .operation_id("send")
+                    .unwrap()
+                    .request()
+                    .form_fields([field])
+                    .prepare()
+                    .unwrap_err();
+                assert_eq!(error.code(), Code::InvalidSelection, "{version} {encoding}");
+                assert_eq!(
+                    error.reason(),
+                    Some(&DiagnosticReason::Form(FormReason::ValueShape)),
+                    "{version} {encoding}"
+                );
+            }
+            // Bytes without a filename are the styled member's text.
+            assert_eq!(
+                multipart_body(&doc, vec![FormField::part("styled", Part::bytes(b"a b"))]),
+                "--B\r\nContent-Disposition: form-data; name=\"styled\"\r\n\r\na b\r\n--B--\r\n",
+                "{version} {encoding}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_null_alternative_does_not_block_a_members_default_media() {
+    let fields = || {
+        let object = [("k", TestValue::String("v"))];
+        vec![
+            FormField::value("text", "a b", Limits::default()).unwrap(),
+            FormField::value("count", &7, Limits::default()).unwrap(),
+            FormField::value("object", &TestValue::Object(&object), Limits::default()).unwrap(),
+        ]
+    };
+    for (version, properties) in [
+        (
+            "3.1.2",
+            json!({
+                "text":{"type":["string","null"]},
+                "count":{"type":["null","integer"]},
+                "object":{"type":["object","null"]}
+            }),
+        ),
+        (
+            "3.2.1",
+            json!({
+                "text":{"type":["null","string"]},
+                "count":{"type":["integer","null"]},
+                "object":{"type":["null","object"]}
+            }),
+        ),
+        (
+            "3.0.4",
+            json!({
+                "text":{"type":"string","nullable":true},
+                "count":{"type":"integer","nullable":true},
+                "object":{"type":"object","nullable":true}
+            }),
+        ),
+    ] {
+        let doc = document(
+            version,
+            "multipart/form-data",
+            properties.clone(),
+            json!({}),
+            Limits::default(),
+        );
+        assert_eq!(
+            multipart_body(&doc, fields()),
+            "--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\
+             Content-Type: text/plain\r\n\r\na b\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"count\"\r\n\
+             Content-Type: text/plain\r\n\r\n7\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"object\"\r\n\
+             Content-Type: application/json\r\n\r\n{\"k\":\"v\"}\r\n--B--\r\n",
+            "{version}"
+        );
+        let doc = document(
+            version,
+            "application/x-www-form-urlencoded",
+            properties,
+            json!({}),
+            Limits::default(),
+        );
+        let request = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields(fields())
+            .prepare()
+            .unwrap();
+        assert_eq!(
+            request.body().map(AsRef::as_ref).unwrap(),
+            b"text=a+b&count=7&object=%7B%22k%22%3A%22v%22%7D",
+            "{version}"
+        );
+        let description = doc
+            .operation_id("send")
+            .unwrap()
+            .describe_form_field("multipart/form-data", "text");
+        if let Ok(description) = description {
+            assert_eq!(
+                description.representation.unwrap().media_types,
+                ["text/plain"]
+            );
+        }
+    }
+    // A member that can only be null has no row in the default table.
+    for ty in [json!("null"), json!(["null"])] {
+        let doc = document(
+            "3.1.2",
+            "multipart/form-data",
+            json!({"p":{"type":ty}}),
+            json!({}),
+            Limits::default(),
+        );
+        let error = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::value("p", "a", Limits::default()).unwrap()])
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::UnsupportedSchema);
+    }
+    // A null value itself still has no text representation.
+    let doc = document(
+        "3.1.2",
+        "multipart/form-data",
+        json!({"p":{"type":["string","null"]}}),
+        json!({}),
+        Limits::default(),
+    );
+    let error = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields([FormField::value("p", &TestValue::Null, Limits::default()).unwrap()])
+        .prepare()
+        .unwrap_err();
+    assert_eq!(error.code(), Code::UnsupportedValue);
+}
+
+#[test]
+fn a_members_value_decides_its_media_when_no_declared_type_does() {
+    // OAS bases a part's default contentType on the property's type (3.0.4
+    // Encoding Object, 3.1.2 §4.8.15.1.1). With no property schema, no type, or
+    // types that disagree, the supplied value's JSON type is the only evidence.
+    let object = [("k", TestValue::String("v"))];
+    let nested = [TestValue::String("y")];
+    let items = [
+        TestValue::String("x"),
+        TestValue::Object(&object),
+        TestValue::Null,
+        TestValue::Array(&nested),
+    ];
+    let fields = |file: bool| {
+        let mut fields = vec![
+            FormField::value("o", &TestValue::Object(&object), Limits::default()).unwrap(),
+            FormField::value("s", "a b", Limits::default()).unwrap(),
+            FormField::value("n", &7, Limits::default()).unwrap(),
+            FormField::value("t", &true, Limits::default()).unwrap(),
+            FormField::value("a", &TestValue::Array(&items), Limits::default()).unwrap(),
+            FormField::value("z", &TestValue::Null, Limits::default()).unwrap(),
+        ];
+        if file {
+            fields.push(FormField::part("f", Part::bytes(b"\x00a")));
+        }
+        fields
+    };
+    for (version, schema) in [
+        ("3.0.4", None),
+        ("3.0.4", Some(json!({}))),
+        ("3.0.4", Some(json!({"description":"any"}))),
+        ("3.1.2", None),
+        ("3.1.2", Some(json!({}))),
+        ("3.1.2", Some(json!({"type":["string","object"]}))),
+        ("3.1.2", Some(json!({"type":["object","null","integer"]}))),
+        ("3.2.1", Some(json!({"type":["boolean","object"]}))),
+    ] {
+        let properties = schema.map_or(
+            json!({}),
+            |s| json!({"o":s,"s":s,"n":s,"t":s,"a":s,"z":s,"f":s}),
+        );
+        let doc = document(
+            version,
+            "multipart/form-data",
+            properties.clone(),
+            json!({}),
+            Limits::default(),
+        );
+        // An array is one part per item, and a null is no part at all. Bytes
+        // have no JSON type and take application/octet-stream.
+        assert_eq!(
+            multipart_body(&doc, fields(true)),
+            "--B\r\nContent-Disposition: form-data; name=\"o\"\r\n\
+             Content-Type: application/json\r\n\r\n{\"k\":\"v\"}\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"s\"\r\n\
+             Content-Type: text/plain\r\n\r\na b\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"n\"\r\n\
+             Content-Type: text/plain\r\n\r\n7\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"t\"\r\n\
+             Content-Type: text/plain\r\n\r\ntrue\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"a\"\r\n\
+             Content-Type: text/plain\r\n\r\nx\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"a\"\r\n\
+             Content-Type: application/json\r\n\r\n{\"k\":\"v\"}\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"a\"\r\n\
+             Content-Type: application/json\r\n\r\n[\"y\"]\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"f\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n\u{0}a\r\n--B--\r\n",
+            "{version} {properties}"
+        );
+        // Static inspection has no value, so it names no default media.
+        let description = doc
+            .operation_id("send")
+            .unwrap()
+            .describe_form_field("multipart/form-data", "o")
+            .unwrap();
+        assert!(
+            description.representation.unwrap().media_types.is_empty(),
+            "{version} {properties}"
+        );
+        let doc = document(
+            version,
+            "application/x-www-form-urlencoded",
+            properties.clone(),
+            json!({}),
+            Limits::default(),
+        );
+        let request = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields(fields(false))
+            .prepare()
+            .unwrap();
+        assert_eq!(
+            request.body().map(AsRef::as_ref).unwrap(),
+            b"o=%7B%22k%22%3A%22v%22%7D&s=a+b&n=7&t=true&a=x&a=%7B%22k%22%3A%22v%22%7D&a=%5B%22y%22%5D",
+            "{version} {properties}"
+        );
+        // A declared contentType still decides.
+        let doc = document(
+            version,
+            "multipart/form-data",
+            properties.clone(),
+            json!({"s":{"contentType":"application/json"}}),
+            Limits::default(),
+        );
+        assert_eq!(
+            multipart_body(
+                &doc,
+                vec![FormField::value("s", "a b", Limits::default()).unwrap()]
+            ),
+            "--B\r\nContent-Disposition: form-data; name=\"s\"\r\n\
+             Content-Type: application/json\r\n\r\n\"a b\"\r\n--B--\r\n",
+            "{version} {properties}"
+        );
+    }
 }

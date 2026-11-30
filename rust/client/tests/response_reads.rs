@@ -149,6 +149,32 @@ fn actual_diagnostic_precedes_cancel_status_and_decode_without_losing_facts() {
 }
 
 #[test]
+fn a_json_structured_suffix_is_read_as_json_under_any_top_level_type() {
+    for (media, admitted) in [
+        ("model/gltf+json", true),
+        ("Model/Vnd.Example+JSON; charset=utf-8", true),
+        ("model/gltf-binary", false),
+    ] {
+        let mut response = input(200, br#"{"asset":{"version":"2.0"}}"#);
+        response.headers = vec![Header::new("content-type", media)];
+        let out = invoke(Some(response), UploadState::Unknown, false, false);
+        match out.body_json() {
+            Ok(value) => {
+                assert!(admitted, "{media}");
+                assert_eq!(
+                    value.get("asset").unwrap().get("version").unwrap().as_str(),
+                    Some("2.0")
+                );
+            }
+            Err(error) => {
+                assert!(!admitted, "{media}");
+                assert_eq!(error.code(), Code::UnsupportedMedia);
+            }
+        }
+    }
+}
+
+#[test]
 fn unspecified_unknown_and_incomplete_upload_are_not_tightened() {
     for upload in [
         UploadState::Unknown,
