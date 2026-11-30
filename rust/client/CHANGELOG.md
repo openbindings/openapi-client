@@ -105,6 +105,14 @@
   automatic election refuses with `AmbiguousSelection` where it used to choose
   `application/json`; name the media with `media(..)`.
 
+- Declare dependencies as caret ranges at their previous minimums instead of
+  exact versions, so a consumer can resolve one compatible tokio, serde_json,
+  http, bytes or wasm-bindgen with its other dependencies (for example a crate
+  requiring tokio 1.54.1). `Cargo.lock` still records the qualified versions.
+  The native companion keeps exact reqwest 0.13.5, hyper 1.12.0 and hyper-util
+  0.1.21, which its no-replay audit covers. See "Dependency requirements" in
+  the Rust README.
+
 - Add `PreparedRequest::follow_redirect`, an explicit redirect step that derives
   the next request from a 301, 302, 303, 307 or 308 outcome and sends nothing.
   It applies the Fetch standard's method and content rules, resolves `Location`

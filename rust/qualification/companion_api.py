@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+import dependency_policy
+
 kind, core, companion, destination = sys.argv[1:]
 output = Path(destination).resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -63,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix=kind + '-api-', dir=output) as directory
         + package + '={path=' + json.dumps(str(Path(companion).resolve())) + '}\n'
         '[patch.crates-io]\ndynamic-openapi-client={path='
         + json.dumps(str(Path(core).resolve())) + '}\n')
+    dependency_policy.seed(work)
     env = os.environ.copy()
     env.setdefault('CARGO_TARGET_DIR', str(Path(__file__).resolve().parents[1] / 'target'))
     for name, (body, expected) in cases.items():
@@ -79,4 +82,5 @@ with tempfile.TemporaryDirectory(prefix=kind + '-api-', dir=output) as directory
         (output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
         if not passed:
             raise SystemExit(result.stdout)
+    dependency_policy.check(work)
 print(json.dumps({'passed': True, 'cases': len(results), 'kind': kind}))

@@ -132,8 +132,10 @@ that campaign. A passing CI run qualifies only the listed assertions in its
 recorded runtime/configuration; the full host run still needs execution outside
 environments that forbid loopback sockets.
 
-The build pins wasm-bindgen 0.2.129, js-sys 0.3.106 and
-wasm-bindgen-futures 0.4.79. Generated glue must use the matching wasm-bindgen CLI.
+The qualified lock selects wasm-bindgen 0.2.129, js-sys 0.3.106 and
+wasm-bindgen-futures 0.4.79; the manifest accepts compatible later releases.
+Generated glue must use the wasm-bindgen CLI matching the wasm-bindgen version
+in the final application's lock.
 The CI Worker smoke profile uses workerd 1.20261006.1, compatibility date
 2026-10-08 and flags `url_standard`, `fetch_standard_url`, `enable_request_signal`,
 `brotli_content_encoding`, `http_headers_getsetcookie`, `no_nodejs_compat`. These

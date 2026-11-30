@@ -13,6 +13,6 @@ repository = "https://github.com/openbindings/openapi-client"
 dynamic-openapi-client = { path = "../client", version = "=0.0.0" }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "=0.2.129"
-js-sys = "=0.3.106"
-wasm-bindgen-futures = "=0.4.79"
+wasm-bindgen = "0.2.129"
+js-sys = "0.3.106"
+wasm-bindgen-futures = "0.4.79"

@@ -11,8 +11,10 @@ license = "Apache-2.0"
 [profile.release]
 lto = "thin"
 
+# Caret requirements state the oldest supported release; Cargo.lock records the
+# qualified versions. See "Dependency requirements" in README.md.
 [workspace.dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.151", features = ["raw_value"] }
-fluent-uri = "=0.4.1"
-base64 = "=0.23.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+fluent-uri = "0.4.1"
+base64 = "0.23.1"
