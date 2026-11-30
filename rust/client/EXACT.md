@@ -29,7 +29,7 @@ spelling describes the supplied binary float, including negative zero; it cannot
 recover earlier lost precision. Duplicate emitted names refuse with generated
 source retained. These are the checked constructor's policies, not schema validation.
 
-The pinned `serde_json` arbitrary-precision Number protocol is validated when its
+The `serde_json` arbitrary-precision Number protocol is validated when its
 named callbacks reach the constructor. At that boundary RawValue and unknown
 private protocols refuse; use `Value::parse` for raw JSON. Adapters such as Serde
 `flatten` can erase a wrapper's identity and emit ordinary marker-keyed maps.

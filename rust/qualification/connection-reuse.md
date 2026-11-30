@@ -39,11 +39,14 @@ unification. Reqwest's separate outer retry policy declines every retry.
 Exact constraints deliberately make backend upgrades require review and
 qualification of these ownership paths. They also trade dependency-resolution
 flexibility for the qualified contract. A library Cargo.lock alone would not
-constrain a consuming workspace's transitive versions. The external archive
-driver compares the selected backend versions and checksums with the qualified
-workspace lock, retaining every matching version, and checks reqwest's actual
-hyper/hyper-util dependency edges. Caller source patches/overrides are outside
-the registry-source qualification.
+constrain a consuming workspace's transitive versions. These three are the
+companion's only exact requirements; its other dependencies, including tokio,
+http and bytes, use caret ranges ([dependency requirements](../README.md#dependency-requirements)).
+The external archive driver checks that the archive's exact requirements equal
+the qualified workspace lock's backend versions, compares the selected backend
+versions and checksums with that lock, retaining every matching version, and
+checks reqwest's actual hyper/hyper-util dependency edges. Caller source
+patches/overrides are outside the registry-source qualification.
 
 ## Complementary test layers
 

@@ -9,7 +9,7 @@ use serde::{
 };
 use std::{fmt, io, sync::Arc};
 
-// Pinned serde_json 1.0.151 uses this protocol when another dependency enables
+// serde_json uses this protocol when another dependency enables
 // arbitrary_precision. Its shape and number text are checked, never trusted.
 const NUMBER: &str = "$serde_json::private::Number";
 const PRIVATE: &str = "$serde_json::private::";

@@ -9,6 +9,8 @@ import tarfile
 import tempfile
 import tomllib
 
+import dependency_policy
+
 root = Path(__file__).resolve().parents[1]
 output = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root / 'target/qualification'
 output.mkdir(parents=True, exist_ok=True)
@@ -33,6 +35,7 @@ def run(name, command, cwd=root):
 
 
 run('docs', [sys.executable, root / 'qualification/docs.py'])
+run('dependencies', [sys.executable, root / 'qualification/dependency_policy.py'])
 run('format', ['cargo', 'fmt', '--all', '--check'])
 run('lint', [sys.executable, root / 'qualification/lint.py'])
 run('examples', ['cargo', 'build', '--locked', '--workspace', '--examples'])
@@ -70,7 +73,11 @@ with tempfile.TemporaryDirectory(prefix='openapi-consumer-', dir=output) as temp
         'serde_json = { version = ' + json.dumps(dependencies['serde_json']['version'])
         + ', features = ["raw_value"] }\n')
     shutil.copy2(crate / 'examples/dynamic.rs', consumer / 'src/main.rs')
+    # Caret requirements admit newer releases; replay the qualified ones.
+    dependency_policy.seed(consumer)
     run('external-consumer', ['cargo', 'run', '--manifest-path', consumer / 'Cargo.toml'], consumer)
+    (output / 'external-graph.json').write_text(json.dumps({
+        'additions': dependency_policy.check(consumer)}, indent=2) + '\n')
     run('external-feature-graph', ['cargo', 'metadata', '--locked', '--format-version', '1',
                                    '--manifest-path', consumer / 'Cargo.toml'], consumer)
     metadata = json.loads((output / 'external-feature-graph.log').read_text())

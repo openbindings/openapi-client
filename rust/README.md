@@ -51,8 +51,9 @@ Advanced contracts live in [exact values and Serde](client/EXACT.md),
 
 From the repository root with Rust 1.99.0, Python 3.13+ and locked dependencies,
 run `python3 rust/qualification/verify.py`. It checks excerpts, matrix evidence,
-formatting, lint, tests/doctests, fixtures and packaged consumers. Native tests
-and examples need loopback sockets. Browser/Worker qualification has additional
+dependency requirements, formatting, lint, tests/doctests, fixtures and packaged
+consumers. Native tests and examples need loopback sockets. Browser/Worker
+qualification has additional
 tooling and runtime gates in [the release guide](../docs/release-qualification.md).
 Use cached dependencies and `CARGO_NET_OFFLINE=true` for offline replay.
 CI also checks the locked dependencies against the RustSec advisory database
@@ -60,3 +61,17 @@ with `cargo deny check advisories` under [the advisory policy](deny.toml).
 The non-default `qualification` feature is unsupported test instrumentation;
 ordinary consumers omit it. [Development status](DEVELOPMENT-STATUS.md) retains
 the broader qualification history and open work.
+
+### Dependency requirements
+
+Library manifests state caret requirements at the oldest supported release, so
+a consumer can share one compatible tokio, serde or http with its other
+dependencies. [`Cargo.lock`](Cargo.lock) records the qualified versions: checks
+run against it and the packaged-consumer drivers start from it. Update the lock
+to adopt a release; raise a minimum only when code or an advisory needs it. The
+exception is native HTTP's reqwest, hyper and hyper-util: its no-replay contract
+is an audit of those exact releases ([connection reuse](qualification/connection-reuse.md)),
+so they stay `=` pinned and change only with renewed qualification.
+`qualification/dependency_policy.py` enforces this for the library crates.
+Unpublished qualification crates may pin a tool's version, as the bridge does
+for the `wasm-bindgen` CLI.

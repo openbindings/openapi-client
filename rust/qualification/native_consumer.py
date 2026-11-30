@@ -3,6 +3,8 @@
 The core is unpublished. A command-local patch permits Cargo to package the
 companion without querying a nonexistent registry release. Consumption then
 patches to the extracted core archive, never the workspace implementation.
+The consumer starts from the qualified workspace lock; the archive's exact
+backend requirements, not that lock, bind every consumer to the audited backend.
 """
 import json
 import os
@@ -13,6 +15,8 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+
+import dependency_policy
 
 root = Path(__file__).resolve().parents[1]
 output = Path(sys.argv[1]).resolve()
@@ -69,6 +73,12 @@ with tempfile.TemporaryDirectory(prefix='native-consumer-', dir=output) as tempo
     deps = native_manifest['dependencies']
     native_dev_deps = native_manifest['dev-dependencies']
     core_deps = tomllib.loads((core / 'Cargo.toml').read_text())['dependencies']
+    # Any consumer of this archive resolves exactly the audited backend.
+    archive_exact = {name: dependency['version'] for name, dependency in deps.items()
+                     if dependency['version'].startswith('=')
+                     and name != 'dynamic-openapi-client'}
+    assert archive_exact == {name: '=' + version for name, version, _ in qualified_backend}, \
+        archive_exact
     # Run the archived companion's socket tests as an external public consumer,
     # including its test-only observation dependencies. Read constraints/features
     # from the actual normalized archive instead of duplicating their versions.
@@ -114,8 +124,11 @@ with tempfile.TemporaryDirectory(prefix='native-consumer-', dir=output) as tempo
     # the external adapter's controlled HostRefusal conversion.
     shutil.copy2(core / 'tests/host_contract.rs', consumer / 'tests/host_contract.rs')
     shutil.copy2(core / 'tests/support/strict_json.rs', consumer / 'tests/support/strict_json.rs')
+    dependency_policy.seed(consumer)
     run('example', ['cargo', 'run', '--manifest-path', consumer / 'Cargo.toml',
                     '--bin', 'openapi-native-package-consumer'], consumer)
+    (output / 'consumer-graph.json').write_text(json.dumps({
+        'additions': dependency_policy.check(consumer)}, indent=2) + '\n')
     selected_packages = tomllib.loads((consumer / 'Cargo.lock').read_text())['package']
     selected_backend = sorted([
         (package['name'], package['version'], package['checksum'])
