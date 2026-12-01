@@ -1,5 +1,35 @@
 # Unreleased (0.0.0)
 
+- Add `PreparedRequest::credential_schemes`, the names of the security schemes
+  whose credentials a prepared request carries, in ascending order. A host
+  could tell header credentials by their sensitive mark, but not a query API
+  key, which is only in the target, nor which scheme a `Cookie` pair or an
+  `Authorization` field belongs to. The list holds the elected alternative's
+  schemes, wherever preparation placed each credential, and is empty for an
+  anonymous request; a supplied credential the alternative does not use is not
+  applied and not listed. On a request derived by `follow_redirect` it lists
+  only the credentials still carried: header and cookie credentials while their
+  fields remain, and a query key while a pair of the new target's query
+  percent-decodes to its name and value.
+
+- Add `ClientBuilder::user_agent` to the native companion. The `User-Agent` is
+  sent only on requests whose prepared fields carry none, so a declared header
+  parameter or an explicit header wins, and it also identifies the client on a
+  CONNECT request to a proxy. A value that is not an HTTP field value (RFC 9110
+  §5.5) makes `build` refuse with `InvalidHeader`. By default no User-Agent is
+  sent, as before.
+
+- Add `ClientBuilder::proxy` to the native companion, taking `proxy::Proxy`,
+  a re-export of `reqwest::Proxy` (as `tls::Certificate` re-exports reqwest's
+  certificate), so a host can route requests, per destination with
+  `Proxy::custom`. The client still reads no proxy from the environment or
+  system settings and connects directly by default. Through a proxy, redirects
+  stay unfollowed and no request is repeated after it may have been sent; a
+  proxy's `407` to a plain request is that request's response, and a `407` to
+  CONNECT fails the connection without a response. The forward proxy for
+  `http` and the CONNECT tunnel for `https` are qualified over loopback;
+  `rust/qualification/connection-reuse.md` lists what is not.
+
 - Choose a form member's default media by the supplied value's JSON type when
   no declared type decides it: no property schema, no `type`, or types that
   disagree such as `["string", "object"]`. OAS bases the default on the

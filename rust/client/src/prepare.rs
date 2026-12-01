@@ -463,6 +463,46 @@ pub struct PreparedRequest {
     pub(crate) limits: Limits,
     /// Redirects followed to derive this request; zero when prepared directly.
     pub(crate) redirects: usize,
+    /// Every credential preparation applied, shared by the requests derived from it.
+    pub(crate) applied: Arc<[AppliedCredential]>,
+    /// Schemes of the applied credentials this request still carries, ascending.
+    pub(crate) credential_schemes: Vec<String>,
+}
+/// Where preparation placed one security scheme's credential.
+#[derive(Clone)]
+pub(crate) struct AppliedCredential {
+    pub(crate) scheme: String,
+    carrier: Carrier,
+}
+#[derive(Clone)]
+enum Carrier {
+    /// A field of this name: `Authorization`, or a header API key's declared name.
+    Header(String),
+    /// A query pair, by its name and value before percent-encoding.
+    Query { name: String, value: String },
+    /// A pair in the request's single `Cookie` field.
+    Cookie,
+}
+impl AppliedCredential {
+    /// Whether a request with this target and these fields sends the credential.
+    /// Preparation refuses a second field under a credential field's name, so a
+    /// field of that name, or a `Cookie` field, is the credential's own field; a
+    /// redirect only removes fields. A query credential is sent when a pair of
+    /// the target's query percent-decodes to its name and value.
+    pub(crate) fn carried_by(&self, target: &str, headers: &[Header]) -> bool {
+        let named = |name: &str| headers.iter().any(|h| h.name().eq_ignore_ascii_case(name));
+        match &self.carrier {
+            Carrier::Header(name) => named(name),
+            Carrier::Cookie => named("cookie"),
+            Carrier::Query { name, value } => target.split_once('?').is_some_and(|(_, query)| {
+                query.split('&').any(|pair| {
+                    let (n, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    uri::percent_decode(n).is_ok_and(|n| n == *name)
+                        && uri::percent_decode(v).is_ok_and(|v| v == *value)
+                })
+            }),
+        }
+    }
 }
 impl std::fmt::Debug for PreparedRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2202,7 +2242,7 @@ impl Operation {
             }
             headers.push(Header::new("Content-Type", media.as_bytes()));
         }
-        apply_security(
+        let applied = apply_security(
             &self.store.graph,
             &root,
             desc.security.as_ref(),
@@ -2270,6 +2310,8 @@ impl Operation {
         for h in &headers {
             h.validate()?;
         }
+        // Each applied credential is in the request: its field or pair was written above.
+        let credential_schemes = applied.iter().map(|c| c.scheme.clone()).collect();
         Ok(PreparedRequest {
             operation: self.clone(),
             compiled,
@@ -2280,6 +2322,8 @@ impl Operation {
             body_kind,
             limits,
             redirects: 0,
+            applied: applied.into(),
+            credential_schemes,
         })
     }
 }
@@ -3203,7 +3247,7 @@ fn apply_security(
     input: &Input,
     fields: SecurityFields<'_>,
     limits: &Limits,
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<AppliedCredential>, Diagnostic> {
     let SecurityFields {
         headers,
         query,
@@ -3220,7 +3264,7 @@ fn apply_security(
         if input.selection.security.is_some() {
             return Err(root.error(Code::InvalidSelection));
         }
-        return Ok(());
+        return Ok(vec![]);
     }
     let index = match input.selection.security {
         Some(i) => i,
@@ -3254,11 +3298,12 @@ fn apply_security(
     entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
     let mut work = DescriptorWork::new(limits);
     let origin = uri::origin(target)?;
-    for (name, scopes) in entries {
+    let mut applied = Vec::with_capacity(entries.len());
+    for (scheme_name, scopes) in entries {
         if scopes.kind() != ValueKind::Array {
             return Err(scopes.error(Code::InvalidDeclaration));
         }
-        let source = security_source(graph, root, name, &scopes)?;
+        let source = security_source(graph, root, scheme_name, &scopes)?;
         let scheme = work
             .resolve(graph, &source, ReferenceKind::SecurityScheme)?
             .target;
@@ -3284,7 +3329,7 @@ fn apply_security(
         }
         let credential = input
             .credentials
-            .get(name)
+            .get(scheme_name)
             .ok_or_else(|| scheme.error(Code::MissingCredential))?;
         if !credential
             .origins
@@ -3340,12 +3385,13 @@ fn apply_security(
             };
             (location, name, value.clone())
         };
-        match location {
+        let carrier = match location {
             ParameterLocation::Header => {
                 if headers.iter().any(|h| h.name().eq_ignore_ascii_case(&name)) {
                     return Err(scheme.error(Code::CredentialCollision));
                 }
                 headers.push(Header::sensitive(&name, value.as_bytes()));
+                Carrier::Header(name)
             }
             ParameterLocation::Query => {
                 if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
@@ -3356,6 +3402,7 @@ fn apply_security(
                     return Err(scheme.error(Code::CredentialCollision));
                 }
                 query.push((encoded, uri::encode(&value)));
+                Carrier::Query { name, value }
             }
             // The server reads a cookie's name and value as they are (RFC 6265 §4.1.1),
             // so the key is sent unchanged or not at all.
@@ -3367,11 +3414,16 @@ fn apply_security(
                     return Err(scheme.error(Code::CredentialCollision));
                 }
                 cookies.push((name, value));
+                Carrier::Cookie
             }
             ParameterLocation::Path => unreachable!(),
-        }
+        };
+        applied.push(AppliedCredential {
+            scheme: scheme_name.to_owned(),
+            carrier,
+        });
     }
-    Ok(())
+    Ok(applied)
 }
 impl PreparedRequest {
     /// Selected HTTP method.
@@ -3385,6 +3437,21 @@ impl PreparedRequest {
     /// Ordered complete header lines. Sensitive fields remain available for actual dispatch.
     pub fn headers(&self) -> &[Header] {
         &self.headers
+    }
+    /// Names of the security schemes whose credentials this request carries, in
+    /// ascending order: the schemes of the elected security alternative, each
+    /// applied once by preparation, in `Authorization` (HTTP Basic or bearer, and
+    /// OAuth 2.0 or OpenID Connect tokens) or as a header, query or cookie API key.
+    /// Empty when the request is anonymous; a supplied credential that the elected
+    /// alternative does not use is not applied and not listed.
+    ///
+    /// A request derived by [`follow_redirect`](Self::follow_redirect) lists only
+    /// the credentials it still carries: header and cookie credentials while it
+    /// keeps their fields, so not after a hop to another origin, and a query
+    /// credential while a pair of its target's query percent-decodes to the key's
+    /// name and value. The names identify schemes, not values; they are safe to log.
+    pub fn credential_schemes(&self) -> &[String] {
+        &self.credential_schemes
     }
     /// Finite shared payload, distinct from absence. Clone the Arc to retain bytes
     /// without retaining the operation and source graph or copying the payload.

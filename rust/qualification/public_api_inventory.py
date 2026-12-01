@@ -3,6 +3,9 @@
 Generate the input with RUSTC_BOOTSTRAP=1 cargo rustdoc --locked -p PACKAGE
 --lib -- -Z unstable-options --output-format json, then pass input and output.
 Inherent methods exclude trait implementations; free functions are module items.
+Public re-exports are listed by their public path and source path, without the
+re-exported item's own API: an external type such as the native companion's
+`tls::Certificate` or `proxy::Proxy` is part of the surface only by that path.
 """
 import json
 from pathlib import Path
@@ -51,10 +54,28 @@ for value in index.values():
             member = item(key)
             if member['visibility'] == 'public' and 'function' in member['inner']:
                 functions.append({'name': member['name'], 'source': member['span']})
+reexports = []
+
+
+def visit(module_id, path):
+    for key in item(module_id)['inner']['module']['items']:
+        member = item(key)
+        if member['visibility'] != 'public':
+            continue
+        if 'module' in member['inner']:
+            visit(key, path + [member['name']])
+        elif 'use' in member['inner']:
+            use = member['inner']['use']
+            reexports.append({'path': '::'.join(path + [use['name']]) + ('::*' if use['is_glob'] else ''),
+                              'source': use['source'], 'source_span': member['span']})
+
+
+visit(doc['root'], [])
 counts = {'types': len(types), 'inherent_methods': sum(len(t['methods']) for t in types),
           'free_functions': len(functions), 'public_struct_fields': sum(len(t['fields']) for t in types),
-          'enum_variants': sum(len(t['variants']) for t in types)}
+          'enum_variants': sum(len(t['variants']) for t in types), 'reexports': len(reexports)}
 result = {'counts': counts, 'types': sorted(types, key=lambda t: t['name']),
-          'free_functions': sorted(functions, key=lambda f: f['name'])}
+          'free_functions': sorted(functions, key=lambda f: f['name']),
+          'reexports': sorted(reexports, key=lambda r: r['path'])}
 Path(sys.argv[2]).write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(counts))

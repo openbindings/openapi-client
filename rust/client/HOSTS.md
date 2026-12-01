@@ -113,6 +113,18 @@ Saving this request extends the lifetime of its operation, compiled declarations
 and source graph. Extract needed transport facts and release the request when
 those owners are unnecessary; retaining only a body Arc does not retain the graph.
 
+`PreparedRequest::credential_schemes()` names the security schemes whose
+credentials the request carries, in ascending order. They are the schemes of the
+elected security alternative, which preparation applies once each: HTTP Basic and
+bearer credentials, and OAuth 2.0 or OpenID Connect tokens, in `Authorization`; API
+keys in their header, query pair or `Cookie` pair. The list is empty for an
+anonymous request, and a supplied credential the elected alternative does not use
+is neither applied nor listed. Header and cookie credentials sit in fields marked
+sensitive, but a query credential is only in `target()`, so a host that redacts or
+attributes credentials reads this list together with the described schemes rather
+than inferring from fields. The names are not secret. A request derived by the
+redirect step lists only what it still carries; see below.
+
 `PreparedRequest::response_admission()` returns one immutable view for adapters: retained body bytes, header entries and
 header bytes. These map to `Limits::body_bytes`, `Limits::headers` and the existing
 `Limits::document_bytes` policy. Header bytes sum UTF-8 name bytes plus value bytes,
@@ -208,7 +220,7 @@ async fn inspect_and_call(text: &[u8]) -> Result<(Outcome, Value), Box<dyn std::
 These are client host and acceptance policies. HTTP field/coding/status semantics
 come from [RFC9110 §§5, 8, 15](https://www.rfc-editor.org/rfc/rfc9110#section-5);
 2xx means successful HTTP status, not proven complete upload.
-Matrix rows H01–H09 and R01–R02 in [CAPABILITIES.md](CAPABILITIES.md) distinguish
+Matrix rows H01–H10 and R01–R02 in [CAPABILITIES.md](CAPABILITIES.md) distinguish
 core evidence tests, native socket gates and Fetch runtime qualification.
 
 ## Following a redirect
@@ -252,6 +264,13 @@ requires `HeaderDelivery::Complete` with no core omission, so a truncated header
 list cannot hide or forge a `Location`. A host whose redirects should be
 followable declares complete enumeration; `Unspecified` or `Incomplete` delivery
 refuses with `InvalidHostEvidence` and `RedirectRefusal::HeaderDelivery`.
+
+A derived request's `credential_schemes()` lists only the credentials it still
+carries. Header and cookie credentials stay listed while their fields remain, so
+not after a hop to another origin, nor a header credential under a content
+field's name once its content is dropped. A query API key is listed while a pair
+of the new target's query percent-decodes to the key's name and value, which
+happens only when the `Location` repeats it, on any origin.
 
 The method, content, credential, cookie, downgrade and chain-limit rules are
 client policy [CP25](../../docs/policies.md#cp25-explicit-redirect-step). An unusable

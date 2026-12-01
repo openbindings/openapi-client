@@ -23,11 +23,11 @@ Evidence: [Host contract](../rust/client/HOSTS.md), [host restriction tests](../
 
 ## P02
 
-No ambient authentication. Credentials are explicitly supplied by scheme name and are scoped to permitted origins. Native automatic cookies/authentication and system proxies are disabled; Fetch omits ambient credentials.
+No ambient authentication. Credentials are explicitly supplied by scheme name and are scoped to permitted origins. Native automatic cookies/authentication and proxies from the environment or system settings are disabled; the native companion uses a proxy only when the host supplies one. Fetch omits ambient credentials.
 
-Configuration: Use `Credential::bearer(token, origins)`, `basic(username, password, origins)` or `api_key(value, origins)`, then `credential(scheme, credential)`. Ambient authentication cannot be enabled through core admission or these companions.
+Configuration: Use `Credential::bearer(token, origins)`, `basic(username, password, origins)` or `api_key(value, origins)`, then `credential(scheme, credential)`. `PreparedRequest::credential_schemes()` names the schemes whose credentials a request carries. A native proxy is the host's explicit `ClientBuilder::proxy(proxy::Proxy)`. Ambient authentication and ambient proxies cannot be enabled through core admission or these companions.
 
-Evidence: [API guide](../rust/client/README.md), [native host profile](../rust/reqwest/README.md), [Fetch profile](../rust/fetch/README.md), [host admission tests](../rust/client/tests/host_contract.rs).
+Evidence: [API guide](../rust/client/README.md), [native host profile](../rust/reqwest/README.md), [Fetch profile](../rust/fetch/README.md), [host admission tests](../rust/client/tests/host_contract.rs), [applied credential tests](../rust/client/tests/credential_schemes.rs), [native proxy tests](../rust/reqwest/tests/proxy.rs), [no ambient proxy](../rust/reqwest/tests/no_ambient_proxy.rs).
 
 ## P03
 
@@ -172,9 +172,10 @@ version spelling is retained. See matrix L01, S01, E01, T01, T02 and F01.
 ## CP21: Host representation and lifecycle
 
 The native HTTP/1.1 and Fetch Browser/Worker profiles are client platform policies.
-Deadlines, trust roots, bounded delivery, pool/recovery, replay elections and local
-cleanup do not prove wire identity, remote completion or remote rollback. See
-matrix H01–H09 for configuration and measured qualification scope.
+Deadlines, trust roots, a default User-Agent, explicit proxies, bounded delivery,
+pool/recovery, replay elections and local cleanup do not prove wire identity,
+remote completion or remote rollback. See matrix H01–H10 for configuration and
+measured qualification scope.
 
 ## CP22: Inspection and discovery
 
@@ -202,7 +203,7 @@ This is client policy, configurable only through server/variable election or a b
 
 `Location` resolves against the request target as an [RFC3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2) reference with [P08](#p08)'s literal dot-segment removal; path and query keep their spelling. The fragment is dropped, and the result must be an absolute http or https URI with a host and no userinfo. Its scheme and host are written in lowercase, with a host's percent-encoded octets in uppercase hexadecimal as [RFC3986 §6.2.2.1](https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2.1) normalizes them, a default or empty port is left out and an empty path is written `/`: [RFC9110 §4.2.3](https://www.rfc-editor.org/rfc/rfc9110#section-4.2.3) makes each the same URI, and it is the form HTTP stacks send, so a `Location` naming only an origin, such as `https://cdn.example`, can be followed on a host that keeps targets exact. A redirect from https to http refuses.
 
-The next target is the resolved `Location` and nothing else ([RFC9110 §15.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.4) replaces the target URI with it): the step adds no query pair and removes none. A query credential is part of the target the `Location` replaces, so it reaches the next request only when the `Location` carries it, as a query-preserving redirect does. On the same origin (scheme, host and effective port, compared as credential origins are) the request keeps its header fields, so credentials applied in a header or a cookie stay, still within their origin grants. On another origin the step removes every credential applied in a header or a cookie, together with every field the caller marked sensitive, every `Authorization` field (whose value consists of credentials, [RFC9110 §11.6.2](https://www.rfc-editor.org/rfc/rfc9110#section-11.6.2)) and every `Cookie` field. A removed field does not return on a later hop.
+The next target is the resolved `Location` and nothing else ([RFC9110 §15.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.4) replaces the target URI with it): the step adds no query pair and removes none. A query credential is part of the target the `Location` replaces, so it reaches the next request only when the `Location` carries it, as a query-preserving redirect does. On the same origin (scheme, host and effective port, compared as credential origins are) the request keeps its header fields, so credentials applied in a header or a cookie stay, still within their origin grants. On another origin the step removes every credential applied in a header or a cookie, together with every field the caller marked sensitive, every `Authorization` field (whose value consists of credentials, [RFC9110 §11.6.2](https://www.rfc-editor.org/rfc/rfc9110#section-11.6.2)) and every `Cookie` field. A removed field does not return on a later hop. The derived request's `credential_schemes()` names only the credentials it still carries: a header or cookie credential while its field remains, and a query API key while a pair of the target's query percent-decodes to the key's name and value.
 
 Each derived request records how many redirects led to it; deriving one past `Limits::redirects` (default 20, the Fetch standard's limit) refuses. The step requires `HeaderDelivery::Complete` evidence with no core omission, so a truncated header list cannot hide or forge a `Location`, and it does not read the body. A Browser opaque redirect has no status or `Location`; the step refuses it with `OpaqueRedirect` instead of guessing.
 

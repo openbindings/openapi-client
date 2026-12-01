@@ -20,6 +20,14 @@ pub mod tls {
 }
 use tls::Certificate;
 
+/// Explicit proxy routing using the backend's proxy type.
+pub mod proxy {
+    /// A proxy the host supplies; see [`ClientBuilder::proxy`](crate::ClientBuilder::proxy).
+    /// `Proxy::custom` routes per destination origin.
+    pub use reqwest::Proxy;
+}
+use proxy::Proxy;
+
 const FORBIDDEN: &[&str] = &[
     "host",
     "content-length",
@@ -53,16 +61,19 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Configure deadlines, explicit trust roots and origin-scoped core credentials.
-/// The backend restrictions cannot be disabled through this builder.
+/// Configure deadlines, explicit trust roots, origin-scoped core credentials, a
+/// default User-Agent and explicit proxies. The backend restrictions cannot be
+/// disabled through this builder.
 pub struct ClientBuilder {
     inner: reqwest::ClientBuilder,
     credentials: Vec<(String, Credential)>,
+    refusal: Option<Diagnostic>,
 }
 impl fmt::Debug for ClientBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientBuilder")
             .field("configured_credentials", &self.credentials.len())
+            .field("refused", &self.refusal.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -94,8 +105,55 @@ impl ClientBuilder {
         self
     }
 
+    /// Send this `User-Agent` on every request whose prepared fields carry none;
+    /// a declared header parameter or an explicit header of that name is sent
+    /// instead. It also identifies the client on a CONNECT request to a proxy.
+    /// By default no User-Agent is sent.
+    ///
+    /// The value must be an HTTP field value (RFC 9110 §5.5): no control character
+    /// other than horizontal tab, and no leading or trailing space or tab. Otherwise
+    /// `build` refuses with [`Code::InvalidHeader`], whatever later calls supply.
+    /// A later valid value replaces an earlier one.
+    pub fn user_agent(mut self, value: impl AsRef<[u8]>) -> Self {
+        let value = value.as_ref();
+        let padded = |b: Option<&u8>| b.is_some_and(|b| b" \t".contains(b));
+        match reqwest::header::HeaderValue::from_bytes(value) {
+            Ok(field) if !padded(value.first()) && !padded(value.last()) => {
+                self.inner = self.inner.user_agent(field);
+            }
+            _ => {
+                self.refusal
+                    .get_or_insert_with(|| Diagnostic::new(Code::InvalidHeader));
+            }
+        }
+        self
+    }
+
+    /// Route requests through a proxy the host supplies. The client reads no proxy
+    /// configuration from the environment or the system, so without this option
+    /// every request connects directly. Proxies are consulted in the order added
+    /// and the first that matches a destination carries it; `Proxy::custom` routes
+    /// per destination origin, and returning `None`, or a URL that does not parse,
+    /// connects directly.
+    ///
+    /// A plain `http` request is sent to an HTTP proxy in absolute form, whole: the
+    /// proxy sees its target, fields and body, credentials included. An `https`
+    /// request goes through a CONNECT tunnel: the proxy sees the destination host
+    /// and port and the configured User-Agent, never the request. Redirects stay
+    /// unfollowed, the no-replay contract
+    /// is unchanged, and a proxy's own `407` to a plain request is the outcome's
+    /// response; a `407` to CONNECT fails the connection, with no response.
+    pub fn proxy(mut self, proxy: Proxy) -> Self {
+        self.inner = self.inner.proxy(proxy);
+        self
+    }
+
     /// Build the configured native client without making a request.
+    /// The first refused option's diagnostic is returned.
     pub fn build(self) -> Result<Client, Diagnostic> {
+        if let Some(refusal) = self.refusal {
+            return Err(refusal);
+        }
         Ok(Client {
             inner: self.inner.build().map_err(|_| {
                 Diagnostic::from(dynamic_openapi_client::diagnostics::HostRefusal::Configuration)
@@ -113,7 +171,8 @@ impl Client {
     }
 
     /// Begin configuring a client. It cannot acquire ambient authentication,
-    /// cookies or proxy configuration, follow redirects or replay a started request.
+    /// cookies or proxy configuration, follow redirects or replay a started request;
+    /// it uses a proxy only when the host supplies one with `ClientBuilder::proxy`.
     /// Proven-never-serialized recovery is permitted within the request deadline.
     pub fn builder() -> ClientBuilder {
         let inner = reqwest::Client::builder()
@@ -135,6 +194,7 @@ impl Client {
         ClientBuilder {
             inner,
             credentials: Vec::new(),
+            refusal: None,
         }
     }
 

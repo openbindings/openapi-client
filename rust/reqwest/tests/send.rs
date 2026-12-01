@@ -54,6 +54,39 @@ fn constructor_failure_is_corrective_and_redacts_backend_material() {
     assert!(error.source_position().is_none());
 }
 
+#[test]
+fn user_agent_must_be_a_field_value() {
+    // RFC 9110 §5.5: no control character but horizontal tab, no leading or
+    // trailing whitespace. A refused value is not echoed by the diagnostic.
+    for value in [
+        b"agent/1\r\nX-Injected: 1".as_slice(),
+        b"\n",
+        b" agent/1",
+        b"agent/1\t",
+        b"agent/1\0",
+        b"agent/1\x7f",
+    ] {
+        let error = Client::builder().user_agent(value).build().unwrap_err();
+        assert_eq!(error.code(), Code::InvalidHeader);
+        assert!(!format!("{error} {error:?}").contains("agent/1"));
+    }
+    // The first refusal stays, whatever a later call supplies.
+    let error = Client::builder()
+        .user_agent("bad\n")
+        .user_agent("agent/1")
+        .build()
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidHeader);
+    for value in [
+        b"agent/1.0 (loopback; test)".as_slice(),
+        b"a\tb",
+        b"caf\xe9",
+        b"",
+    ] {
+        Client::builder().user_agent(value).build().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn defaults_apply_once_and_refuse_duplicates_and_collisions() {
     let doc = document();

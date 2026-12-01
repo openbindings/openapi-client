@@ -84,6 +84,56 @@ interleaving or claim proof of the internal unsent-recovery branch. Unstable
 hyper tracing is not enabled merely to expose that state. The controlled
 in-memory test supplies the private-branch evidence.
 
+## Explicit proxies
+
+The companion acquires no proxy configuration. `Client::builder` calls reqwest's
+`no_proxy`, which clears its proxy list and disables the system matcher; a host
+proxy added with `ClientBuilder::proxy` goes through reqwest's `ClientBuilder::proxy`,
+which also leaves that matcher disabled. The system matcher is the only path that
+reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, their lowercase forms
+or `REQUEST_METHOD`, so with or without a host proxy it is never constructed.
+Explicit `Proxy` constructors read no environment; reqwest's `NoProxy::from_env`,
+which the companion does not re-export, reads `NO_PROXY` only when a host calls it.
+
+Proxy routing adds no request path. In reqwest 0.13.5 it happens inside connection
+establishment (`src/connect.rs`, `connect_via_proxy`): an `http` destination
+connects to the proxy and marks the connection proxied, and an `https` destination
+gets a hyper-util `Tunnel` that sends CONNECT and reads the proxy's reply before
+TLS starts. The request then enters the same hyper-util `send_request` loop
+described above, which writes absolute form on a proxied connection and recovers
+only a request whose ownership it gets back unsent. A tunnel failure, a `407`
+included, ends connection establishment before the request reaches any
+connection; reqwest's outer policy remains `retry::never()`. Pool keys stay the
+destination's scheme and authority.
+
+Qualified over loopback (`tests/proxy.rs`, `tests/no_ambient_proxy.rs`):
+
+- An HTTP forward proxy (`Proxy::http`, `Proxy::all`) for `http` destinations: the
+  exact prepared target in absolute form, `Host`, fields and body, the configured
+  User-Agent and `Proxy::basic_auth`'s `Proxy-Authorization`; the proxy's `407`
+  delivered as the response with its status, `Proxy-Authenticate` and body and no
+  second attempt; a `307` neither followed nor repeated; a connection closed after
+  the whole request is read is not replayed, and nothing reaches the origin directly.
+- `Proxy::custom` choosing per destination: a matched origin through the proxy, an
+  unmatched one directly, and a returned URL that does not parse directly as well.
+- A CONNECT tunnel through a plain-TCP HTTP proxy (`Proxy::https`) for `https`
+  destinations: `CONNECT host:port` with `Host` and the configured User-Agent and
+  no origin credential, end-to-end TLS to the origin under an explicit trust root
+  and the exact request inside; a `407` to CONNECT as a connection failure with no
+  response and no second CONNECT; a closure after the whole request is read inside
+  the tunnel without a replay; and a `307` inside the tunnel not followed.
+- With every proxy variable pointing at a silent listener, a default client, a
+  client whose only proxy cannot match the destination and a client whose custom
+  proxy returns `None` all connect directly.
+
+Not qualified: HTTPS proxies (TLS to the proxy itself, configured separately in
+reqwest), SOCKS proxies (the companion does not enable reqwest's `socks` feature),
+`Proxy::headers` and `NoProxy` lists, proxy authentication other than a
+preconfigured Basic credential, IPv6 destinations through a proxy, pooled
+connection reuse and stale-connection recovery through a proxy, and any proxy
+beyond loopback. The fixture proxies are scripted test code, so behavior that
+depends on a real proxy's own policies is outside this qualification.
+
 ## Replaying qualification
 
 Run `python3 rust/qualification/verify.py <output-directory>` from the repository
