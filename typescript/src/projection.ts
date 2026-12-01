@@ -204,7 +204,7 @@ function projectionInputCorrespondence(
  * revision 1's flattened boundary. Reported instead of thrown when the
  * caller opts into per-operation tolerance (the coverage and inspection
  * surfaces), so one unrepresentable operation narrows coverage rather than
- * vetoing the document (core §10's posture; interface-synthesizer contract's
+ * vetoing the document (the approach in OpenBindings §10; interface-synthesizer contract's
  * "sound partial OBI").
  */
 export interface UnrealizableTarget {
@@ -1213,7 +1213,7 @@ const PORTABLE_SCHEMA_SINGLE_KEYS = new Set([
 
 /**
  * Finds the first artifact Schema Object that cannot be represented under
- * core OBI-D-06. Dialect support is intentionally checked after loading and
+ * OpenBindings OBI-D-06. Dialect support is intentionally checked after loading and
  * per operation: a custom OpenAPI document default is valid source syntax and
  * cannot veto a schema-free operation, while a supported per-schema `$schema`
  * override establishes a portable resource even under that custom default.

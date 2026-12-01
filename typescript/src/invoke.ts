@@ -420,8 +420,8 @@ export async function runBinding(
   // ----- Input flows through the handle, not the args. Whether this
   // interaction carries an input value is decided by the ARTIFACT and by what
   // the caller writes — never by the presence of the operation's `input`
-  // member. Core §6.2: schema absence "means the document makes no portable
-  // claim at that boundary", not that the interaction carries zero values. A
+  // member. OpenBindings §6.2 says schema absence "means the document makes
+  // no portable claim at that boundary". The interaction can still carry values. A
   // caller with nothing to say says it by closing. -----
   let inputMap: Record<string, unknown>;
   let envelope: RoutedEnvelope | null = null;

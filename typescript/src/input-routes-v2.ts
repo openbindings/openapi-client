@@ -26,7 +26,7 @@ export interface AbstractParameterRoute {
 /**
  * Synthesis-only correspondence between distinct OpenAPI declarations and
  * protocol-neutral operation property names. Concrete identity is carried to
- * the binding side by a core inputTransform, never by the operation schema.
+ * the binding side by the OpenBindings `inputTransform`, never by the operation schema.
  */
 export interface AbstractInputRoutes {
   parameters: AbstractParameterRoute[];

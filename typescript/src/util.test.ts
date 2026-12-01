@@ -277,7 +277,7 @@ paths:
   });
 
   // ±.inf and .nan resolve to floats JSON cannot spell. The operation value
-  // domain is JSON (core §5) and the OAS admits YAML to "preserve the
+  // domain is JSON (OpenBindings §5) and the OAS admits YAML to "preserve the
   // ability to round-trip between YAML and JSON formats" (§4.2), so the
   // artifact is refused loudly here rather than reaching the boundary as a
   // null the author never wrote. The Go twin refuses the same documents.

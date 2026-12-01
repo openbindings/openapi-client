@@ -128,7 +128,7 @@ export const ERR_TRANSFORM_ERROR = "ERR_TRANSFORM_ERROR";
 
 /**
  * A value failed validation against the operation's declared input or
- * output schema — a validation claim evaluated per the core's claim
+ * output schema — a validation claim evaluated per the OpenBindings claim
  * semantics (OBI-T-16) and found FALSE.
  */
 export const ERR_VALIDATION_FAILED = "ERR_VALIDATION_FAILED";
