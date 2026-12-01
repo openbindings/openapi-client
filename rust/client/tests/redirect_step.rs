@@ -434,6 +434,88 @@ fn cross_origin_redirect_removes_every_cookie_field() {
 }
 
 #[test]
+fn derived_requests_list_only_the_credentials_they_still_carry() {
+    let document = parse(Limits::default());
+    let original = secured(&document);
+    let all = ["bearer", "header", "key", "session"];
+    assert_eq!(original.credential_schemes(), all);
+    // On the same origin header and cookie credentials stay; the query key is
+    // carried while a pair of the target's query decodes to its name and value.
+    for (location, schemes) in [
+        ("", all.as_slice()),
+        ("/v2?q=x&api_key=KEY", &all),
+        ("/v2?api%5Fkey=%4BEY&q", &all),
+        ("/v2/items/alpha", &["bearer", "header", "session"]),
+        ("/v2?api_key=OTHER", &["bearer", "header", "session"]),
+        ("/v2?api_key", &["bearer", "header", "session"]),
+        ("/v2?api_key=KEY%20", &["bearer", "header", "session"]),
+        ("/v2?xapi_key=KEY", &["bearer", "header", "session"]),
+    ] {
+        let derived = next(&original, 307, location);
+        assert_eq!(derived.credential_schemes(), schemes, "{location}");
+    }
+    // Another origin loses header and cookie credentials. A Location that repeats
+    // the query key sends it there, and the list says so.
+    for (location, schemes) in [
+        (
+            "https://other.example/v1?q=x&api_key=KEY",
+            ["key"].as_slice(),
+        ),
+        ("https://other.example/v1?q=x", &[]),
+        ("https://api.example:8443/v1?api_key=KEY", &["key"]),
+    ] {
+        let derived = next(&original, 307, location);
+        assert_eq!(derived.credential_schemes(), schemes, "{location}");
+    }
+    // A removed field never returns; a later Location can carry the query key again.
+    let away = next(&original, 302, "https://other.example/v1");
+    assert!(away.credential_schemes().is_empty());
+    let back = next(&away, 302, "https://api.example/v1?api_key=KEY");
+    assert_eq!(back.credential_schemes(), ["key"]);
+    assert_eq!(value(&back, "authorization"), None);
+    // An anonymous request stays anonymous.
+    let anonymous = request(&document, "get").prepare().unwrap();
+    assert!(anonymous.credential_schemes().is_empty());
+    assert!(
+        next(&anonymous, 307, "/v1?api_key=KEY")
+            .credential_schemes()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_credential_field_that_describes_content_leaves_with_the_content() {
+    // An API key may be declared under a content field's name; dropping the
+    // content on a 303 removes that field, and with it the credential.
+    let document = Document::parse(
+        r#"{"openapi":"3.1.2","servers":[{"url":"https://api.example"}],
+        "components":{"securitySchemes":{
+          "language":{"type":"apiKey","in":"header","name":"Content-Language"},
+          "header":{"type":"apiKey","in":"header","name":"X-Api-Key"}}},
+        "paths":{"/":{"delete":{"operationId":"remove","security":[{"language":[],"header":[]}]}}}}"#,
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let origins = || vec![ORIGIN.to_owned()];
+    let original = document
+        .operation_id("remove")
+        .unwrap()
+        .request()
+        .credential("language", Credential::api_key("LANGUAGE-KEY", origins()))
+        .credential("header", Credential::api_key("HEADER-KEY", origins()))
+        .prepare()
+        .unwrap();
+    assert_eq!(original.credential_schemes(), ["header", "language"]);
+    let dropped = next(&original, 303, "/status");
+    assert_eq!(dropped.method(), Method::Get);
+    assert_eq!(names(&dropped), ["x-api-key"]);
+    assert_eq!(dropped.credential_schemes(), ["header"]);
+    let kept = next(&original, 307, "/again");
+    assert_eq!(kept.credential_schemes(), ["header", "language"]);
+}
+
+#[test]
 fn dropped_content_removes_the_headers_that_describe_it() {
     let document = parse(Limits::default());
     let original = request(&document, "post")

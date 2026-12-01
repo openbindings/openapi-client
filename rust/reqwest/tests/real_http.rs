@@ -134,6 +134,62 @@ async fn accept_encoding_defaults_to_identity_only_when_absent() {
 }
 
 #[tokio::test]
+async fn user_agent_is_sent_only_when_the_request_carries_none() {
+    let source = |origin: &str| {
+        serde_json::json!({
+            "openapi":"3.1.0", "info":{"title":"local test","version":"1"},
+            "servers":[{"url":origin}],
+            "paths":{"/agent":{"get":{"operationId":"agent",
+                "parameters":[{"in":"header","name":"User-Agent","schema":{"type":"string"}}],
+                "responses":{"200":{"description":"ok"}}}}}
+        })
+    };
+    let default = Client::new().unwrap();
+    let configured = Client::builder()
+        .user_agent("openapi-test/1.0 (loopback)")
+        .build()
+        .unwrap();
+    // (client, declared User-Agent parameter, explicit header, fields received)
+    for (client, parameter, explicit, expected) in [
+        (&default, None, None, &[][..]),
+        (&default, None, Some("explicit/2"), &["explicit/2"][..]),
+        (
+            &configured,
+            None,
+            None,
+            &["openapi-test/1.0 (loopback)"][..],
+        ),
+        (&configured, Some("declared/3"), None, &["declared/3"][..]),
+        (&configured, None, Some("explicit/2"), &["explicit/2"][..]),
+    ] {
+        let (origin, server) = one_reply(response("200 OK", "", b"{}")).await;
+        let doc = Document::parse(
+            serde_json::to_vec(&source(&origin)).unwrap(),
+            None,
+            Limits::default(),
+        )
+        .unwrap();
+        let mut request = doc.operation_id("agent").unwrap().request();
+        if let Some(value) = parameter {
+            request = request.parameter(ParameterLocation::Header, "User-Agent", &value);
+        }
+        if let Some(value) = explicit {
+            request = request.header(Header::new("uSer-AgEnt", value));
+        }
+        assert_eq!(client.send(request).await.status(), Some(200));
+        let received = server.await.unwrap();
+        let agents: Vec<_> = received
+            .head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, value)| value.trim())
+            .collect();
+        assert_eq!(agents, expected, "{parameter:?} {explicit:?}");
+    }
+}
+
+#[tokio::test]
 async fn configured_auth_exact_body_and_explicit_server_close() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

@@ -57,6 +57,8 @@ impl PreparedRequest {
     /// among them. On another origin it loses every credential applied in a header
     /// or a cookie, together with every sensitive, `Authorization` and `Cookie`
     /// field. Prepare a new request to send a credential to another origin.
+    /// [`credential_schemes`](Self::credential_schemes) on the derived request lists
+    /// only the credentials it still carries.
     ///
     /// Refusals: an opaque redirect is [`Code::OpaqueRedirect`]; invalid evidence is
     /// [`Code::InvalidHostEvidence`], with [`RedirectRefusal::HeaderDelivery`] unless
@@ -129,7 +131,7 @@ impl PreparedRequest {
             303 => !matches!(self.method, Method::Get | Method::Head),
             _ => false,
         };
-        let headers = self
+        let headers: Vec<Header> = self
             .headers
             .iter()
             .filter(|h| {
@@ -143,6 +145,14 @@ impl PreparedRequest {
         } else {
             (self.method.clone(), self.body.clone(), self.body_kind)
         };
+        // Judge every credential preparation applied, not only those this hop
+        // carried: a later Location can carry a query credential again.
+        let credential_schemes = self
+            .applied
+            .iter()
+            .filter(|c| c.carried_by(&target, &headers))
+            .map(|c| c.scheme.clone())
+            .collect();
         Ok(Some(PreparedRequest {
             operation: self.operation.clone(),
             compiled: self.compiled.clone(),
@@ -153,6 +163,8 @@ impl PreparedRequest {
             body_kind,
             limits: self.limits.clone(),
             redirects: self.redirects + 1,
+            applied: self.applied.clone(),
+            credential_schemes,
         }))
     }
 }

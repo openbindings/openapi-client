@@ -39,10 +39,16 @@ if kind == 'native':
     let _: Result<Client, dynamic_openapi_client::Diagnostic> = Client::new();
     let _: Result<Client, dynamic_openapi_client::Diagnostic> = Client::builder().build();
     let _: Option<dynamic_openapi_client_reqwest::tls::Certificate> = None;
+    let _: dynamic_openapi_client_reqwest::ClientBuilder = Client::builder()
+        .user_agent("host/1.0")
+        .user_agent(b"host/1.0".as_slice())
+        .proxy(dynamic_openapi_client_reqwest::proxy::Proxy::custom(|_| None::<&str>));
+    let _: &[String] = p.credential_schemes();
 }''', None)
     cases['deleted-request'] = ('fn witness(c: &Client, o: &dynamic_openapi_client::Operation) { c.request(o); }', 'E0599')
     cases['deleted-execute'] = ('fn witness(c: &Client, p: &PreparedRequest) { c.execute(p, Cancellation::default()); }', 'E0599')
     cases['moved-certificate'] = ('use dynamic_openapi_client_reqwest::Certificate;', 'E0603')
+    cases['root-proxy'] = ('use dynamic_openapi_client_reqwest::Proxy;', 'E0603')
 else:
     cases['positive'] = ('''fn witness(c: &Client, r: RequestBuilder, p: &PreparedRequest) {
     local(c.send(r, ReplayPolicy::RequireNoReplay));
