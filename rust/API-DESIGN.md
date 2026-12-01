@@ -8,7 +8,7 @@ Operations are selected by path/method, stable owned handle or unique operation 
 
 `PreparedRequest::invoke` takes a cancellation token, host capability declaration and a callback returning a future. The callback need not be Send; native Send futures are possible when its captures are Send. It receives owned finite dispatch data. Outcomes keep dispatch, upload, response, delivered bytes/provenance, cancellation and failures distinct. Core performs preflight, credential and final request checks; arbitrary callback allocations and remote effects remain host responsibilities.
 
-The URI family is fluent-uri for grammar/components plus a narrow RFC3986 §5.2 resolver that removes literal dot segments only. No WHATWG normalization occurs in the core. Browser qualification glue explicitly refuses targets its URL stack would rewrite. The initial choice is tested before considering a second family.
+OpenAPI references use fluent-uri for URI components and an RFC 3986 §5.2 resolver that removes literal dot segments only. The explicit HTTP redirect step uses the `url` crate to resolve and serialize a response's `Location` as the URL Standard specifies. Native and Fetch both require their URL parsers to preserve the prepared target.
 
 Fixed resource defaults are in `qualification/fixtures/limits.json`. Per-instance limits may reduce the profile's resource ceilings; the engine will not accept a larger recursion ceiling without separate qualification. Limits produce errors, never truncated successful documents. Request payloads are finite; delivered response truncation retains metadata and partial bytes explicitly.
 

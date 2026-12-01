@@ -42,13 +42,11 @@ impl PreparedRequest {
     ///
     /// 301 and 302 turn POST into GET without content and keep any other method;
     /// 303 turns every method but GET and HEAD into GET without content, and a GET
-    /// keeps any content it has; 307 and 308 keep the method and content. Dropping content also removes `Content-Type`,
-    /// `Content-Encoding`, `Content-Language` and `Content-Location`. `Location`
-    /// resolves against this request's target as an RFC 3986 reference, removing
-    /// only literal dot segments, and its fragment is dropped. Scheme and host are
-    /// written in lowercase, with a host's percent triples in uppercase hexadecimal,
-    /// a default or empty port is left out and an empty path is `/` (RFC 9110
-    /// §4.2.3, RFC 3986 §6.2.2.1); path and query keep their spelling.
+    /// keeps any content it has; 307 and 308 keep the method and content. Dropping
+    /// content also removes `Content-Type`, `Content-Encoding`, `Content-Language`
+    /// and `Content-Location`. The step resolves `Location` against this request's
+    /// target and serializes it using the URL Standard, omitting the fragment.
+    /// This includes shortening literal and percent-encoded dot segments.
     ///
     /// The next target is that resolved `Location`: the step adds no query pair and
     /// removes none, so a query credential reaches it only when the `Location`
@@ -102,6 +100,7 @@ impl PreparedRequest {
         let reference = std::str::from_utf8(field.value()).map_err(|_| location())?;
         let target =
             crate::uri::redirect_target(reference, &self.target).map_err(|_| location())?;
+        let to = crate::uri::origin(&target).map_err(|_| location())?;
         if self.redirects >= self.limits.redirects {
             return Err(Diagnostic::limited(
                 LimitKind::Redirects,
@@ -110,7 +109,6 @@ impl PreparedRequest {
             ));
         }
         let from = crate::uri::origin(&self.target)?;
-        let to = crate::uri::origin(&target)?;
         if from.starts_with("https:") && to.starts_with("http:") {
             return Err(
                 refusal(Code::InvalidDestination, RedirectRefusal::Downgrade)

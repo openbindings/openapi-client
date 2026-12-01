@@ -265,6 +265,14 @@ list cannot hide or forge a `Location`. A host whose redirects should be
 followable declares complete enumeration; `Unspecified` or `Incomplete` delivery
 refuses with `InvalidHostEvidence` and `RedirectRefusal::HeaderDelivery`.
 
+The step resolves `Location` against the request target using the URL Standard
+and serializes the result without its fragment. The native and Fetch hosts both
+check that their URL parsers preserve the prepared target. For example,
+`/a/%2e%2e/b?q='&q=2` gives them `/b?q=%27&q=2` on the same origin.
+The step also expands IPv4 shorthand, compresses IPv6 addresses and decodes
+percent escapes in hosts. Query pairs keep their order and multiplicity.
+OpenAPI references and operation paths retain their literal dot-segment policy.
+
 A derived request's `credential_schemes()` lists only the credentials it still
 carries. Header and cookie credentials stay listed while their fields remain, so
 not after a hop to another origin, nor a header credential under a content

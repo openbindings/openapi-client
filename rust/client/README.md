@@ -162,10 +162,10 @@ while let Some(next) = request.follow_redirect(&outcome)? {
 Run `cargo run --manifest-path rust/Cargo.toml -p dynamic-openapi-client-reqwest --example redirect`.
 `follow_redirect` sends nothing and returns `None` when the outcome is final: no
 response, a status other than 301, 302, 303, 307 or 308, or no `Location`. It
-applies each status's method and content rule and targets the resolved `Location`
-with no query pair added or removed, so a query credential follows only if the
-`Location` carries it. It keeps
-header and cookie credentials on the same origin, removes them and every `Cookie`
+applies each status's method and content rule and writes the resolved `Location`
+using the URL Standard, with no query pair added or removed. A query credential
+follows only if the `Location` carries it. The step keeps header and cookie
+credentials on the same origin, removes them and every `Cookie`
 field on another origin, refuses https to http and stops past `Limits::redirects`
 (default 20). The derived request's `credential_schemes()` lists only the
 credentials it still carries. These are client
