@@ -241,17 +241,22 @@ fn relative_and_absolute_locations_resolve_against_the_target() {
         ("", "https://api.example/v1/items/alpha?q=x"),
         ("#section", "https://api.example/v1/items/alpha?q=x"),
         ("next#section", "https://api.example/v1/items/next"),
+        ("%2e%2e/encoded", "https://api.example/v1/encoded"),
+        ("./a/.%2E/b/%2E/c", "https://api.example/v1/items/b/c"),
+        ("a%2eb/%252e", "https://api.example/v1/items/a%2eb/%252e"),
+        ("https:next", "https://api.example/v1/items/next"),
+        ("https:///other.example", "https://other.example/"),
+        (r"..\other", "https://api.example/v1/other"),
+        ("/café au lait", "https://api.example/caf%C3%A9%20au%20lait"),
         (
-            "%2e%2e/encoded",
-            "https://api.example/v1/items/%2e%2e/encoded",
+            "?q='&q=%2f&flag&&q=+#fragment",
+            "https://api.example/v1/items/alpha?q=%27&q=%2f&flag&&q=+",
         ),
         ("//cdn.example/file", "https://cdn.example/file"),
         (
             "https://other.example/x/../y?z=1#top",
             "https://other.example/y?z=1",
         ),
-        // Path and query keep their spelling; scheme and host are written in
-        // lowercase, a default or empty port is left out and an empty path is "/".
         (
             "HTTPS://API.Example:8443/A/%7e?",
             "https://api.example:8443/A/%7e?",
@@ -266,8 +271,9 @@ fn relative_and_absolute_locations_resolve_against_the_target() {
             "https://other.example:8443/x",
         ),
         ("https://[2001:DB8::1]:443/x", "https://[2001:db8::1]/x"),
-        // A percent triple's normal form is uppercase hexadecimal (RFC 3986 §6.2.2.1).
-        ("https://Ex%4a%4Ample.test/", "https://ex%4A%4Ample.test/"),
+        ("https://127.1/", "https://127.0.0.1/"),
+        ("https://[0:0:0:0:0:0:0:1]/", "https://[::1]/"),
+        ("https://Ex%4a%4Ample.test/", "https://exjjmple.test/"),
     ] {
         assert_eq!(
             next(&original, 302, location).target(),
@@ -285,14 +291,13 @@ fn unusable_locations_refuse_with_a_controlled_reason() {
         b"ftp://api.example/file".as_slice(),
         b"mailto:someone@example.com",
         b"urn:isbn:0451450523",
-        b"https:no-authority",
-        b"https:///no-host",
+        b"https://",
+        b"https://[invalid]/",
+        b"https://bad%2fhost/",
         b"https://user:SECRET@api.example/",
         b"https://user@api.example/",
         b"https://api.example:99999/",
-        b"/not a reference",
         b"/bad%zzescape",
-        b"/caf\xc3\xa9",
         b"/latin\xe9",
     ] {
         let outcome = respond(
@@ -353,6 +358,7 @@ fn same_origin_redirect_keeps_header_and_cookie_credentials_and_targets_the_loca
         // Host case and an explicit default port compare as the same origin
         // and are written in the normal form.
         ("https://API.EXAMPLE:443/v3", "https://api.example/v3"),
+        ("https://%61pi.example/v3", "https://api.example/v3"),
     ] {
         let derived = next(&original, 307, location);
         assert_eq!(derived.target(), target, "{location}");
@@ -382,6 +388,7 @@ fn cross_origin_redirect_removes_header_and_cookie_credentials_and_targets_the_l
             "https://other.example/files?api_key=OTHER",
         ),
         ("//cdn.example/blob", "https://cdn.example/blob"),
+        ("//%63dn.example/blob", "https://cdn.example/blob"),
         ("https://api.example:8443/v1", "https://api.example:8443/v1"),
     ] {
         let derived = next(&original, 307, location);
@@ -431,6 +438,30 @@ fn cross_origin_redirect_removes_every_cookie_field() {
         let same = next(&original, 302, "/v2");
         assert_eq!(value(&same, "cookie"), value(&original, "cookie"));
     }
+}
+
+#[test]
+fn serializing_a_redirect_does_not_widen_the_original_origin_grant() {
+    let document = parse(Limits::default());
+    // A custom host can admit this spelling as prepared.
+    let origin = "https://%61pi.example";
+    let original = request(&document, "secured")
+        .base_url(origin)
+        .credential("bearer", Credential::bearer("TOKEN", vec![origin.into()]))
+        .credential("header", Credential::api_key("HEADER", vec![origin.into()]))
+        .credential("key", Credential::api_key("KEY", vec![origin.into()]))
+        .credential(
+            "session",
+            Credential::api_key("SESSION", vec![origin.into()]),
+        )
+        .prepare()
+        .unwrap();
+    let derived = next(&original, 307, "/next");
+    assert_eq!(derived.target(), "https://api.example/next");
+    assert!(derived.credential_schemes().is_empty());
+    assert_eq!(value(&derived, "authorization"), None);
+    assert_eq!(value(&derived, "x-api-key"), None);
+    assert_eq!(value(&derived, "cookie"), None);
 }
 
 #[test]
@@ -623,14 +654,15 @@ fn redirect_target_respects_the_target_byte_limit() {
         ..Limits::default()
     });
     let original = request(&document, "get").prepare().unwrap();
-    let error = follow(&original, 302, &format!("/{}", "a".repeat(64))).unwrap_err();
+    // The raw Location fits. The query's apostrophes need three bytes each.
+    let error = follow(&original, 302, &format!("/?{}", "'".repeat(16))).unwrap_err();
     assert_eq!(error.code(), Code::Limit);
     assert!(matches!(
         error.reason(),
         Some(DiagnosticReason::Limit {
             kind: LimitKind::TargetBytes,
             maximum: 64,
-            ..
+            actual: 69,
         })
     ));
 }

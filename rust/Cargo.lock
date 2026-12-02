@@ -172,6 +172,7 @@ dependencies = [
  "granit-parser",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
