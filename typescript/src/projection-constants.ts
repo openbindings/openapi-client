@@ -4,7 +4,7 @@ import {
   type OpenAPIExecutionProfile,
 } from "./profile.js";
 
-/** Exact registered OpenAPI-family tokens (core §6). */
+/** Exact registered OpenAPI-family tokens (OpenBindings §6). */
 export const BINDING_SPEC_OPENAPI_20 = "openbindings.openapi-2.0@1";
 export const BINDING_SPEC_OPENAPI_30 = "openbindings.openapi-3.0@1";
 export const BINDING_SPEC_OPENAPI_31 = "openbindings.openapi-3.1@1";

@@ -9,7 +9,7 @@ import {
 } from "./boundary-policy.mjs";
 
 // Repository ownership is not an architectural dependency. These qualified
-// leaves are protocol-neutral; Core, invoker and synthesis remain forbidden.
+// leaves are protocol-neutral; The OpenBindings document SDK, invoker and synthesis packages remain forbidden.
 
 const packageJSON = JSON.parse(await readFile(new URL("../typescript/package.json", import.meta.url), "utf8"));
 const dependencies = Object.keys(packageJSON.dependencies ?? {});

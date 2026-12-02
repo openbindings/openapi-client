@@ -31,7 +31,7 @@ try {
 
   // Qualify actual neutral-leaf artifacts, not workspace symlinks or packages
   // assumed to exist in a registry before the coordinated release. The client
-  // has no dependency on OpenBindings Core, invoker or synthesis packages.
+  // has no dependency on the OpenBindings document SDK, invoker or synthesis packages.
   const jsonSource = process.env.OPENBINDINGS_TS_DIR ?? resolve(root, "..", "openbindings-ts");
   const leafArchives = [];
   for (const leaf of ["json", "json-schema"]) {

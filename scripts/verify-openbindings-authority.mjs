@@ -12,7 +12,8 @@ const lock = JSON.parse(readFileSync(join(root, "authority", "openbindings-0.2.l
 const ledger = JSON.parse(readFileSync(join(root, "conformance", "openapi-authority-ledger.json"), "utf8"));
 const failures = [];
 // Optional qualification against an explicitly selected source checkout. The
-// ordinary package verifier remains self-contained; this is not Core conformance.
+// ordinary package verifier remains self-contained; this is not OpenBindings
+// conformance.
 const specRepo = process.argv[2] ? resolve(process.argv[2]) : undefined;
 if (specRepo) {
   const selected = execFileSync("git", ["rev-parse", "HEAD"], { cwd: specRepo, encoding: "utf8" }).trim();

@@ -302,7 +302,7 @@ function normalizeExternalRefFetch(
  * Checks OAPI-D-02's location grammar offline, without dereferencing:
  * `location`, when present, is an absolute URI addressing the OpenAPI
  * document itself. A bare filesystem path is a relative reference in form
- * (core OBI-D-05) and is refused — a local artifact is addressed as
+ * (OpenBindings OBI-D-05) and is refused — a local artifact is addressed as
  * file:// or embedded as the source's content.
  */
 export function validateDocumentAddress(location: string): void {
@@ -413,7 +413,7 @@ const ACCEPTED_OPENAPI_VERSIONS = new Set([
  * per-document edition is not generally available to consult.
  *
  * SCOPE. This governs the fragment inside an artifact `$ref` only. A binding's
- * own `ref` (§7) is a different pointer with a different owner: core OBI-B-02
+ * own `ref` (§7) is a different pointer with a different owner: OpenBindings OBI-B-02
  * item 5 assigns its syntax and resolution to this binding specification, and
  * RFC 6901 §7 delegates a pointer application's error handling to that
  * application. §7's path-item rule is unchanged in both branches.
@@ -565,7 +565,7 @@ export function assertScalarMappingKeys(text: string): void {
  * Refuses a parsed artifact carrying a value with no JSON image, before a
  * downstream writer can silently substitute one.
  *
- * The operation value domain is JSON (core §5), and the OAS admits YAML
+ * The operation value domain is JSON (OpenBindings §5), and the OAS admits YAML
  * precisely to "preserve the ability to round-trip between YAML and JSON
  * formats" (§4.2); a scalar with no JSON image is outside both. YAML 1.2.2
  * §10.3.2 resolves `.inf`, `-.inf` and `.nan` to floats that JSON cannot
@@ -789,7 +789,7 @@ export function escapeJSONPointerSegment(segment: string): string {
 // deterministic generation of OBI documents from OpenAPI artifacts outside the
 // specification, and the binding-specification authoring doctrine states that a
 // family specification does not define a synthesis naming convention. Nothing
-// in Core, in the OpenAPI specification, or in anything either incorporates
+// in OpenBindings, in the OpenAPI specification, or in anything either incorporates
 // decides it. It is therefore this implementation's convention, and its only
 // hard obligation is that the TypeScript and Go engines mint identical keys.
 //
@@ -1074,7 +1074,7 @@ export function assignCutPointNames(
  * This is incorporation, not invention: `$defs`/`$ref` recursion has
  * identical validation semantics to the infinite unfolding the artifact
  * declares (JSON Schema 2020-12), and the emitted OBI schema graph is
- * self-contained and fully evaluable (core §5.2 / OBI-T-16). Mirrors the Go
+ * self-contained and fully evaluable (OpenBindings §5.2 / OBI-T-16). Mirrors the Go
  * SDK's inlineRefs cyclic handling (formats/openapi/synthesize.go).
  */
 /**
