@@ -306,7 +306,12 @@ impl Document {
                     .parse_failure(Arc::from([]))
             })?;
         }
-        let json = crate::loading::parse(bytes.as_ref(), limits.clone(), cancellation)?;
+        let json = crate::loading::parse(
+            bytes.as_ref(),
+            limits.clone(),
+            crate::graph::YamlKeys::Strings,
+            cancellation,
+        )?;
         let metadata = match base {
             Some(base) => crate::graph::ResourceInput::at(base, Arc::<[u8]>::from([]))
                 .map_err(|diagnostic| (diagnostic).parse_failure(Arc::from(bytes.as_ref())))?,

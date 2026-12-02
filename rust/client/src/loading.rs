@@ -1,12 +1,14 @@
 //! Format admission only. Acquisition and reference-resource graphs are separate capabilities.
 use crate::diagnostics::{Code, LimitKind, Location};
 use crate::exact::Value;
+use crate::graph::YamlKeys;
 use crate::{Cancellation, Diagnostic, Limits};
 use std::sync::Arc;
 
 pub(crate) fn parse(
     bytes: &[u8],
     limits: Limits,
+    keys: YamlKeys,
     cancellation: &Cancellation,
 ) -> Result<Value, Diagnostic> {
     // Admission precedes both format detection and any copy of original source.
@@ -60,7 +62,7 @@ pub(crate) fn parse(
                 .sourced(context),
         )
     })?;
-    crate::yaml::parse(source, context, limits, cancellation).map_err(|diagnostic| {
+    crate::yaml::parse(source, context, limits, keys, cancellation).map_err(|diagnostic| {
         // Both grammars failed: preserve the existing JSON diagnostic for an
         // ambiguous brace/bracket-leading input. This does not detect format.
         if diagnostic.code() == Code::InvalidYaml
@@ -84,23 +86,34 @@ mod tests {
     use crate::source::{SourceFormat, SourceOrigin};
 
     fn load(source: &str) -> Value {
+        load_with(source, YamlKeys::Strings)
+    }
+    fn load_with(source: &str, keys: YamlKeys) -> Value {
         parse(
             source.as_bytes(),
             Limits::default(),
+            keys,
             &Cancellation::default(),
         )
         .unwrap()
     }
     fn failure(source: &str) -> Diagnostic {
+        failure_with(source, YamlKeys::Strings)
+    }
+    fn failure_with(source: &str, keys: YamlKeys) -> Diagnostic {
         parse(
             source.as_bytes(),
             Limits::default(),
+            keys,
             &Cancellation::default(),
         )
         .unwrap_err()
     }
     fn reason(source: &str, expected: YamlReason) {
-        let error = failure(source);
+        reason_with(source, expected, YamlKeys::Strings);
+    }
+    fn reason_with(source: &str, expected: YamlReason, keys: YamlKeys) {
+        let error = failure_with(source, keys);
         assert_eq!(error.source_bytes(), source.as_bytes());
         assert!(error.source_position().is_none());
         assert_eq!(error.reason(), Some(&DiagnosticReason::Yaml(expected)));
@@ -237,6 +250,63 @@ mod tests {
         );
     }
     #[test]
+    fn scalar_keys_read_as_their_text_when_chosen() {
+        let source =
+            "200: ok\n0x1F: hex\n1.50: decimal\ntrue: on\n~: tilde\nnull: word\n'q': quoted\n";
+        let owner = load_with(source, YamlKeys::ScalarText);
+        let root = owner.root();
+        for (key, value) in [
+            ("200", "ok"),
+            ("0x1F", "hex"),
+            ("1.50", "decimal"),
+            ("true", "on"),
+            ("~", "tilde"),
+            ("null", "word"),
+            ("q", "quoted"),
+        ] {
+            assert_eq!(root.get(key).unwrap().as_str(), Some(value), "{key}");
+        }
+        assert_eq!(root.members().unwrap().len(), 7);
+        // Values keep their Core-schema resolution; only keys read as text.
+        let owner = load_with("200: 200\nflag: true\n", YamlKeys::ScalarText);
+        assert_eq!(owner.root().get("200").unwrap().kind(), ValueKind::Number);
+        assert_eq!(owner.root().get("flag").unwrap().kind(), ValueKind::Boolean);
+        // An aliased key reads as the anchored scalar's text.
+        let owner = load_with(
+            "definition: &k 200\nobject: {*k : yes}\n",
+            YamlKeys::ScalarText,
+        );
+        assert_eq!(
+            owner.root().pointer("/object/200").unwrap().as_str(),
+            Some("yes")
+        );
+        // Keys that read alike are one key repeated; composite keys and tags outside the
+        // JSON-compatible set are refused as before.
+        let source = "200: a\n'200': b\n";
+        let error = failure_with(source, YamlKeys::ScalarText);
+        assert_eq!(error.code(), Code::DuplicateMember);
+        let p = error.location().unwrap();
+        assert_eq!(&source[p.start..p.end], "'200'");
+        reason_with(
+            "? [a,b]\n: ok\n",
+            YamlReason::NonStringKey,
+            YamlKeys::ScalarText,
+        );
+        reason_with(
+            "!secret 200: ok\n",
+            YamlReason::UnsupportedTag,
+            YamlKeys::ScalarText,
+        );
+        reason_with(
+            "!!int x: ok\n",
+            YamlReason::InvalidTaggedScalar,
+            YamlKeys::ScalarText,
+        );
+        // JSON is read as JSON whatever the choice.
+        let owner = load_with("{\"200\": 1}", YamlKeys::ScalarText);
+        assert_eq!(owner.source_format(), SourceFormat::Json);
+    }
+    #[test]
     fn unsupported_yaml_is_located_and_redacted() {
         reason("a: .nan\n", YamlReason::NonFiniteNumber);
         reason("a: !secret secret-value\n", YamlReason::UnsupportedTag);
@@ -284,6 +354,7 @@ mod tests {
                 document_bytes: source.len(),
                 ..Limits::default()
             },
+            YamlKeys::Strings,
             &Cancellation::default(),
         )
         .unwrap_err();
@@ -301,6 +372,7 @@ mod tests {
                 document_bytes: source.len() - 1,
                 ..Limits::default()
             },
+            YamlKeys::Strings,
             &Cancellation::default(),
         )
         .unwrap_err();
@@ -349,7 +421,13 @@ mod tests {
                 LimitKind::Depth,
             ),
         ] {
-            let error = parse(source.as_bytes(), limits, &Cancellation::default()).unwrap_err();
+            let error = parse(
+                source.as_bytes(),
+                limits,
+                YamlKeys::Strings,
+                &Cancellation::default(),
+            )
+            .unwrap_err();
             assert!(
                 matches!(error.reason(), Some(DiagnosticReason::Limit { kind: actual, .. }) if *actual == kind),
                 "{error:?}"
@@ -360,10 +438,22 @@ mod tests {
     fn cancelled_loading_and_invalid_utf8_retain_original_bytes() {
         let cancellation = Cancellation::default();
         cancellation.cancel();
-        let error = parse(b"a: x\n", Limits::default(), &cancellation).unwrap_err();
+        let error = parse(
+            b"a: x\n",
+            Limits::default(),
+            YamlKeys::Strings,
+            &cancellation,
+        )
+        .unwrap_err();
         assert_eq!(error.code(), Code::Cancelled);
         assert_eq!(error.source_bytes(), b"a: x\n");
-        let error = parse(b"a: \xff", Limits::default(), &Cancellation::default()).unwrap_err();
+        let error = parse(
+            b"a: \xff",
+            Limits::default(),
+            YamlKeys::Strings,
+            &Cancellation::default(),
+        )
+        .unwrap_err();
         assert_eq!(error.code(), Code::InvalidUtf8);
         assert_eq!(error.source_bytes(), b"a: \xff");
     }
@@ -388,7 +478,13 @@ mod tests {
             depth: 1,
             ..Limits::default()
         };
-        let error = parse(br#"{"x":[]}"#, limits.clone(), &Cancellation::default()).unwrap_err();
+        let error = parse(
+            br#"{"x":[]}"#,
+            limits.clone(),
+            YamlKeys::Strings,
+            &Cancellation::default(),
+        )
+        .unwrap_err();
         assert!(matches!(
             error.reason(),
             Some(DiagnosticReason::Limit {
@@ -396,7 +492,13 @@ mod tests {
                 ..
             })
         ));
-        let owner = parse(b"x: '[[[[[[[[[[['\n", limits, &Cancellation::default()).unwrap();
+        let owner = parse(
+            b"x: '[[[[[[[[[[['\n",
+            limits,
+            YamlKeys::Strings,
+            &Cancellation::default(),
+        )
+        .unwrap();
         assert_eq!(owner.root().get("x").unwrap().as_str(), Some("[[[[[[[[[[["));
         assert_eq!(failure("{").code(), Code::InvalidJson);
     }

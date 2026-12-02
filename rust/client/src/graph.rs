@@ -148,6 +148,25 @@ impl ResourceLayout {
     }
 }
 
+/// How a YAML resource's mapping keys become member names.
+///
+/// OpenAPI requires string keys (OpenAPI 3.1.2 §4.2), and YAML's Core schema resolves a plain
+/// `200`, `true` or `null` key to a number, boolean or null. Hand-written descriptions often
+/// leave status codes unquoted all the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum YamlKeys {
+    /// A key must resolve to a string; any other key is refused with
+    /// [`YamlReason::NonStringKey`](crate::diagnostics::YamlReason::NonStringKey).
+    #[default]
+    Strings,
+    /// Every scalar key is read as its text: a plain `200` key is the member `"200"` and a
+    /// plain `0x1F` key the member `"0x1F"`, never a resolved value. Tags are still limited to
+    /// the standard JSON-compatible set, a composite key is still refused, and keys that read
+    /// alike, such as `200` and `'200'`, are one key repeated.
+    ScalarText,
+}
+
 /// Caller-held original bytes and optional real retrieval identity.
 #[derive(Clone)]
 pub struct ResourceInput {
@@ -155,6 +174,7 @@ pub struct ResourceInput {
     retrieval: Option<String>,
     aliases: Vec<String>,
     layout: ResourceLayout,
+    yaml_keys: YamlKeys,
 }
 impl std::fmt::Debug for ResourceInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -171,6 +191,7 @@ impl ResourceInput {
             retrieval: None,
             aliases: vec![],
             layout: ResourceLayout::new(),
+            yaml_keys: YamlKeys::Strings,
         }
     }
     /// Supply bytes at an absolute fragment-free retrieval URI, including custom schemes.
@@ -196,6 +217,11 @@ impl ResourceInput {
     /// Attach an explicit interpretation for an untyped fragment bundle.
     pub fn layout(mut self, layout: ResourceLayout) -> Self {
         self.layout = layout;
+        self
+    }
+    /// Choose how mapping keys are read when these bytes are YAML; JSON is unaffected.
+    pub fn yaml_keys(mut self, keys: YamlKeys) -> Self {
+        self.yaml_keys = keys;
         self
     }
 }
@@ -647,7 +673,7 @@ impl DocumentBuilder {
         limits.nodes = limits
             .nodes
             .min(self.graph_limits.nodes.saturating_sub(nodes));
-        let json = crate::loading::parse(&input.bytes, limits, cancellation)?;
+        let json = crate::loading::parse(&input.bytes, limits, input.yaml_keys, cancellation)?;
         let source = input.bytes.clone();
         self.admit_parsed(json, input, cancellation)
             .map_err(|diagnostic: Diagnostic| (diagnostic).parse_failure(source))
