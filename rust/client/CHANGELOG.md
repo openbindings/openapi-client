@@ -1,5 +1,22 @@
 # Unreleased (0.0.0)
 
+- Add `graph::YamlKeys` and `ResourceInput::yaml_keys`. With
+  `YamlKeys::ScalarText` every scalar mapping key of a YAML resource is read as
+  its text, so a hand-written `200:` response key is the member `"200"` rather
+  than a refusal, and `0x1F` stays `"0x1F"` rather than becoming 31. Composite
+  keys and tags outside the JSON-compatible set still refuse, values keep their
+  Core-schema resolution, and keys that read alike, such as `200` and `'200'`,
+  are one key repeated. The default, `YamlKeys::Strings`, keeps refusing
+  non-string keys, and `Document::parse` uses it. JSON is unaffected.
+
+- Resolve and serialize a redirect's `Location` using the URL Standard. Native
+  and Fetch can now send the next request when `Location` contains a query
+  apostrophe, an encoded dot segment, IPv4 shorthand, an uncompressed IPv6
+  address or a percent-encoded host. For example, `/a/%2e%2e/b?q='` becomes
+  `/b?q=%27`, and `https://CDN.example:443` becomes `https://cdn.example/`.
+  The step omits the fragment, keeps the resolved query pairs and checks
+  credentials against the origin of the target it will send.
+
 - Add `PreparedRequest::credential_schemes`, the names of the security schemes
   whose credentials a prepared request carries, in ascending order. A host
   could tell header credentials by their sensitive mark, but not a query API
@@ -50,19 +67,12 @@
   the member's text.
 
 - Write a host's percent-encoded octets in uppercase hexadecimal when deriving
-  an origin and a followed redirect's target, the normal form RFC 3986 §6.2.2.1
-  gives them. They were lowercased with the rest of the host.
+  a credential origin, the normal form RFC 3986 §6.2.2.1 gives them. They were
+  lowercased with the rest of the host.
 
 - Stop refusing an exploded object cookie parameter (`form`, `explode: true`)
   whose own name is not a cookie token. Such a parameter writes only its
   members' names, and each of those must still be a token (RFC 6265 §4.1.1).
-
-- Write a followed redirect's target in the normal form of an http URI: scheme
-  and host in lowercase, no default or empty port, and `/` for an empty path
-  (RFC 9110 §4.2.3). A `Location` naming only an origin, such as
-  `https://cdn.example`, was derived as written, and the native and Fetch hosts
-  refused it because their URL parsers would change it. Path and query keep
-  their spelling.
 
 - Stop treating a Path Item `$ref` whose referring and referenced items both
   carry `summary` or `description` as a conflict. Neither field changes a
@@ -145,11 +155,10 @@
 
 - Add `PreparedRequest::follow_redirect`, an explicit redirect step that derives
   the next request from a 301, 302, 303, 307 or 308 outcome and sends nothing.
-  It applies the Fetch standard's method and content rules, resolves `Location`
-  under the literal dot-segment policy and targets it exactly, adding and
-  removing no query pair, so a query credential follows only when the
-  `Location` carries it. It keeps header and cookie credentials on the same
-  origin and removes them and `Cookie` on another, refuses https to http,
+  It applies the Fetch standard's method and content rules and targets the
+  resolved `Location`, adding and removing no query pair, so a query credential
+  follows only when the `Location` carries it. It keeps header and cookie
+  credentials on the same origin and removes them and `Cookie` on another, refuses https to http,
   requires complete header delivery and refuses an opaque redirect. Add `Limits::redirects`
   (default 20), `LimitKind::Redirects`, `DiagnosticReason::Redirect` and
   `diagnostics::RedirectRefusal`. Struct literals of `Limits` without

@@ -17,5 +17,6 @@ qualification = []
 serde.workspace = true
 serde_json.workspace = true
 fluent-uri.workspace = true
+url = "2.5.9"
 base64.workspace = true
 granit-parser = { version = "1.3.0", default-features = false }

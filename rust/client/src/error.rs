@@ -10,7 +10,9 @@ pub enum YamlReason {
     MultipleDocuments,
     /// An explicit YAML directive selected another version.
     UnsupportedVersion,
-    /// OpenAPI mapping keys must resolve to strings; keys are never stringified.
+    /// A mapping key did not resolve to a string. OpenAPI requires string keys; a resource
+    /// read with [`YamlKeys::ScalarText`](crate::graph::YamlKeys::ScalarText) reads a scalar
+    /// key as its text instead.
     NonStringKey,
     /// A tag has no supported JSON-compatible interpretation.
     UnsupportedTag,
