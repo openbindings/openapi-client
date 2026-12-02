@@ -18,13 +18,20 @@ The implemented style profile is:
 
 Flat `deepObject` requires scalar members. It requires `explode: true` under the
 3.0/3.1 clarification profiles; 3.2 ignores that flag. Space/pipe styles require
-`explode: false` (the default); scalar inputs and nested members refuse. Empty
-parameter collections still require a policy and refuse with `UnsupportedValue`
-and the reason `UnsupportedStyleValue`, located at the value; empty form
-collections emit nothing. Empty scalar label and matrix fragments are `.` and `;name`.
-Completed path segments equal to `.` or `..` still refuse before dispatch.
+`explode: false` (the default); scalar inputs and nested members refuse.
 
-Nested style values, null conventions, 3.2 `cookie`/`querystring` styles and custom
+A style parameter value that is null, an empty array or an empty object is
+undefined ([RFC6570 §2.3](https://www.rfc-editor.org/rfc/rfc6570#section-2.3)),
+and an expansion leaves it out ([§3.2.1](https://www.rfc-editor.org/rfc/rfc6570#section-3.2.1)),
+as OAS 3.1.2 Appendix C.4.3 shows for an empty object. An optional parameter with
+such a value is omitted from the request; a required one refuses with
+`MissingInput`. An empty string is defined: empty scalar label and matrix fragments
+are `.` and `;name`, and an empty form value is `name=`. A collection holding null
+refuses, since its member has no expansion. Empty form collections emit nothing.
+Completed path segments equal to `.` or `..` still refuse before dispatch. A content
+parameter's value is its representation, so JSON `null`, `[]` and `{}` are sent.
+
+Nested style values, 3.2 `cookie`/`querystring` styles and custom
 serialization conventions remain explicit unsupported capabilities. The pinned
 Stripe metadata objects are defined; its array-valued `expand` convention still
 needs a custom serialization policy.
@@ -59,9 +66,21 @@ name; a name that is not a token refuses with `InvalidHeader`. Only a name that 
 written must be a token: an exploded object writes its members' names, not the declared
 one. A `form` cookie value is
 percent-encoded as in a URI, which is what `form` (RFC 6570) defines; a value to send
-unchanged is a `content` parameter, below. An API key's cookie value is the key
+unchanged is a `content` parameter, below. Under 3.0 and 3.1, `form` without explosion
+joins an array's members, or an object's names and values, with commas, which are not
+cookie-octets, so such a value refuses with `InvalidHeader`, located at the value; OAS
+3.1.2 Appendix D.1 calls `form` with several values always incorrect for a cookie. A
+comma inside data is percent-encoded and stays valid. An API key's cookie value is the key
 unchanged, so it must be a cookie-value (cookie-octets, optionally in double quotes) or
 the request refuses with `InvalidHeader`.
+
+A `simple` header value is written as it is, with no percent-encoding, in every edition.
+OAS 3.1.2 forbids percent-encoding a header value (§4.8.12.2.2), and its Appendix D.1
+records that percent-encoding was never intended to apply to headers. OAS 3.0.4 still
+describes it for a `schema` header, but the client follows the later correction there
+as well, so `W/"a+b="` is sent unchanged rather than as `W%2F%22a%2Bb%3D%22`. The value
+must still be a valid field value ([RFC9110 §5.5](https://www.rfc-editor.org/rfc/rfc9110#section-5.5)),
+or the request refuses with `InvalidHeader`.
 
 `allowReserved` applies to query in 3.0/3.1 and additionally path and form-style
 cookies in 3.2. Our component-safe expansion preserves applicable reserved data

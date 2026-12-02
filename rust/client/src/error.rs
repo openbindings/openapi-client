@@ -210,7 +210,8 @@ pub enum DiagnosticReason {
     Form(crate::form::FormReason),
     /// The declared style/type/explode combination has no supported defined serialization.
     UnsupportedStyleCombination,
-    /// A nested, null or empty value requires a separately selected serialization convention.
+    /// A nested value, a null member or a value the style cannot carry, such as a
+    /// scalar for `deepObject`, requires a separately selected serialization convention.
     UnsupportedStyleValue,
     /// A data delimiter needs an explicit interoperability convention.
     AmbiguousStyleDelimiter,

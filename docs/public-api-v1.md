@@ -32,6 +32,8 @@ The [Rust API guide](../rust/client/README.md) documents the actual surface:
   `prepare()` returns a `transport::PreparedRequest` or a `Diagnostic`.
 - Use `server`, `media`, `security` and `server_variable` for explicit elections,
   or `base_url` to replace the effective servers with an absolute URL of your own.
+  A transport applies its own configured default with `default_server` or
+  `default_base_url`, which the request's own `server` or `base_url` overrides.
   Supply credentials with `Credential::bearer(token, origins)`,
   `basic(username, password, origins)` or `api_key(value, origins)`, then
   `credential(scheme, credential)`. Constructors require an explicit origin list.

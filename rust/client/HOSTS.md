@@ -26,6 +26,11 @@ over duplicate defaults. Assignment indices and aggregate-input byte accounting
 also follow setter order: a default added after a body can exceed the budget in
 `CallerInput` rather than the body's `Construction` context. This ordering is
 client policy, not an OpenAPI requirement.
+A transport configured with a default server applies it with
+`request.default_server(index)` or `request.default_base_url(url)`, which stand in
+only when the request makes no `server` or `base_url` election of its own; the
+native companion's `ClientBuilder::server` and `ClientBuilder::base_url` do this
+inside `send`, after the configured credentials.
 On success, custom hosts work from PreparedRequest and pass the returned token to
 `invoke` or `invoke_with_replay`; retain the actual preparation Diagnostic on
 failure. This strict callback example supports both Send and local host futures:
@@ -284,7 +289,10 @@ carries. Header and cookie credentials stay listed while their fields remain, so
 not after a hop to another origin, nor a header credential under a content
 field's name once its content is dropped. A query API key is listed while a pair
 of the new target's query percent-decodes to the key's name and value, which
-happens only when the `Location` repeats it, on any origin.
+happens only when the `Location` repeats it. A credential the derived request would
+carry must still be granted its origin: a `Location` that repeats a query API key
+for another origin refuses with `CredentialOrigin` and a `Credential` context, and
+the redirect response stays the final outcome.
 
 The method, content, credential, cookie, downgrade and chain-limit rules are
 client policy [CP25](../../docs/policies.md#cp25-explicit-redirect-step). An unusable

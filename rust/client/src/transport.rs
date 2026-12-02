@@ -46,6 +46,16 @@ impl Header {
     pub fn is_sensitive(&self) -> bool {
         self.sensitive
     }
+    /// Whether this field holds credentials: a field marked sensitive, which includes
+    /// every field preparation applies a credential in, any `Authorization` or
+    /// `Proxy-Authorization` field, whose value consists of credentials (RFC 9110
+    /// §11.6.2 and §11.7.2), and any `Cookie` field.
+    pub(crate) fn carries_credentials(&self) -> bool {
+        self.sensitive
+            || ["authorization", "proxy-authorization", "cookie"]
+                .iter()
+                .any(|name| self.name.eq_ignore_ascii_case(name))
+    }
     pub(crate) fn validate(&self) -> Result<(), Diagnostic> {
         if self.name.is_empty()
             || !self.name.bytes().all(crate::prepare::token)

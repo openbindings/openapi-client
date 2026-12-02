@@ -357,7 +357,8 @@ fn first_refusal_stops_later_conversions_and_precedes_cancellation() {
 #[test]
 fn builder_preserves_source_domains_and_bounded_construction_failures() {
     let op = request_operation(Limits::default());
-    let exact = Value::parse("null", Limits::default()).unwrap();
+    // A null member has no style serialization; the refusal is located at it.
+    let exact = Value::parse("[null]", Limits::default()).unwrap();
     let e = op
         .request()
         .parameter_exact(ParameterLocation::Path, "id", &exact.clone())
@@ -365,10 +366,11 @@ fn builder_preserves_source_domains_and_bounded_construction_failures() {
         .unwrap_err();
     assert_eq!(e.code(), Code::UnsupportedValue);
     assert_eq!(e.source_context(), Some(exact.source_context()));
-    assert_eq!(e.location(), Some(&exact.location()));
+    let member = exact.elements().unwrap().next().unwrap();
+    assert_eq!(e.location(), Some(&member.location()));
     let e = op
         .request()
-        .parameter(ParameterLocation::Path, "id", &TestValue::Null)
+        .parameter(ParameterLocation::Path, "id", &[TestValue::Null])
         .prepare()
         .unwrap_err();
     assert_eq!(e.code(), Code::UnsupportedValue);

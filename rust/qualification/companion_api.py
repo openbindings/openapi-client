@@ -42,7 +42,9 @@ if kind == 'native':
     let _: dynamic_openapi_client_reqwest::ClientBuilder = Client::builder()
         .user_agent("host/1.0")
         .user_agent(b"host/1.0".as_slice())
-        .proxy(dynamic_openapi_client_reqwest::proxy::Proxy::custom(|_| None::<&str>));
+        .proxy(dynamic_openapi_client_reqwest::proxy::Proxy::custom(|_| None::<&str>))
+        .server(0)
+        .base_url("https://api.example");
     let _: &[String] = p.credential_schemes();
 }''', None)
     cases['deleted-request'] = ('fn witness(c: &Client, o: &dynamic_openapi_client::Operation) { c.request(o); }', 'E0599')

@@ -24,16 +24,6 @@ fn location() -> Diagnostic {
 fn named(field: &Header, name: &str) -> bool {
     field.name().eq_ignore_ascii_case(name)
 }
-// Credential-bearing fields: lines applied from a supplied Credential and lines
-// the caller marked sensitive, every Authorization and Proxy-Authorization field,
-// whose values consist of credentials (RFC 9110 §11.6.2 and §11.7.2), and every
-// Cookie field.
-fn carries_credentials(field: &Header) -> bool {
-    field.is_sensitive()
-        || named(field, "authorization")
-        || named(field, "proxy-authorization")
-        || named(field, "cookie")
-}
 
 impl PreparedRequest {
     /// The request that follows the redirect in `outcome`, which this request produced.
@@ -58,8 +48,10 @@ impl PreparedRequest {
     /// credential origins are) the request keeps its header fields, credentials
     /// among them. On another origin it loses every credential applied in a header
     /// or a cookie, together with every sensitive, `Authorization`,
-    /// `Proxy-Authorization` and `Cookie` field. Prepare a new request to send a
-    /// credential to another origin.
+    /// `Proxy-Authorization` and `Cookie` field. A query credential the `Location`
+    /// repeats stays within the origins its credential was granted for: the step
+    /// refuses to carry it to any other. Prepare a new request to send a credential
+    /// to another origin.
     /// [`credential_schemes`](Self::credential_schemes) on the derived request lists
     /// only the credentials it still carries.
     ///
@@ -68,7 +60,11 @@ impl PreparedRequest {
     /// header delivery is `Complete` with no core omission; an unusable `Location` or
     /// an https to http redirect is [`Code::InvalidDestination`] with
     /// [`RedirectRefusal::Location`] or [`RedirectRefusal::Downgrade`]; a chain longer
-    /// than `Limits::redirects` is a [`Code::Limit`] of [`LimitKind::Redirects`].
+    /// than `Limits::redirects` is a [`Code::Limit`] of [`LimitKind::Redirects`]; a
+    /// `Location` that carries a query credential to an origin outside its grant is
+    /// [`Code::CredentialOrigin`], with the scheme in a
+    /// [`DiagnosticContext::Credential`] context. After a refusal the outcome is final
+    /// and stays inspectable.
     pub fn follow_redirect(
         &self,
         outcome: &Outcome,
@@ -139,23 +135,34 @@ impl PreparedRequest {
             .iter()
             .filter(|h| {
                 !(without_content && CONTENT_HEADERS.iter().any(|name| named(h, name)))
-                    && (same_origin || !carries_credentials(h))
+                    && (same_origin || !h.carries_credentials())
             })
             .cloned()
             .collect();
+        // Judge every credential preparation applied, not only those this hop
+        // carried: a later Location can carry a query credential again. A carried
+        // credential must stay within its grant. Header and cookie credentials only
+        // remain on the origin they were applied for; a query credential remains
+        // wherever the Location repeats it, which may be another origin.
+        let mut credential_schemes = Vec::new();
+        for credential in self.applied.iter() {
+            if !credential.carried_by(&target, &headers) {
+                continue;
+            }
+            if !credential.permits(&to) {
+                return Err(Diagnostic::new(Code::CredentialOrigin).contextual(
+                    DiagnosticContext::Credential {
+                        scheme: credential.scheme.clone(),
+                    },
+                ));
+            }
+            credential_schemes.push(credential.scheme.clone());
+        }
         let (method, body, body_kind) = if without_content {
             (Method::Get, None, "absent")
         } else {
             (self.method.clone(), self.body.clone(), self.body_kind)
         };
-        // Judge every credential preparation applied, not only those this hop
-        // carried: a later Location can carry a query credential again.
-        let credential_schemes = self
-            .applied
-            .iter()
-            .filter(|c| c.carried_by(&target, &headers))
-            .map(|c| c.scheme.clone())
-            .collect();
         Ok(Some(PreparedRequest {
             operation: self.operation.clone(),
             compiled: self.compiled.clone(),

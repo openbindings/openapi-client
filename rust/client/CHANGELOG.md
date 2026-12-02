@@ -9,12 +9,55 @@
   `InvalidDeclaration`; `WrongReferenceKind` is kept for a reference whose target
   is the wrong kind.
 
-- Report an empty array or object parameter value as `UnsupportedValue` with the
-  reason `UnsupportedStyleValue`, located at the value. It was
-  `UnsupportedParameter` with `UnsupportedStyleCombination`, which describes an
-  unsupported style and explode combination, though the combination is
-  supported. Empty parameter collections still refuse; omitting them is a
-  separate policy.
+- Leave out a style-based parameter value that is null, an empty array or an
+  empty object. RFC 6570 §2.3 calls these values undefined, and an expansion
+  leaves an undefined variable out (§3.2.1), as OAS 3.1.2 Appendix C.4.3 shows
+  for an empty object. An optional parameter is now omitted, and a required one refuses with
+  `MissingInput`. Null refused with `UnsupportedValue`, and an empty collection
+  with `UnsupportedParameter` and `UnsupportedStyleCombination`, which describes
+  an unsupported style and explode combination, though the combination is
+  supported. An empty string is still sent and a collection that holds null
+  still refuses. A content parameter keeps its own rule, so JSON `null`, `[]`
+  and `{}` are sent as representations, and Swagger 2.0 parameters are
+  unchanged.
+
+- Refuse a `form` cookie value that is not cookie-octets (RFC 6265 §4.1.1).
+  Under 3.0 and 3.1, `form` without explosion joins an array's members, or an
+  object's names and values, with commas, which a cookie value cannot carry, so
+  a server would split or misread the value (OAS 3.1.2 Appendix D.1 calls
+  `form` with several values always incorrect for a cookie). Preparation now
+  refuses with `InvalidHeader`, located at the value. A comma inside data was
+  already percent-encoded, and 3.2 already refused the combination at the
+  declaration. Header values stay unchanged in every edition, 3.0 included:
+  OAS 3.1.2 forbids percent-encoding them (§4.8.12.2.2), and its Appendix D.1
+  records that percent-encoding was never intended to apply to headers, though
+  OAS 3.0.4 still describes it for a `schema` header. A header value must still
+  be a valid field value (RFC 9110 §5.5).
+
+- Refuse a redirect step whose `Location` repeats a query API key for an origin
+  outside the key's grant. The derived request would have sent the key there,
+  past the origins its caller allowed. The step now derives nothing and
+  refuses with `CredentialOrigin`, naming the scheme in a `Credential` context;
+  the 3xx stays the final outcome and can still be inspected. A grant that
+  names the other origin lets the key follow.
+
+- Refuse a TRACE request that carries a credential, a cookie or a field marked
+  sensitive. RFC 9110 §9.3.8 says a client must not send such fields in TRACE,
+  since the response echoes them. Electing a security alternative that applies
+  a credential refuses with `InvalidSelection` and the reason
+  `Selection(Security)`; a `Cookie`, `Authorization` or `Proxy-Authorization`
+  field, or a sensitive field, refuses with `InvalidHeader`. An anonymous
+  alternative is still sent.
+
+- Add `RequestBuilder::default_server` and `RequestBuilder::default_base_url`,
+  which elect a server or base URL only when the request makes no `server` or
+  `base_url` election of its own, so a transport configured once can supply a
+  default that each call can still override. A default index applies to each
+  operation's effective servers and refuses with `InvalidSelection` where an
+  operation does not have it; origin checks use the server it selects. The
+  native companion adds `ClientBuilder::server` and `ClientBuilder::base_url`,
+  which apply them. Several usable servers without an election still refuse
+  with `AmbiguousSelection`.
 
 - Report a supplied credential that cannot be sent as `InvalidCredential`, not
   `MissingCredential`, with the reason `Credential(CredentialReason::Malformed)`

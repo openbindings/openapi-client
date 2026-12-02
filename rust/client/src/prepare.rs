@@ -477,11 +477,13 @@ pub struct PreparedRequest {
     /// Schemes of the applied credentials this request still carries, ascending.
     pub(crate) credential_schemes: Vec<String>,
 }
-/// Where preparation placed one security scheme's credential.
+/// Where preparation placed one security scheme's credential, and the origins it may reach.
 #[derive(Clone)]
 pub(crate) struct AppliedCredential {
     pub(crate) scheme: String,
     carrier: Carrier,
+    /// The credential's granted origins, in the normal form `uri::origin` returns.
+    origins: Vec<String>,
 }
 #[derive(Clone)]
 enum Carrier {
@@ -511,6 +513,10 @@ impl AppliedCredential {
                 })
             }),
         }
+    }
+    /// Whether the credential was granted for this origin, given as `uri::origin` returns it.
+    pub(crate) fn permits(&self, origin: &str) -> bool {
+        self.origins.iter().any(|granted| granted == origin)
     }
 }
 impl std::fmt::Debug for PreparedRequest {
@@ -2152,6 +2158,24 @@ impl Operation {
                     .error(Code::UnsupportedParameter)
                     .reasoned(DiagnosticReason::UnsupportedStyleCombination));
             }
+            // RFC 6570 §2.3: null, an empty array and an empty object are undefined,
+            // and an expansion leaves an undefined variable out (§3.2.1), as OAS 3.1.2
+            // Appendix C.4.3 shows for an empty object. Such a value sends nothing, so
+            // a required parameter given one cannot be sent. A content parameter's
+            // value is its media type's representation, whatever the value, and Swagger
+            // 2.0 parameters do not expand by RFC 6570.
+            if p.content.is_none()
+                && self.store.edition != Ok(Edition::Swagger20)
+                && undefined(&value.value)
+            {
+                if p.required {
+                    return Err(p
+                        .node
+                        .error(Code::MissingInput)
+                        .contextual(parameter_context(index, value)));
+                }
+                continue;
+            }
             let scalar = if self.store.edition == Ok(Edition::Swagger20) {
                 serialize_legacy(&value.value, p.location, p.collection.as_deref(), &p.name)
             } else {
@@ -2274,10 +2298,25 @@ impl Operation {
             }
             headers.push(Header::new("Content-Type", media.as_bytes()));
         }
+        let security =
+            |e: Diagnostic| e.election(SelectionKind::Security, input.selection.security, None);
+        let alternative = elect_security(&root, desc.security.as_ref(), input.selection.security)
+            .map_err(security)?;
+        // A client MUST NOT send fields holding sensitive data the response might
+        // disclose in a TRACE request, such as stored credentials or cookies (RFC 9110
+        // §9.3.8). Only an anonymous alternative can be elected, and no field below
+        // may hold a credential.
+        let trace = self.method() == Method::Trace;
+        if trace
+            && let Some(choice) = &alternative
+            && choice.members().is_some_and(|entries| entries.len() != 0)
+        {
+            return Err(security(choice.error(Code::InvalidSelection)));
+        }
         let applied = apply_security(
             &self.store.graph,
             &root,
-            desc.security.as_ref(),
+            alternative.as_ref(),
             &target,
             input,
             SecurityFields {
@@ -2287,7 +2326,7 @@ impl Operation {
             },
             &limits,
         )
-        .map_err(|e| e.election(SelectionKind::Security, input.selection.security, None))?;
+        .map_err(security)?;
         if !cookies.is_empty() {
             if headers
                 .iter()
@@ -2307,6 +2346,11 @@ impl Operation {
             let mut value = String::with_capacity(size);
             append_pairs(&mut value, &cookies, "; ", cancellation)?;
             headers.push(Header::sensitive("Cookie", value.as_bytes()));
+        }
+        if trace && headers.iter().any(Header::carries_credentials) {
+            return Err(
+                Diagnostic::new(Code::InvalidHeader).contextual(DiagnosticContext::PreparedRequest)
+            );
         }
         if !query.is_empty() {
             let size = pair_bytes(&query, 1, cancellation)?;
@@ -2394,6 +2438,16 @@ fn append_pairs(
     Ok(())
 }
 
+/// Whether RFC 6570 §2.3 calls this value undefined: null, an empty list or an empty
+/// associative array.
+fn undefined(value: &Value) -> bool {
+    match value.kind() {
+        ValueKind::Null => true,
+        ValueKind::Array => value.elements().is_some_and(|e| e.len() == 0),
+        ValueKind::Object => value.members().is_some_and(|m| m.len() == 0),
+        _ => false,
+    }
+}
 fn parameter_context(index: usize, value: &ParameterInput) -> DiagnosticContext {
     DiagnosticContext::Parameter {
         index,
@@ -2767,7 +2821,6 @@ fn walk_parameter(
                 explode: parameter.explode,
                 reserved: parameter.reserved,
             },
-            false,
             &parameter.node,
             emit,
         )
@@ -2802,6 +2855,8 @@ fn serialize_style(
         reserved: parameter.reserved,
     };
     let cookie = location == ParameterLocation::Cookie;
+    // A cookie content parameter's representation is checked whole below.
+    let form_cookie = cookie && parameter.content.is_none();
     let mode = if location == ParameterLocation::Header || cookie && parameter.content.is_some() {
         Escape::Literal
     } else if parameter.content.is_some() && location == ParameterLocation::Query {
@@ -2911,6 +2966,12 @@ fn serialize_style(
                 };
                 crate::style::encode(bytes, escaping, |chunk| {
                     cancel.check()?;
+                    // A cookie value is cookie-octets (RFC 6265 §4.1.1). Percent-encoded
+                    // data always is, but `form` joins a non-exploded array or object
+                    // with commas, which are not.
+                    if form_cookie && !chunk.iter().copied().all(cookie_octet) {
+                        return Err(value.error(Code::InvalidHeader));
+                    }
                     add(chunk.len())?;
                     lengths.last_mut().unwrap().1 += chunk.len();
                     Ok(())
@@ -3271,10 +3332,41 @@ struct SecurityFields<'a> {
     query: &'a mut Vec<(String, String)>,
     cookies: &'a mut Vec<(String, String)>,
 }
+/// The elected security alternative, or none when the operation declares none.
+/// Multiple alternatives require an explicit election.
+fn elect_security(
+    root: &Value,
+    requirements: Option<&Value>,
+    selection: Option<usize>,
+) -> Result<Option<Value>, Diagnostic> {
+    let choices = match requirements {
+        None => vec![],
+        Some(v) => v
+            .elements()
+            .ok_or_else(|| v.error(Code::InvalidDeclaration))?
+            .collect::<Vec<_>>(),
+    };
+    if choices.is_empty() {
+        if selection.is_some() {
+            return Err(root.error(Code::InvalidSelection));
+        }
+        return Ok(None);
+    }
+    let index = match selection {
+        Some(i) => i,
+        None if choices.len() == 1 => 0,
+        None => return Err(requirements.unwrap().error(Code::AmbiguousSelection)),
+    };
+    choices
+        .into_iter()
+        .nth(index)
+        .map(Some)
+        .ok_or_else(|| root.error(Code::InvalidSelection))
+}
 fn apply_security(
     graph: &crate::graph::Graph,
     root: &Value,
-    requirements: Option<&Value>,
+    choice: Option<&Value>,
     target: &str,
     input: &Input,
     fields: SecurityFields<'_>,
@@ -3285,27 +3377,9 @@ fn apply_security(
         query,
         cookies,
     } = fields;
-    let choices = match requirements {
-        None => vec![],
-        Some(v) => v
-            .elements()
-            .ok_or_else(|| v.error(Code::InvalidDeclaration))?
-            .collect::<Vec<_>>(),
-    };
-    if choices.is_empty() {
-        if input.selection.security.is_some() {
-            return Err(root.error(Code::InvalidSelection));
-        }
+    let Some(choice) = choice else {
         return Ok(vec![]);
-    }
-    let index = match input.selection.security {
-        Some(i) => i,
-        None if choices.len() == 1 => 0,
-        None => return Err(requirements.unwrap().error(Code::AmbiguousSelection)),
     };
-    let choice = choices
-        .get(index)
-        .ok_or_else(|| root.error(Code::InvalidSelection))?;
     let entries = choice
         .members()
         .ok_or_else(|| choice.error(Code::InvalidDeclaration))?;
@@ -3378,11 +3452,12 @@ fn apply_security(
                     scheme: scheme_name.to_owned(),
                 })
         };
-        if !credential
+        let origins: Vec<String> = credential
             .origins
             .iter()
-            .any(|s| uri::origin(s).is_ok_and(|s| s == origin))
-        {
+            .filter_map(|s| uri::origin(s).ok())
+            .collect();
+        if !origins.contains(&origin) {
             return Err(scheme.error(Code::CredentialOrigin));
         }
         let (location, name, value) = if !matches!(kind, SecurityMechanism::ApiKey) {
@@ -3472,6 +3547,7 @@ fn apply_security(
         applied.push(AppliedCredential {
             scheme: scheme_name.to_owned(),
             carrier,
+            origins,
         });
     }
     Ok(applied)

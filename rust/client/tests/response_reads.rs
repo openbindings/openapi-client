@@ -310,7 +310,8 @@ fn temporary_outcome_returns_original_preparation_correction_and_retained_bytes(
         br#"{"openapi":"3.1.2","servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"operationId":"get","parameters":[{"in":"query","name":"q","schema":{"type":"integer"}}]}}}}"#,
         None, Limits::default(),
     ).unwrap();
-    let value = Value::parse("null", Limits::default()).unwrap();
+    // A null member has no style serialization.
+    let value = Value::parse("[null]", Limits::default()).unwrap();
     let expected = document
         .operation_id("get")
         .unwrap()
@@ -332,7 +333,9 @@ fn temporary_outcome_returns_original_preparation_correction_and_retained_bytes(
     assert!(
         matches!(error.context(), Some(DiagnosticContext::Parameter { name, .. }) if name == "q")
     );
-    assert_eq!(error.source_position().unwrap().source(), "null");
+    let position = error.source_position().unwrap();
+    assert_eq!(position.source(), "[null]");
+    assert_eq!(position.raw(), "null");
     let invalid = Value::parse([255], Limits::default()).unwrap_err();
     let error = Outcome::not_dispatched(invalid.clone(), true, None)
         .received_2xx_json::<()>()

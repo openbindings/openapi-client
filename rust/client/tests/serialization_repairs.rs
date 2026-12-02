@@ -233,7 +233,15 @@ fn cookie_false_explosion_refuses_before_values_for_all_32_schema_cookie_styles(
     }
 }
 #[test]
-fn valid_exploded_cookies_and_legacy_false_explosion_keep_existing_behavior() {
+fn exploded_cookies_keep_their_pairs_and_comma_joined_cookie_values_refuse() {
+    let cookie = |r: &PreparedRequest| {
+        r.headers()
+            .iter()
+            .find(|h| h.name().eq_ignore_ascii_case("Cookie"))
+            .unwrap()
+            .value()
+            .to_vec()
+    };
     for version in ["3.0.4", "3.1.2", "3.2.0", "3.2.1"] {
         let d = parameter_document(version, false, "p", "cookie", Some("form"), true, true);
         let r = d
@@ -243,31 +251,38 @@ fn valid_exploded_cookies_and_legacy_false_explosion_keep_existing_behavior() {
             .parameter_exact(ParameterLocation::Cookie, "p", &exact(r#"["a","b"]"#))
             .prepare()
             .unwrap();
-        assert_eq!(
-            r.headers()
-                .iter()
-                .find(|h| h.name().eq_ignore_ascii_case("Cookie"))
-                .unwrap()
-                .value(),
-            b"p=a; p=b"
-        );
+        assert_eq!(cookie(&r), b"p=a; p=b");
         if !version.starts_with("3.2") {
+            // `form` without explosion joins members with commas, which a cookie
+            // value cannot carry (RFC 6265 §4.1.1), so the value is refused.
             let d = parameter_document(version, false, "p", "cookie", Some("form"), false, false);
-            let r = d
-                .operation_id("send")
-                .unwrap()
-                .request()
-                .parameter_exact(ParameterLocation::Cookie, "p", &exact(r#"["a","b"]"#))
-                .prepare()
-                .unwrap();
-            assert_eq!(
-                r.headers()
-                    .iter()
-                    .find(|h| h.name().eq_ignore_ascii_case("Cookie"))
-                    .unwrap()
-                    .value(),
-                b"p=a,b"
-            );
+            let op = d.operation_id("send").unwrap();
+            // An object joins each name to its value with a comma as well.
+            for text in [r#"["a","b"]"#, r#"{"a":"x"}"#, r#"{"a":"x","b":"y"}"#] {
+                let value = exact(text);
+                for error in [
+                    op.request()
+                        .parameter_exact(ParameterLocation::Cookie, "p", &value)
+                        .prepare()
+                        .unwrap_err()
+                        .clone(),
+                    direct(&op, ParameterLocation::Cookie, "p", value.clone()).unwrap_err(),
+                ] {
+                    assert_eq!(error.code(), Code::InvalidHeader, "{version} {text}");
+                    assert_eq!(error.location(), Some(&value.location()));
+                    assert_eq!(error.source_context(), Some(value.source_context()));
+                }
+            }
+            // A list of one member has no comma and stays a cookie value; a comma
+            // inside data is percent-encoded.
+            for (text, wire) in [(r#"["a"]"#, b"p=a".as_slice()), (r#""a,b""#, b"p=a%2Cb")] {
+                let r = op
+                    .request()
+                    .parameter_exact(ParameterLocation::Cookie, "p", &exact(text))
+                    .prepare()
+                    .unwrap();
+                assert_eq!(cookie(&r), wire, "{text}");
+            }
         }
     }
 }
