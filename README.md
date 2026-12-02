@@ -37,13 +37,3 @@ python3 rust/qualification/verify.py
 Native CI exercises Linux, macOS and Windows. Host CI builds the Wasm bridge and
 runs real Chromium and local workerd probes. There are no publication or
 deployment steps in Rust qualification.
-
-## Legacy implementations
-
-The [Go](go/README.md) and [TypeScript](typescript/README.md) implementations
-are legacy and are not the maintained client. Their [legacy gates](LEGACY.md)
-remain available for transitional consumers and historical reference. Capability
-coverage differs from the Rust implementation. Migrating a caller requires
-checking its actual needs; source landing does not establish full parity or
-replace an installed package. Legacy source, tags and preserved history remain
-intact while consumers migrate.

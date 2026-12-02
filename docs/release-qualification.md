@@ -52,15 +52,6 @@ standards coverage, corpus convergence, performance and complete host
 qualification require separate evidence. Documentation changes cannot turn
 existing failures into passes.
 
-## Legacy checks
-
-Go and TypeScript are legacy and are not the maintained client.
-`.github/workflows/ci.yml` and root pnpm scripts preserve their historical
-qualification, including `pnpm qualify:release`. That script name refers only
-to the legacy line. Source locks, corpora, API snapshots, boundary checks and
-clean-consumer tests are legacy inputs, not Rust authority or release gates.
-See [LEGACY.md](../LEGACY.md). No legacy gate is removed or disabled.
-
 ## Host and acquisition policy
 
 Acquisition remains caller-owned; loading supplied bytes authorizes no

@@ -54,7 +54,7 @@ uses the supported OpenAPI profile, refuses unsupported or ambiguous choices
 before dispatch when possible, and does not evaluate schemas or insert
 defaults. Cancellation ends local work without asserting remote rollback.
 
-## Scope and legacy separation
+## Scope
 
 The maintained line is unpublished and supports finite requests, supplied
 resource graphs and schema inspection. Streaming, schema evaluation,
@@ -62,8 +62,3 @@ acquisition and remaining serialization profiles remain open. Edition
 acceptance does not mean complete feature support. See the
 [Rust scope](../rust/README.md) and
 [development checkpoint](../rust/DEVELOPMENT-STATUS.md).
-
-Go and TypeScript and their qualification jobs are legacy, not the maintained
-client. Their package contracts, snapshots and pinned corpora preserve that
-historical line only. See [LEGACY.md](../LEGACY.md). They impose no Rust parity,
-release or migration obligation.
