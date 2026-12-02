@@ -260,7 +260,7 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},\"security\":[{\"bearer\":[]}],\"components\":{\"securitySchemes\":{\"bearer\":{\"type\":\"http\",\"scheme\":\"bearer\"}}}}",
       "authority": "RFC9110; RFC6750 2.1",
       "expected": {
-        "error": "MissingCredential"
+        "error": "InvalidCredential"
       },
       "credentials": {
         "bearer": {
@@ -279,7 +279,7 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},\"security\":[{\"bearer\":[]}],\"components\":{\"securitySchemes\":{\"bearer\":{\"type\":\"http\",\"scheme\":\"bearer\"}}}}",
       "authority": "RFC9110; RFC6750 2.1",
       "expected": {
-        "error": "MissingCredential"
+        "error": "InvalidCredential"
       },
       "credentials": {
         "bearer": {

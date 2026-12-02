@@ -544,6 +544,17 @@ impl Outcome {
     pub fn headers(&self) -> Option<&[Header]> {
         self.response.as_ref().map(ReceivedResponse::headers)
     }
+    /// Value bytes of the first retained field named `name`, compared ASCII
+    /// case-insensitively (RFC 9110 §5.1). Use [`headers`](Self::headers) for repeated
+    /// fields. `None` when no response arrived or no retained field has the name; check
+    /// [`header_delivery`](Self::header_delivery) and
+    /// [`omitted_header_lines`](Self::omitted_header_lines) to tell absence from omission.
+    pub fn header(&self, name: &str) -> Option<&[u8]> {
+        self.headers()?
+            .iter()
+            .find(|h| h.name().eq_ignore_ascii_case(name))
+            .map(Header::value)
+    }
     /// Bounded host-delivered bytes. An empty response body is Some(&[]).
     pub fn raw(&self) -> Option<&[u8]> {
         self.response.as_ref().map(ReceivedResponse::raw)
@@ -584,10 +595,12 @@ impl Outcome {
             .ok_or_else(|| Diagnostic::new(Code::InvalidHostEvidence))?;
         response.decoded.get_or_init(|| response.decode()).clone()
     }
-    /// Accept dispatched, uncancelled, error-free received 2xx JSON with a complete body.
-    /// Unknown and Incomplete upload remain accepted and unchanged. Actual execution
-    /// diagnostics precede cancellation, status and body admission failures.
-    pub fn received_2xx_json_exact(&self) -> Result<Value, Diagnostic> {
+    /// Accept a dispatched, uncancelled, error-free received 2xx response and return its
+    /// status, without reading the body; use it for a response with no content, such as a
+    /// 204. Unknown and Incomplete upload remain accepted and unchanged. Actual execution
+    /// diagnostics precede cancellation, invalid evidence and status failures, as in the
+    /// JSON reads.
+    pub fn received_2xx(&self) -> Result<u16, Diagnostic> {
         if let Some(error) = self.error() {
             return Err(error.clone());
         }
@@ -603,6 +616,13 @@ impl Outcome {
         if !(200..300).contains(&status) {
             return Err(Diagnostic::http_status(status));
         }
+        Ok(status)
+    }
+    /// Accept dispatched, uncancelled, error-free received 2xx JSON with a complete body.
+    /// Unknown and Incomplete upload remain accepted and unchanged. Actual execution
+    /// diagnostics precede cancellation, status and body admission failures.
+    pub fn received_2xx_json_exact(&self) -> Result<Value, Diagnostic> {
+        self.received_2xx()?;
         self.body_json()
     }
     /// Accept received 2xx JSON, then project the requested owned application type.

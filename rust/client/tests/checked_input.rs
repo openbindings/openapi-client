@@ -584,7 +584,7 @@ fn projection_preserves_structured_serde_error_without_exposing_it_in_the_chain(
 }
 
 #[test]
-fn restored_string_lower_bound_and_safe_parse_request_source_chains() {
+fn restored_string_lower_bound_and_diagnostics_without_a_source_chain() {
     use std::error::Error;
     let limit = operation(
         Limits {
@@ -614,21 +614,9 @@ fn restored_string_lower_bound_and_safe_parse_request_source_chains() {
         .prepare()
         .unwrap_err();
     let construction = op.request().json(&f64::NAN).prepare().unwrap_err();
+    // Each diagnostic is the whole refusal: an error chain prints it once.
     for error in [limit, parse, prepare, construction] {
-        let cause = error
-            .source()
-            .unwrap()
-            .downcast_ref::<Diagnostic>()
-            .unwrap();
-        assert_eq!(cause, &error);
-        assert_eq!(cause.code(), error.code());
-        assert_eq!(cause.reason(), error.reason());
-        assert_eq!(cause.context(), error.context());
-        assert_eq!(cause.location(), error.location());
-        assert_eq!(cause.source_context(), error.source_context());
-        assert_eq!(cause.source_position(), error.source_position());
-        assert_eq!(cause.source_bytes(), error.source_bytes());
-        assert!(cause.source().is_none());
-        assert!(!format!("{cause:?} {cause}").contains("private-"));
+        assert!(error.source().is_none());
+        assert!(!format!("{error:?} {error}").contains("private-"));
     }
 }

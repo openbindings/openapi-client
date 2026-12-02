@@ -9,6 +9,7 @@ struct ParameterDraft {
     location: ParameterLocation,
     name: String,
     value: Value,
+    sensitive: bool,
     event: usize,
 }
 struct Variable {
@@ -371,6 +372,24 @@ impl RequestBuilder {
     }
     /// Immediately check a Serde parameter, after duplicate and cancellation admission.
     pub fn parameter<T: Serialize + ?Sized>(
+        self,
+        location: ParameterLocation,
+        name: impl AsRef<str>,
+        value: &T,
+    ) -> Self {
+        if self.failure.is_some() {
+            return self;
+        }
+        self.serde_parameter(location, name.as_ref(), value, false)
+    }
+    /// As [`parameter`](Self::parameter), for a value that is a secret, such as an API
+    /// token in a declared `X-Auth-Token` header. The header parameter's field is then
+    /// sensitive, as [`Header::sensitive`] makes a field: the redirect step removes it on
+    /// another origin, and the native companion marks it sensitive for its HTTP stack. A
+    /// cookie parameter is already sent in the sensitive `Cookie` field. A query or path
+    /// value is part of the target, where no field can carry the mark, so marking one
+    /// refuses with [`Code::UnsupportedParameter`].
+    pub fn sensitive_parameter<T: Serialize + ?Sized>(
         mut self,
         location: ParameterLocation,
         name: impl AsRef<str>,
@@ -380,6 +399,28 @@ impl RequestBuilder {
             return self;
         }
         let name = name.as_ref();
+        if matches!(location, ParameterLocation::Query | ParameterLocation::Path) {
+            let index = self.parameters.len();
+            let error = self.context(Diagnostic::new(Code::UnsupportedParameter), name, |name| {
+                DiagnosticContext::Parameter {
+                    index,
+                    location,
+                    name,
+                }
+            });
+            self.latch(error);
+            return self;
+        }
+        self.serde_parameter(location, name, value, true)
+    }
+    // Callers return first when a refusal is latched.
+    fn serde_parameter<T: Serialize + ?Sized>(
+        mut self,
+        location: ParameterLocation,
+        name: &str,
+        value: &T,
+        sensitive: bool,
+    ) -> Self {
         if let Some(event) = self.parameter_slot(location, name)
             && let Some(value) = self.encode(value, false, false)
         {
@@ -387,6 +428,7 @@ impl RequestBuilder {
                 location,
                 name: name.to_owned(),
                 value,
+                sensitive,
                 event,
             });
         }
@@ -410,6 +452,7 @@ impl RequestBuilder {
                 location,
                 name: name.to_owned(),
                 value: value.clone(),
+                sensitive: false,
                 event,
             });
         }
@@ -742,15 +785,16 @@ impl RequestBuilder {
     /// Consume the admitted values into a finite prepared request, without serializing again.
     pub fn prepare(self) -> Result<PreparedRequest, Diagnostic> {
         if let Some(error) = self.failure {
-            return Err(error.caused());
+            return Err(error);
         }
-        self.cancellation.check().map_err(Diagnostic::caused)?;
+        self.cancellation.check()?;
         let mut input = Input::default();
         for p in self.parameters {
             input.parameters.push(ParameterInput {
                 location: p.location,
                 name: p.name,
                 value: p.value,
+                sensitive: p.sensitive,
             });
         }
         input.body = self.body.map_or(Body::Absent, |v| v.0);
@@ -767,6 +811,5 @@ impl RequestBuilder {
         input.headers = self.headers;
         self.operation
             .prepare_with_cancellation(&input, &self.cancellation)
-            .map_err(Diagnostic::caused)
     }
 }

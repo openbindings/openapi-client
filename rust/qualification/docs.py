@@ -44,11 +44,25 @@ for name in ["rust/README.md", "rust/client/README.md"]:
 matrix = (root / "rust/client/CAPABILITIES.md").read_text()
 rows = [line for line in matrix.splitlines() if re.match(r"\| [A-Z][0-9]{2} \|", line)]
 assert rows, "No capability/policy rows"
+
+
+def ci_jobs(path):
+    """The .github/workflows/rust.yml jobs that run this evidence file."""
+    relative = path.relative_to(root / "rust").as_posix()
+    if relative.startswith(("qualification/host/", "qualification/fetch-consumer/",
+                            "fetch/tests/")):
+        return {"rust-hosts"}  # build-fetch.py and the Chromium/workerd probes
+    if relative == "qualification/companion_api.py":
+        return {"rust-native", "rust-hosts"}  # verify.py and build-fetch.py
+    return {"rust-native"}  # verify.py
+
+
 for row in rows:
     columns = row.split("|")[1:-1]
     assert len(columns) == 9, f"Wrong matrix column count: {row}"
     evidence = re.findall(r"\]\(([^)]+)\)", columns[7])
     assert evidence, f"No test or case linked: {columns[0]}"
+    jobs = set()
     for target in evidence:
         path = (root / "rust/client" / target.split("#", 1)[0]).resolve()
         assert path.is_relative_to(root), target
@@ -56,13 +70,16 @@ for row in rows:
         directories = set(path.relative_to(root).parts[:-1])
         assert (directories & {"tests", "qualification", "examples"}
                 or path.name.endswith("_tests.rs")), f"Not a test or case: {target}"
+        jobs |= ci_jobs(path)
+    expected = ", ".join(f"`{job}`" for job in ["rust-native", "rust-hosts"] if job in jobs)
+    assert columns[8].strip() == expected, f"{columns[0].strip()} CI jobs: {expected}"
 print(f"Checked {count} compiled-example excerpts and {len(rows)} capability/policy rows")
 
 # Keep subject-named example/test links usable in both repository docs and rustdoc.
 references = [root / "README.md", root / "rust/README.md", root / "docs/policies.md",
               *[root / "rust/client" / name for name in (
                   "README.md", "EXACT.md", "LOADING.md", "GRAPH.md", "SCHEMAS.md",
-                  "FORMS.md", "HOSTS.md", "SERIALIZATION.md", "MIGRATION.md", "CAPABILITIES.md")]]
+                  "FORMS.md", "HOSTS.md", "SERIALIZATION.md", "CAPABILITIES.md")]]
 for document in references:
     for target in re.findall(r"\]\(([^)]+)\)", document.read_text()):
         if ":" in target or target.startswith("#"):

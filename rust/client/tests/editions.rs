@@ -250,7 +250,8 @@ fn local_references_respect_edition_siblings_and_legacy_body_inheritance() {
 fn request_body_applicability_differs_between_30_and_later_editions() {
     // 3.0 supports requestBody only where HTTP explicitly defines request body
     // semantics, so it is ignored on every method but POST, PUT and PATCH.
-    for method in ["get", "head", "delete", "options", "trace"] {
+    // TRACE content is refused in every edition (see the next test).
+    for method in ["get", "head", "delete", "options"] {
         for version in ["3.0.4", "3.1.2", "3.2.1"] {
             let doc = document(
                 &json!({"openapi":version,"paths":{"/":{method:{"operationId":"op","requestBody":{"required":true,"content":{"application/json":{}}},"responses":{"200":{"description":"ok"}}}}}}),
@@ -266,6 +267,75 @@ fn request_body_applicability_differs_between_30_and_later_editions() {
                 assert_eq!(empty.unwrap_err().code(), Code::MissingBody, "{method}");
                 assert!(operation.describe().unwrap().request_body.is_some());
             }
+        }
+    }
+}
+
+#[test]
+fn trace_requests_never_carry_content() {
+    // RFC 9110 §9.3.8: a client MUST NOT send content in a TRACE request.
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        for required in [true, false] {
+            let doc = document(
+                &json!({"openapi":version,"servers":[{"url":"https://api.example"}],"paths":{"/":{"trace":{"operationId":"op","requestBody":{"required":required,"content":{"application/json":{}}},"responses":{"200":{"description":"ok"}}}}}}),
+            );
+            let operation = doc.operation_id("op").unwrap();
+            let supplied = operation.request().json(&json!({"a": 1})).prepare();
+            let empty = operation.request().prepare();
+            // 3.0 ignores requestBody on TRACE; a later declaration that requires
+            // content cannot be met.
+            if required && version != "3.0.4" {
+                for error in [supplied.unwrap_err(), empty.unwrap_err()] {
+                    assert_eq!(error.code(), Code::InvalidDeclaration, "{version}");
+                    assert_eq!(
+                        error.location().unwrap().pointer,
+                        "/paths/~1/trace/requestBody"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    supplied.unwrap_err().code(),
+                    Code::InvalidSelection,
+                    "{version} {required}"
+                );
+                let request = empty.unwrap();
+                assert_eq!(request.method(), Method::Trace);
+                assert!(request.body().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_response_needs_a_description_only_before_32() {
+    for version in ["3.0.4", "3.1.2", "3.2.0", "3.2.1"] {
+        let doc = document(
+            &json!({"openapi":version,"servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"operationId":"op","responses":{"200":{"summary":"ok","content":{"application/json":{}}},"404":{"$ref":"#/components/responses/Missing"}}}}},"components":{"responses":{"Missing":{"content":{}}}}}),
+        );
+        let operation = doc.operation_id("op").unwrap();
+        if version.starts_with("3.2") {
+            // OAS 3.2.1 §4.17.1 no longer marks description REQUIRED.
+            assert!(operation.describe().is_ok(), "{version}");
+            assert!(operation.request().prepare().is_ok(), "{version}");
+        } else {
+            // OAS 3.1.2 §4.8.17.1: description is REQUIRED. The authored 200 is an
+            // invalid declaration; no reference is involved.
+            let error = operation.describe().unwrap_err();
+            assert_eq!(error.code(), Code::InvalidDeclaration, "{version}");
+            assert_eq!(
+                error.location().unwrap().pointer,
+                "/paths/~1/get/responses/200"
+            );
+            assert_eq!(
+                operation.request().prepare().unwrap_err().code(),
+                Code::InvalidDeclaration
+            );
+            // Reached through a reference, the target is the wrong kind.
+            let doc = document(
+                &json!({"openapi":version,"servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"operationId":"op","responses":{"404":{"$ref":"#/components/responses/Missing"}}}}},"components":{"responses":{"Missing":{"content":{}}}}}),
+            );
+            let error = doc.operation_id("op").unwrap().describe().unwrap_err();
+            assert_eq!(error.code(), Code::WrongReferenceKind, "{version}");
         }
     }
 }

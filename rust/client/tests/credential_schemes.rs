@@ -135,3 +135,71 @@ fn an_alternative_lists_every_scheme_it_applied_in_ascending_order() {
         diagnostics::Code::MissingCredential
     );
 }
+
+#[test]
+fn a_supplied_credential_that_cannot_be_sent_is_invalid_not_missing() {
+    use dynamic_openapi_client::diagnostics::{
+        Code, CredentialReason, DiagnosticContext, DiagnosticReason,
+    };
+    let origins = || vec![ORIGIN.to_owned()];
+    for (scheme, supplied, reason) in [
+        // RFC 6750 §2.1 b64token: no scheme prefix, space or line break.
+        (
+            "bearer",
+            Credential::bearer("Bearer SECRET", origins()),
+            CredentialReason::Malformed,
+        ),
+        (
+            "oauth",
+            Credential::bearer("SEC\r\nRET", origins()),
+            CredentialReason::Malformed,
+        ),
+        (
+            "bearer",
+            Credential::bearer("", origins()),
+            CredentialReason::Malformed,
+        ),
+        // RFC 7617 §2: the user-id cannot contain a colon.
+        (
+            "basic",
+            Credential::basic("us:er", "SECRET", origins()),
+            CredentialReason::Malformed,
+        ),
+        (
+            "bearer",
+            Credential::api_key("SECRET", origins()),
+            CredentialReason::WrongKind,
+        ),
+        (
+            "basic",
+            Credential::bearer("SECRET", origins()),
+            CredentialReason::WrongKind,
+        ),
+        (
+            "header",
+            Credential::bearer("SECRET", origins()),
+            CredentialReason::WrongKind,
+        ),
+    ] {
+        let error = document(Some(json!([{scheme: []}])))
+            .operation_id("call")
+            .unwrap()
+            .request()
+            .credential(scheme, supplied)
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidCredential, "{scheme}");
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Credential(reason)),
+            "{scheme}"
+        );
+        assert!(
+            matches!(error.context(), Some(DiagnosticContext::Credential { scheme: s }) if s == scheme)
+        );
+        assert!(!format!("{error} {error:?}").contains("SEC"));
+    }
+    // Nothing supplied is still a missing credential.
+    let error = prepare(&document(Some(json!([{"bearer": []}]))), None, &[]).unwrap_err();
+    assert_eq!(error.code(), Code::MissingCredential);
+}

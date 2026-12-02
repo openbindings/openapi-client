@@ -1,6 +1,6 @@
-use dynamic_openapi_client::Limits;
 use dynamic_openapi_client::diagnostics::{DiagnosticReason, YamlReason};
 use dynamic_openapi_client::graph::{DocumentBuilder, GraphLimits, ResourceInput, YamlKeys};
+use dynamic_openapi_client::{Document, Limits};
 
 // Hand-written YAML usually leaves status codes unquoted, as here in both resources.
 const ENTRY: &str = "openapi: 3.1.0
@@ -26,34 +26,16 @@ fn input(uri: &str, text: &str, keys: YamlKeys) -> ResourceInput {
 }
 
 #[test]
-fn unquoted_status_keys_are_refused_unless_read_as_text() {
-    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
-    let error = builder
-        .add(input(
-            "https://docs.example/openapi.yaml",
-            ENTRY,
-            YamlKeys::default(),
-        ))
-        .unwrap_err();
-    assert_eq!(
-        error.reason(),
-        Some(&DiagnosticReason::Yaml(YamlReason::NonStringKey))
-    );
-
+fn unquoted_status_keys_are_read_as_text_unless_strings_are_chosen() {
+    // OAS 3.0.4 and 3.1.2 §4.2: keys are strings under the YAML Failsafe schema,
+    // which reads a plain 200 as the string "200".
+    assert_eq!(YamlKeys::default(), YamlKeys::ScalarText);
     let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
     let entry = builder
-        .add(input(
-            "https://docs.example/openapi.yaml",
-            ENTRY,
-            YamlKeys::ScalarText,
-        ))
+        .add(ResourceInput::at("https://docs.example/openapi.yaml", ENTRY.as_bytes()).unwrap())
         .unwrap();
     builder
-        .add(input(
-            "https://docs.example/shared.yaml",
-            SHARED,
-            YamlKeys::ScalarText,
-        ))
+        .add(ResourceInput::at("https://docs.example/shared.yaml", SHARED.as_bytes()).unwrap())
         .unwrap();
     let document = builder.build(entry).unwrap();
     let root = document.root();
@@ -65,4 +47,29 @@ fn unquoted_status_keys_are_refused_unless_read_as_text() {
     );
     assert_eq!(document.operations().len(), 1);
     assert!(document.discovery_complete());
+
+    // Document::parse reads keys the same way.
+    let document = Document::parse(ENTRY, None, Limits::default()).unwrap();
+    assert_eq!(
+        document
+            .root()
+            .pointer("/paths/~1pets/get/responses/200/description")
+            .unwrap()
+            .as_str(),
+        Some("ok")
+    );
+
+    // The strict reading is an opt-in.
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let error = builder
+        .add(input(
+            "https://docs.example/openapi.yaml",
+            ENTRY,
+            YamlKeys::Strings,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Yaml(YamlReason::NonStringKey))
+    );
 }

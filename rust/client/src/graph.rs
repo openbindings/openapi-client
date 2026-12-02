@@ -150,21 +150,25 @@ impl ResourceLayout {
 
 /// How a YAML resource's mapping keys become member names.
 ///
-/// OpenAPI requires string keys (OpenAPI 3.1.2 §4.2), and YAML's Core schema resolves a plain
-/// `200`, `true` or `null` key to a number, boolean or null. Hand-written descriptions often
-/// leave status codes unquoted all the same.
+/// OpenAPI 3.0.4 and 3.1.2 §4.2 limit mapping keys to "a scalar string, as defined by the YAML
+/// Failsafe schema ruleset". That schema resolves every plain scalar to a string, so a plain
+/// `200` key is the string `"200"`. OpenAPI 3.2.1 §3.1 instead points to RFC 9512 §3.4, which
+/// lists keys that are not strings as an interoperability risk with JSON. Values keep YAML's
+/// Core-schema resolution, under which the same plain `200` is a number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum YamlKeys {
-    /// A key must resolve to a string; any other key is refused with
-    /// [`YamlReason::NonStringKey`](crate::diagnostics::YamlReason::NonStringKey).
+    /// Every scalar key is read as its text, as the Failsafe schema reads it: a plain `200`
+    /// key is the member `"200"` and a plain `0x1F` key the member `"0x1F"`, never a resolved
+    /// value. Tags are still limited to the standard JSON-compatible set, a composite key is
+    /// still refused, and keys that read alike, such as `200` and `'200'`, are one key
+    /// repeated.
     #[default]
-    Strings,
-    /// Every scalar key is read as its text: a plain `200` key is the member `"200"` and a
-    /// plain `0x1F` key the member `"0x1F"`, never a resolved value. Tags are still limited to
-    /// the standard JSON-compatible set, a composite key is still refused, and keys that read
-    /// alike, such as `200` and `'200'`, are one key repeated.
     ScalarText,
+    /// A key must resolve to a string under YAML's Core schema, as a value would; any other
+    /// key, such as a plain `200`, is refused with
+    /// [`YamlReason::NonStringKey`](crate::diagnostics::YamlReason::NonStringKey).
+    Strings,
 }
 
 /// Caller-held original bytes and optional real retrieval identity.
@@ -191,7 +195,7 @@ impl ResourceInput {
             retrieval: None,
             aliases: vec![],
             layout: ResourceLayout::new(),
-            yaml_keys: YamlKeys::Strings,
+            yaml_keys: YamlKeys::default(),
         }
     }
     /// Supply bytes at an absolute fragment-free retrieval URI, including custom schemes.
@@ -219,7 +223,8 @@ impl ResourceInput {
         self.layout = layout;
         self
     }
-    /// Choose how mapping keys are read when these bytes are YAML; JSON is unaffected.
+    /// Choose how mapping keys are read when these bytes are YAML; JSON is unaffected. The
+    /// default is [`YamlKeys::ScalarText`]; [`YamlKeys::Strings`] opts into the stricter check.
     pub fn yaml_keys(mut self, keys: YamlKeys) -> Self {
         self.yaml_keys = keys;
         self
@@ -504,7 +509,7 @@ impl DocumentBuilder {
         need: &ResourceNeed,
         input: ResourceInput,
     ) -> Result<ResourceId, Diagnostic> {
-        let refusal = |diagnostic: Diagnostic| (diagnostic).parse_failure(input.bytes.clone());
+        let refusal = |diagnostic: Diagnostic| diagnostic.with_source_bytes(input.bytes.clone());
         self.check_need(need).map_err(refusal)?;
         metadata_input(
             &input,
@@ -577,7 +582,7 @@ impl DocumentBuilder {
         input: ResourceInput,
         cancellation: &crate::Cancellation,
     ) -> Result<ResourceId, Diagnostic> {
-        let fail = |diagnostic: Diagnostic| (diagnostic).parse_failure(input.bytes.clone());
+        let fail = |diagnostic: Diagnostic| diagnostic.with_source_bytes(input.bytes.clone());
         cancellation.check().map_err(fail)?;
         let input_usage =
             metadata_input(&input, &self.limits, &self.graph_limits, cancellation).map_err(fail)?;
@@ -676,7 +681,7 @@ impl DocumentBuilder {
         let json = crate::loading::parse(&input.bytes, limits, input.yaml_keys, cancellation)?;
         let source = input.bytes.clone();
         self.admit_parsed(json, input, cancellation)
-            .map_err(|diagnostic: Diagnostic| (diagnostic).parse_failure(source))
+            .map_err(|diagnostic: Diagnostic| diagnostic.with_source_bytes(source))
     }
     // Shared by borrowed Document::parse and caller-owned ResourceInput admission.
     // The convenience parse path does not allocate another full-document byte Arc.
@@ -1742,9 +1747,18 @@ impl Graph {
         let mut path_fields = HashSet::new();
         let mut path_item_conflicts = Vec::<crate::graph::PathItemConflict>::new();
         let mut canonical = true;
+        // Before any reference is followed the declaration is authored here, so a
+        // wrong shape is an invalid declaration; after one, the reference is wrong.
+        let wrong = |chain: &[Value]| {
+            if chain.is_empty() {
+                Code::InvalidDeclaration
+            } else {
+                Code::WrongReferenceKind
+            }
+        };
         loop {
             if current.kind() != ValueKind::Object {
-                return Err(current.error(Code::WrongReferenceKind));
+                return Err(current.error(wrong(&chain)));
             }
             if !seen.insert(key(&current)) {
                 return Err(current.error(Code::ReferenceCycle));
@@ -1811,7 +1825,7 @@ impl Graph {
             current = next;
         }
         if !valid_kind(&current, kind, edition) {
-            return Err(current.error(Code::WrongReferenceKind));
+            return Err(current.error(wrong(&chain[1..])));
         }
         if description.is_none()
             && !matches!(kind, ReferenceKind::Callback | ReferenceKind::MediaType)
@@ -1935,9 +1949,11 @@ fn valid_kind(value: &Value, kind: ReferenceKind, edition: Edition) -> bool {
             value.get("name").is_some_and(|v| v.as_str().is_some())
                 && value.get("in").is_some_and(|v| v.as_str().is_some())
         }
-        ReferenceKind::Response => value
-            .get("description")
-            .is_some_and(|v| v.as_str().is_some()),
+        // Required through OpenAPI 3.1 (3.1.2 §4.8.17.1); optional in 3.2 (3.2.1 §4.17.1).
+        ReferenceKind::Response => match value.get("description") {
+            Some(description) => description.as_str().is_some(),
+            None => edition == Edition::OpenApi32,
+        },
         ReferenceKind::RequestBody => {
             edition != Edition::Swagger20
                 && value

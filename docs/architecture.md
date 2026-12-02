@@ -60,8 +60,7 @@ The maintained line is unpublished and supports finite requests, supplied
 resource graphs and schema inspection. Streaming, schema evaluation,
 acquisition and remaining serialization profiles remain open. Edition
 acceptance does not mean complete feature support. See the
-[Rust scope](../rust/README.md) and
-[development checkpoint](../rust/DEVELOPMENT-STATUS.md).
+[Rust scope](../rust/README.md).
 
 Go and TypeScript and their qualification jobs are legacy, not the maintained
 client. Their package contracts, snapshots and pinned corpora preserve that

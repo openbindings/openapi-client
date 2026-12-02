@@ -21,7 +21,8 @@ const DOC: &str = r#"{"openapi":"3.2.1","servers":[{"url":"https://api.example/v
   "parameters":[
     {"in":"path","name":"id","required":true,"schema":{"type":"string"}},
     {"in":"query","name":"q","schema":{"type":"string"}},
-    {"in":"cookie","name":"theme","schema":{"type":"string"}}],
+    {"in":"cookie","name":"theme","schema":{"type":"string"}},
+    {"in":"header","name":"X-Auth-Token","schema":{"type":"string"}}],
   "get":{"operationId":"get","requestBody":{"content":{"application/octet-stream":{}}}},
   "head":{"operationId":"head"},
   "post":{"operationId":"post","requestBody":{"content":{"application/json":{}}}},
@@ -408,6 +409,7 @@ fn cross_origin_redirect_removes_header_and_cookie_credentials_and_targets_the_l
     let original = request(&document, "post")
         .json(&serde_json::json!({}))
         .header(Header::new("Authorization", "Bearer caller"))
+        .header(Header::new("Proxy-Authorization", "Basic cHJveHk6cHc="))
         .header(Header::sensitive("X-Signature", "signed"))
         .header(Header::new("X-Trace", "trace-1"))
         .prepare()
@@ -416,6 +418,51 @@ fn cross_origin_redirect_removes_header_and_cookie_credentials_and_targets_the_l
     assert_eq!(names(&derived), ["x-trace", "content-type"]);
     let same = next(&original, 308, "/v2");
     assert_eq!(same.headers(), original.headers());
+}
+
+#[test]
+fn a_header_parameter_marked_sensitive_is_removed_on_another_origin() {
+    let document = parse(Limits::default());
+    let marked = request(&document, "head")
+        .sensitive_parameter(ParameterLocation::Header, "X-Auth-Token", &"SECRET")
+        .sensitive_parameter(ParameterLocation::Cookie, "theme", &"dark")
+        .prepare()
+        .unwrap();
+    assert!(marked.headers().iter().all(Header::is_sensitive));
+    assert_eq!(value(&marked, "x-auth-token"), Some(b"SECRET".as_slice()));
+    assert_eq!(
+        names(&next(&marked, 307, "/v2")),
+        ["x-auth-token", "cookie"]
+    );
+    assert!(names(&next(&marked, 307, "https://other.example/v1")).is_empty());
+    // An unmarked declared header parameter is ordinary data and follows.
+    let plain = request(&document, "head")
+        .parameter(ParameterLocation::Header, "X-Auth-Token", &"SECRET")
+        .prepare()
+        .unwrap();
+    assert!(!plain.headers()[0].is_sensitive());
+    assert_eq!(
+        names(&next(&plain, 307, "https://other.example/v1")),
+        ["x-auth-token"]
+    );
+    // A query or path value is part of the target, where no field can carry the mark.
+    for (location, name) in [
+        (ParameterLocation::Query, "q"),
+        (ParameterLocation::Path, "id"),
+    ] {
+        let error = document
+            .operation_id("head")
+            .unwrap()
+            .request()
+            .sensitive_parameter(location, name, &"SECRET")
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::UnsupportedParameter);
+        assert!(matches!(
+            error.context(),
+            Some(DiagnosticContext::Parameter { location: l, name: n, .. }) if *l == location && n == name
+        ));
+    }
 }
 
 #[test]

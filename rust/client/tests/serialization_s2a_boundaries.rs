@@ -143,25 +143,35 @@ fn empty_collections_and_completed_dot_segments_keep_existing_policy() {
             json!({"name":"p","in":if path{"path"}else{"query"},"required":path,"schema":{},"style":style,"explode":false}),
             Limits::default(),
         );
+        let location = if path {
+            ParameterLocation::Path
+        } else {
+            ParameterLocation::Query
+        };
+        // The style and explode are supported, as a nonempty value shows; the
+        // refusal names the empty value, located in the caller's input.
+        assert!(
+            d.operation_id("send")
+                .unwrap()
+                .request()
+                .parameter_exact(location, "p", &exact("[1]"))
+                .prepare()
+                .is_ok()
+        );
         for value in ["[]", "{}"] {
+            let input = exact(value);
             let e = d
                 .operation_id("send")
                 .unwrap()
                 .request()
-                .parameter_exact(
-                    if path {
-                        ParameterLocation::Path
-                    } else {
-                        ParameterLocation::Query
-                    },
-                    "p",
-                    &exact(value),
-                )
+                .parameter_exact(location, "p", &input)
                 .prepare()
                 .unwrap_err();
-            assert_eq!(
-                e.reason(),
-                Some(&DiagnosticReason::UnsupportedStyleCombination)
+            assert_eq!(e.code(), Code::UnsupportedValue);
+            assert_eq!(e.reason(), Some(&DiagnosticReason::UnsupportedStyleValue));
+            assert_eq!(e.source_context(), Some(input.source_context()));
+            assert!(
+                matches!(e.context(), Some(DiagnosticContext::Parameter { name, .. }) if name == "p")
             );
         }
     }

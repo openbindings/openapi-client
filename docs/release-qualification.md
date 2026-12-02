@@ -11,9 +11,9 @@ configuration and code-backed evidence.
 
 Edition acceptance, source landing and local qualification are distinct from
 complete support, stabilization and publication. The
-[development checkpoint](../rust/DEVELOPMENT-STATUS.md) records scope, known
-failures and unfinished qualification. External integration, synthesis and
-consumer migration are not release gates for this client.
+[capability and policy matrix](../rust/client/CAPABILITIES.md) records scope and
+the CI jobs that verify each row. External integration, synthesis and consumer
+migration are not release gates for this client.
 
 ## Retained Rust checks
 

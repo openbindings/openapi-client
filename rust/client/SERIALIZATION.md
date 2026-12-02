@@ -19,8 +19,9 @@ The implemented style profile is:
 Flat `deepObject` requires scalar members. It requires `explode: true` under the
 3.0/3.1 clarification profiles; 3.2 ignores that flag. Space/pipe styles require
 `explode: false` (the default); scalar inputs and nested members refuse. Empty
-parameter collections still require a policy and refuse; empty form collections
-emit nothing. Empty scalar label and matrix fragments are `.` and `;name`.
+parameter collections still require a policy and refuse with `UnsupportedValue`
+and the reason `UnsupportedStyleValue`, located at the value; empty form
+collections emit nothing. Empty scalar label and matrix fragments are `.` and `;name`.
 Completed path segments equal to `.` or `..` still refuse before dispatch.
 
 Nested style values, null conventions, 3.2 `cookie`/`querystring` styles and custom

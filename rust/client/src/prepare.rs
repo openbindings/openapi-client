@@ -1,4 +1,4 @@
-use crate::diagnostics::Code;
+use crate::diagnostics::{Code, CredentialReason};
 use crate::diagnostics::{DiagnosticContext, DiagnosticReason, LimitKind, SelectionKind};
 use crate::exact::{Value, ValueKind};
 use crate::graph::ReferenceKind;
@@ -41,6 +41,8 @@ pub(crate) struct ParameterInput {
     pub name: String,
     /// Owned scalar/array/flat-object value.
     pub value: Value,
+    /// Whether a header parameter's field is sensitive.
+    pub sensitive: bool,
 }
 /// Finite request body with absence distinct from JSON null and empty raw bytes.
 #[derive(Default)]
@@ -2197,9 +2199,11 @@ impl Operation {
                                 .map_err(|e| e.contextual(parameter_context(index, value)))?;
                     }
                 }
-                ParameterLocation::Header => {
-                    headers.push(Header::new(&p.name, scalar.value.as_bytes()))
-                }
+                ParameterLocation::Header => headers.push(if value.sensitive {
+                    Header::sensitive(&p.name, scalar.value.as_bytes())
+                } else {
+                    Header::new(&p.name, scalar.value.as_bytes())
+                }),
                 ParameterLocation::Query => query.extend(scalar.pairs),
                 ParameterLocation::Cookie => cookies.extend(scalar.pairs),
             }
@@ -2239,6 +2243,18 @@ impl Operation {
         target.reserve_exact(path.len());
         append_path_piece(&mut target, &path, cancellation)?;
         drop(path);
+        // A client MUST NOT send content in a TRACE request (RFC 9110 §9.3.8), so a
+        // declaration that requires content cannot be met and supplied content refuses.
+        if self.method() == Method::Trace {
+            if let Some(body) = declarations.body.as_ref().filter(|body| body.required) {
+                return Err(body.declaration.target.error(Code::InvalidDeclaration));
+            }
+            if !matches!(body, AdmittedBody::Absent) {
+                return Err(
+                    Diagnostic::new(Code::InvalidSelection).contextual(DiagnosticContext::Body)
+                );
+            }
+        }
         let (body, body_kind, media) = prepare_body(
             &self.store.graph,
             declarations.body.as_ref(),
@@ -3353,6 +3369,15 @@ fn apply_security(
             .credentials
             .get(scheme_name)
             .ok_or_else(|| scheme.error(Code::MissingCredential))?;
+        // A supplied credential that cannot be sent is not a missing one; name its scheme.
+        let invalid = |reason| {
+            scheme
+                .error(Code::InvalidCredential)
+                .reasoned(DiagnosticReason::Credential(reason))
+                .contextual(DiagnosticContext::Credential {
+                    scheme: scheme_name.to_owned(),
+                })
+        };
         if !credential
             .origins
             .iter()
@@ -3374,7 +3399,7 @@ fn apply_security(
                             .chain(password.chars())
                             .any(char::is_control)
                     {
-                        return Err(scheme.error(Code::MissingCredential));
+                        return Err(invalid(CredentialReason::Malformed));
                     }
                     format!(
                         "Basic {}",
@@ -3389,11 +3414,11 @@ fn apply_security(
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
                     {
-                        return Err(scheme.error(Code::MissingCredential));
+                        return Err(invalid(CredentialReason::Malformed));
                     }
                     format!("Bearer {s}")
                 }
-                ("basic" | "bearer", _) => return Err(scheme.error(Code::MissingCredential)),
+                ("basic" | "bearer", _) => return Err(invalid(CredentialReason::WrongKind)),
                 _ => return Err(scheme.error(Code::UnsupportedSecurity)),
             };
             (ParameterLocation::Header, "Authorization".to_owned(), value)
@@ -3403,7 +3428,7 @@ fn apply_security(
                 .filter(|l| *l != ParameterLocation::Path)
                 .ok_or_else(|| scheme.error(Code::InvalidDeclaration))?;
             let CredentialValue::ApiKey(value) = &credential.value else {
-                return Err(scheme.error(Code::MissingCredential));
+                return Err(invalid(CredentialReason::WrongKind));
             };
             (location, name, value.clone())
         };
@@ -3419,11 +3444,15 @@ fn apply_security(
                 if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
                     return Err(scheme.error(Code::InvalidQuery));
                 }
-                let encoded = uri::encode(&name);
-                if query.iter().any(|(n, _)| n == &encoded) {
+                // Compare decoded names: a content parameter's name is form-urlencoded
+                // (a space is `+`) and a style parameter's keeps its RFC 3986 spelling,
+                // so one name has more than one spelling in the target.
+                if query.iter().any(|(n, _)| {
+                    uri::percent_decode(&n.replace('+', " ")).is_ok_and(|n| n == name)
+                }) {
                     return Err(scheme.error(Code::CredentialCollision));
                 }
-                query.push((encoded, uri::encode(&value)));
+                query.push((uri::encode(&name), uri::encode(&value)));
                 Carrier::Query { name, value }
             }
             // The server reads a cookie's name and value as they are (RFC 6265 §4.1.1),

@@ -79,7 +79,8 @@ operation.request()
 
 Invocation returns immutable evidence. `Outcome::received_2xx_json::<T>()` and
 `received_2xx_json_exact()` accept a complete, uncancelled, error-free received
-2xx JSON response while retaining Unknown or Incomplete upload. `body_json()`
+2xx JSON response while retaining Unknown or Incomplete upload; `received_2xx()`
+applies the same acceptance without reading the body. `body_json()`
 admits JSON independently of status and execution. All three share one lazy
 decode result; typed projection reruns outside the cache lock. The actual
 execution Diagnostic precedes cancellation, which remains independently visible.

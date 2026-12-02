@@ -57,8 +57,7 @@ they do not define every application's success criteria.
 
 A corpus is evidence, not authority. Finite fixtures do not establish full
 edition coverage, a real-host pass or the accuracy of an incomplete API
-description. Known qualification failures remain visible in the
-[development checkpoint](../rust/DEVELOPMENT-STATUS.md).
+description.
 
 Go and TypeScript are legacy implementations, not maintained-product fidelity
 claims. Their corpora and parity checks remain scoped to

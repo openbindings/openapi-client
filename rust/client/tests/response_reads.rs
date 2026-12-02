@@ -340,3 +340,67 @@ fn temporary_outcome_returns_original_preparation_correction_and_retained_bytes(
     assert_eq!(error, invalid);
     assert_eq!(error.source_bytes(), &[255]);
 }
+
+#[test]
+fn a_received_2xx_without_a_body_is_accepted_in_the_same_order() {
+    let empty = |status| {
+        ResponseInput::new(
+            status,
+            vec![],
+            Arc::from([]),
+            BodyState::Complete,
+            Provenance::Wire,
+        )
+    };
+    let accepted = invoke(Some(empty(204)), UploadState::Unknown, false, false);
+    assert_eq!(accepted.received_2xx(), Ok(204));
+    assert_eq!(
+        accepted.received_2xx_json::<()>().unwrap_err().code(),
+        Code::EmptyBody
+    );
+    // The body is not read, so a 2xx that carries one is accepted as well.
+    let created = invoke(Some(input(201, b"{")), UploadState::Unknown, false, false);
+    assert_eq!(created.received_2xx(), Ok(201));
+    // Execution diagnostic, then cancellation, then evidence, then status.
+    let failed = invoke(Some(empty(204)), UploadState::Unknown, true, true);
+    assert_eq!(failed.received_2xx().unwrap_err(), *failed.error().unwrap());
+    let cancelled = invoke(Some(empty(204)), UploadState::Unknown, true, false);
+    assert_eq!(
+        cancelled.received_2xx().unwrap_err().code(),
+        Code::Cancelled
+    );
+    let absent = invoke(None, UploadState::Unknown, false, false);
+    assert_eq!(absent.received_2xx().unwrap_err(), *absent.error().unwrap());
+    let status = invoke(Some(empty(404)), UploadState::Unknown, false, false);
+    let error = status.received_2xx().unwrap_err();
+    assert_eq!(error.code(), Code::HttpStatus);
+    assert!(error.to_string().contains("404"));
+}
+
+#[test]
+fn a_header_is_found_by_name_without_regard_to_case() {
+    let out = invoke(
+        Some(ResponseInput::new(
+            200,
+            vec![
+                Header::new("X-Next-Cursor", "c2"),
+                Header::new("x-next-cursor", "c3"),
+                Header::new("Content-Type", "application/json"),
+            ],
+            Arc::from(b"{}".as_slice()),
+            BodyState::Complete,
+            Provenance::Wire,
+        )),
+        UploadState::Unknown,
+        false,
+        false,
+    );
+    assert_eq!(out.header("x-next-CURSOR"), Some(b"c2".as_slice()));
+    assert_eq!(
+        out.header("content-type"),
+        Some(b"application/json".as_slice())
+    );
+    assert_eq!(out.header("etag"), None);
+    let absent = invoke(None, UploadState::Unknown, false, false);
+    assert_eq!(absent.header("content-type"), None);
+}

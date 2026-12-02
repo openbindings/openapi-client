@@ -25,10 +25,14 @@ fn named(field: &Header, name: &str) -> bool {
     field.name().eq_ignore_ascii_case(name)
 }
 // Credential-bearing fields: lines applied from a supplied Credential and lines
-// the caller marked sensitive, every Authorization field, whose value consists of
-// credentials (RFC 9110 §11.6.2), and every Cookie field.
+// the caller marked sensitive, every Authorization and Proxy-Authorization field,
+// whose values consist of credentials (RFC 9110 §11.6.2 and §11.7.2), and every
+// Cookie field.
 fn carries_credentials(field: &Header) -> bool {
-    field.is_sensitive() || named(field, "authorization") || named(field, "cookie")
+    field.is_sensitive()
+        || named(field, "authorization")
+        || named(field, "proxy-authorization")
+        || named(field, "cookie")
 }
 
 impl PreparedRequest {
@@ -53,8 +57,9 @@ impl PreparedRequest {
     /// carries it. On the same origin (scheme, host and effective port, compared as
     /// credential origins are) the request keeps its header fields, credentials
     /// among them. On another origin it loses every credential applied in a header
-    /// or a cookie, together with every sensitive, `Authorization` and `Cookie`
-    /// field. Prepare a new request to send a credential to another origin.
+    /// or a cookie, together with every sensitive, `Authorization`,
+    /// `Proxy-Authorization` and `Cookie` field. Prepare a new request to send a
+    /// credential to another origin.
     /// [`credential_schemes`](Self::credential_schemes) on the derived request lists
     /// only the credentials it still carries.
     ///
