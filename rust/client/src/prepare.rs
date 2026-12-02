@@ -411,13 +411,20 @@ pub struct SecurityRequirement {
     /// Normalized security mechanism; credentials remain separate per-call inputs.
     pub scheme: SecurityScheme,
 }
-/// One effective security alternative; an empty requirement list permits anonymous calls.
+/// One effective security alternative. With no requirements and no undefined schemes,
+/// it permits anonymous calls.
 #[derive(Clone, Debug)]
 pub struct SecurityAlternative {
     /// Original requirement object.
     pub authored: Value,
-    /// All these schemes apply together.
+    /// All these declared schemes apply together.
     pub requirements: Vec<SecurityRequirement>,
+    /// Names, in authored order, that correspond to no declared security scheme.
+    /// OpenAPI requires each name to correspond to one, so any entry here makes this
+    /// alternative unusable: preparing a request that elects it refuses with
+    /// `UndefinedSecurityScheme`, and `requirements` lists only its declared schemes.
+    /// Other alternatives are unaffected.
+    pub undefined_schemes: Vec<String>,
 }
 /// Common effective declarations for an explorer or dynamic caller.
 #[derive(Clone, Debug)]
@@ -1377,11 +1384,19 @@ impl Operation {
         {
             work.entry(&authored)?;
             let mut requirements = vec![];
+            let mut undefined_schemes = vec![];
             for (name, scopes_source) in authored
                 .members()
                 .ok_or_else(|| authored.error(Code::InvalidDeclaration))?
             {
-                let declared = security_source(&self.store.graph, &root, name, &scopes_source)?;
+                // A name that corresponds to no declared scheme makes only this
+                // alternative unusable; the others are described as declared.
+                let Some(declared) =
+                    security_source(&self.store.graph, &root, name, &scopes_source)?
+                else {
+                    undefined_schemes.push(work.text(&authored, name)?);
+                    continue;
+                };
                 let declaration =
                     work.resolve(&self.store.graph, &declared, ReferenceKind::SecurityScheme)?;
                 let scheme = describe_security(&declaration.target, edition, work)?;
@@ -1419,18 +1434,21 @@ impl Operation {
             alternatives.push(SecurityAlternative {
                 authored,
                 requirements,
+                undefined_schemes,
             });
         }
         Ok(alternatives)
     }
 }
 
+/// The scheme a requirement names, or `None` when the name corresponds to no declared
+/// scheme. OpenAPI 3.2 reads such a name as a URI reference instead.
 fn security_source(
     graph: &crate::graph::Graph,
     root: &Value,
     name: &str,
     requirement: &Value,
-) -> Result<Value, Diagnostic> {
+) -> Result<Option<Value>, Diagnostic> {
     let schemes = if Edition::detect(root)? == Edition::Swagger20 {
         root.get("securityDefinitions")
     } else {
@@ -1438,7 +1456,7 @@ fn security_source(
             .and_then(|v| v.get("securitySchemes"))
     };
     if let Some(scheme) = schemes.and_then(|v| v.get(name)) {
-        return Ok(scheme);
+        return Ok(Some(scheme));
     }
     if Edition::detect(root)? == Edition::OpenApi32 {
         return graph
@@ -1448,11 +1466,9 @@ fn security_source(
                 ReferenceKind::SecurityScheme,
                 Edition::OpenApi32,
             )
-            .map(|(value, _)| value);
+            .map(|(value, _)| Some(value));
     }
-    Err(requirement
-        .error(Code::InvalidDeclaration)
-        .reasoned(DiagnosticReason::UndefinedSecurityScheme))
+    Ok(None)
 }
 fn string_value(source: &Value, key: &str) -> Result<Value, Diagnostic> {
     source
@@ -3303,7 +3319,13 @@ fn apply_security(
         if scopes.kind() != ValueKind::Array {
             return Err(scopes.error(Code::InvalidDeclaration));
         }
-        let source = security_source(graph, root, scheme_name, &scopes)?;
+        // Each name must correspond to a declared scheme (OAS 3.1.2 §4.8.30), so an
+        // alternative naming another cannot be elected.
+        let source = security_source(graph, root, scheme_name, &scopes)?.ok_or_else(|| {
+            scopes
+                .error(Code::InvalidDeclaration)
+                .reasoned(DiagnosticReason::UndefinedSecurityScheme)
+        })?;
         let scheme = work
             .resolve(graph, &source, ReferenceKind::SecurityScheme)?
             .target;

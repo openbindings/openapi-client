@@ -36,6 +36,9 @@ fn main() -> Result<(), support::Error> {
         }
         for (i, s) in d.security.iter().enumerate() {
             println!("security alternative {i}:");
+            if !s.undefined_schemes.is_empty() {
+                println!("unusable, undefined schemes={:?}", s.undefined_schemes);
+            }
             for r in &s.requirements {
                 println!(
                     "scheme={} mechanism={:?} scopes={:?}",

@@ -58,7 +58,9 @@ choices, which `describe()` leaves out because operations usually inherit one
 list: for OpenAPI 3.x, `inspect().servers` is the declaration they share, so a
 caller can build each distinct list once. `inspect()` exposes authored data.
 Descriptions can retain unsupported declarations; they do not guarantee a call
-can be prepared. See [graphs](GRAPH.md) and [schemas](SCHEMAS.md).
+can be prepared. A security alternative naming a scheme the document does not declare
+lists that name in `undefined_schemes` and cannot be elected; the operation and
+its other alternatives stay usable. See [graphs](GRAPH.md) and [schemas](SCHEMAS.md).
 
 ## 3. Build and send natively
 
