@@ -2,6 +2,7 @@
 //! scalar/key policy, bounded graph expansion, and original-source mappings.
 use crate::diagnostics::{Code, DiagnosticReason, LimitKind, Location, YamlReason};
 use crate::exact::Value;
+use crate::graph::YamlKeys;
 use crate::source::{AuthoredEntry, PendingMap};
 use crate::source::{SourceContext, SourceOrigin};
 use crate::{Cancellation, Diagnostic, Limits};
@@ -67,6 +68,7 @@ pub(crate) fn parse(
     source: &str,
     context: SourceContext,
     limits: Limits,
+    keys: YamlKeys,
     cancellation: &Cancellation,
 ) -> Result<Value, Diagnostic> {
     let options = granit_parser::options! {
@@ -77,6 +79,9 @@ pub(crate) fn parse(
     let mut nodes: Vec<Node> = vec![];
     let mut stack: Vec<Frame> = vec![];
     let mut anchors = HashMap::new();
+    // With YamlKeys::ScalarText, the text of each scalar that resolved to anything but a
+    // string, by node, so that a key reads as its text whether written there or aliased.
+    let mut texts: HashMap<usize, String> = HashMap::new();
     let mut documents = 0;
     let mut root = None;
     for event in Parser::new_from_str_with_options(source, options) {
@@ -131,6 +136,7 @@ pub(crate) fn parse(
                 context,
             ));
         }
+        let mut text = None;
         let (kind, anchor, container) = match event {
             Event::Scalar(value, style, anchor, tag) => {
                 let scalar = scalar(&value, style, tag.as_deref(), &limits).map_err(|e| {
@@ -149,6 +155,9 @@ pub(crate) fn parse(
                         ),
                     }
                 })?;
+                if keys == YamlKeys::ScalarText && !matches!(scalar, Scalar::String(_)) {
+                    text = Some(value.to_string());
+                }
                 (Kind::Scalar(scalar), anchor, false)
             }
             Event::SequenceStart(_, anchor, tag) => {
@@ -180,6 +189,9 @@ pub(crate) fn parse(
             ));
         }
         let id = nodes.len();
+        if let Some(text) = text {
+            texts.insert(id, text);
+        }
         nodes.push(Node {
             span: range.clone(),
             kind,
@@ -189,8 +201,9 @@ pub(crate) fn parse(
         }
         if let Some(frame) = stack.last_mut() {
             if matches!(nodes[frame.id].kind, Kind::Mapping(_)) && frame.key.is_none() {
-                // Aliased string keys retain their semantic identity; composite/non-string
-                // keys are refused, including implicit bool/int/null keys.
+                // Aliased string keys retain their semantic identity; composite keys are
+                // refused, and so are implicit bool/int/null keys unless the caller chose to
+                // read scalar keys as their text.
                 let mut key_id = id;
                 let mut steps = 0;
                 while let Kind::Alias(target) = nodes[key_id].kind {
@@ -206,8 +219,10 @@ pub(crate) fn parse(
                     }
                     key_id = target;
                 }
-                let Kind::Scalar(Scalar::String(key)) = &nodes[key_id].kind else {
-                    return Err(refusal(YamlReason::NonStringKey, &range, context));
+                let key = match (&nodes[key_id].kind, texts.get(&key_id)) {
+                    (Kind::Scalar(Scalar::String(key)), _) => key.clone(),
+                    (Kind::Scalar(_), Some(text)) => text.clone(),
+                    _ => return Err(refusal(YamlReason::NonStringKey, &range, context)),
                 };
                 if let Some(previous) = frame.keys.insert(key.clone(), range.clone()) {
                     let mut error = at(Code::DuplicateMember, &range, context);
@@ -218,7 +233,7 @@ pub(crate) fn parse(
                     });
                     return Err(error);
                 }
-                frame.key = Some((key.clone(), range.clone()));
+                frame.key = Some((key, range.clone()));
             } else {
                 match &mut nodes[frame.id].kind {
                     Kind::Sequence(children) => children.push(id),

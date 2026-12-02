@@ -1,5 +1,14 @@
 # Unreleased (0.0.0)
 
+- Add `graph::YamlKeys` and `ResourceInput::yaml_keys`. With
+  `YamlKeys::ScalarText` every scalar mapping key of a YAML resource is read as
+  its text, so a hand-written `200:` response key is the member `"200"` rather
+  than a refusal, and `0x1F` stays `"0x1F"` rather than becoming 31. Composite
+  keys and tags outside the JSON-compatible set still refuse, values keep their
+  Core-schema resolution, and keys that read alike, such as `200` and `'200'`,
+  are one key repeated. The default, `YamlKeys::Strings`, keeps refusing
+  non-string keys, and `Document::parse` uses it. JSON is unaffected.
+
 - Add `PreparedRequest::credential_schemes`, the names of the security schemes
   whose credentials a prepared request carries, in ascending order. A host
   could tell header credentials by their sensitive mark, but not a query API
