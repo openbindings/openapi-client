@@ -47,6 +47,8 @@ pub struct RequestBuilder {
     server: Option<(usize, usize)>,
     media: Option<(String, usize)>,
     base_url: Option<(String, usize)>,
+    default_server: Option<(usize, usize)>,
+    default_base_url: Option<(String, usize)>,
     security: Option<(usize, usize)>,
     variables: Vec<Variable>,
     credentials: Vec<CredentialDraft>,
@@ -78,6 +80,8 @@ impl Operation {
             server: None,
             media: None,
             base_url: None,
+            default_server: None,
+            default_base_url: None,
             security: None,
             variables: vec![],
             credentials: vec![],
@@ -117,6 +121,7 @@ impl RequestBuilder {
             self.body = None;
             self.media = None;
             self.base_url = None;
+            self.default_base_url = None;
             self.owners.clear();
             self.sources.clear();
         }
@@ -606,36 +611,55 @@ impl RequestBuilder {
     }
     /// Elect the authored server index.
     pub fn server(self, index: usize) -> Self {
-        self.scalar_selection(index, SelectionKind::Server)
+        self.scalar_selection(index, SelectionKind::Server, false)
     }
     /// Elect the authored security alternative index.
     pub fn security(self, index: usize) -> Self {
-        self.scalar_selection(index, SelectionKind::Security)
+        self.scalar_selection(index, SelectionKind::Security, false)
     }
     /// Elect a concrete request media type.
     pub fn media(self, value: impl AsRef<str>) -> Self {
-        self.text_selection(value.as_ref(), SelectionKind::Media)
+        self.text_selection(value.as_ref(), SelectionKind::Media, false)
     }
     /// Replace the operation's effective servers with one absolute `http` or `https`
     /// base URL that has no userinfo, query or fragment. The operation path is appended
     /// to it as to an elected server, and every origin check uses it. It leaves no
     /// server to elect, so `server` and `server_variable` refuse alongside it.
     pub fn base_url(self, url: impl AsRef<str>) -> Self {
-        self.text_selection(url.as_ref(), SelectionKind::BaseUrl)
+        self.text_selection(url.as_ref(), SelectionKind::BaseUrl, false)
     }
-    fn text_selection(mut self, value: &str, kind: SelectionKind) -> Self {
+    /// Elect the authored server index, as [`server`](Self::server) does, unless this
+    /// request makes its own election with `server` or `base_url`. A transport applies
+    /// a default it was configured with this way, as the native companion's
+    /// `ClientBuilder::server` does. The index applies to this operation's effective
+    /// servers; one it does not have refuses with [`Code::InvalidSelection`], and
+    /// `server_variable` values apply to the server it elects.
+    pub fn default_server(self, index: usize) -> Self {
+        self.scalar_selection(index, SelectionKind::Server, true)
+    }
+    /// Use this base URL, as [`base_url`](Self::base_url) does, unless this request
+    /// makes its own election with `server` or `base_url`. A transport applies a default
+    /// it was configured with this way, as the native companion's
+    /// `ClientBuilder::base_url` does.
+    pub fn default_base_url(self, url: impl AsRef<str>) -> Self {
+        self.text_selection(url.as_ref(), SelectionKind::BaseUrl, true)
+    }
+    fn text_slot(&mut self, kind: SelectionKind, default: bool) -> &mut Option<(String, usize)> {
+        match (kind, default) {
+            (SelectionKind::Media, false) => &mut self.media,
+            (SelectionKind::BaseUrl, false) => &mut self.base_url,
+            (SelectionKind::BaseUrl, true) => &mut self.default_base_url,
+            _ => unreachable!(),
+        }
+    }
+    fn text_selection(mut self, value: &str, kind: SelectionKind, default: bool) -> Self {
         if self.failure.is_some() {
             return self;
         }
         let event = self.event();
-        let existing = match kind {
-            SelectionKind::Media => &self.media,
-            SelectionKind::BaseUrl => &self.base_url,
-            _ => unreachable!(),
-        };
-        if let Some((_, first)) = existing {
+        if let Some(first) = self.text_slot(kind, default).as_ref().map(|v| v.1) {
             self.latch(
-                self.duplicate(*first, event)
+                self.duplicate(first, event)
                     .contextual(DiagnosticContext::Selection {
                         kind,
                         index: None,
@@ -643,26 +667,24 @@ impl RequestBuilder {
                     }),
             );
         } else if self.guard() && self.bytes(value.len()) {
-            let value = Some((value.to_owned(), event));
-            match kind {
-                SelectionKind::Media => self.media = value,
-                SelectionKind::BaseUrl => self.base_url = value,
-                _ => unreachable!(),
-            }
+            *self.text_slot(kind, default) = Some((value.to_owned(), event));
         }
         self
     }
-    fn scalar_selection(mut self, value: usize, kind: SelectionKind) -> Self {
+    fn scalar_slot(&mut self, kind: SelectionKind, default: bool) -> &mut Option<(usize, usize)> {
+        match (kind, default) {
+            (SelectionKind::Server, false) => &mut self.server,
+            (SelectionKind::Server, true) => &mut self.default_server,
+            (SelectionKind::Security, false) => &mut self.security,
+            _ => unreachable!(),
+        }
+    }
+    fn scalar_selection(mut self, value: usize, kind: SelectionKind, default: bool) -> Self {
         if self.failure.is_some() {
             return self;
         }
         let event = self.event();
-        let existing = match kind {
-            SelectionKind::Server => self.server,
-            SelectionKind::Security => self.security,
-            _ => unreachable!(),
-        };
-        if let Some((_, first)) = existing {
+        if let Some((_, first)) = *self.scalar_slot(kind, default) {
             self.latch(
                 self.duplicate(first, event)
                     .contextual(DiagnosticContext::Selection {
@@ -672,11 +694,7 @@ impl RequestBuilder {
                     }),
             );
         } else if self.guard() {
-            match kind {
-                SelectionKind::Server => self.server = Some((value, event)),
-                SelectionKind::Security => self.security = Some((value, event)),
-                _ => unreachable!(),
-            }
+            *self.scalar_slot(kind, default) = Some((value, event));
         }
         self
     }
@@ -798,10 +816,16 @@ impl RequestBuilder {
             });
         }
         input.body = self.body.map_or(Body::Absent, |v| v.0);
-        input.selection.server = self.server.map(|v| v.0);
+        // The defaults stand in for a server election this request does not make.
+        let (server, base_url) = if self.server.is_some() || self.base_url.is_some() {
+            (self.server, self.base_url)
+        } else {
+            (self.default_server, self.default_base_url)
+        };
+        input.selection.server = server.map(|v| v.0);
         input.selection.security = self.security.map(|v| v.0);
         input.selection.media = self.media.map(|v| v.0);
-        input.selection.base_url = self.base_url.map(|v| v.0);
+        input.selection.base_url = base_url.map(|v| v.0);
         for v in self.variables {
             input.selection.variables.insert(v.key, v.value);
         }

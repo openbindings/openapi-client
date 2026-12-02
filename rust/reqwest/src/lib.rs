@@ -51,28 +51,39 @@ const FORBIDDEN: &[&str] = &[
 pub struct Client {
     inner: reqwest::Client,
     credentials: Arc<[(String, Credential)]>,
+    server: Option<DefaultServer>,
     capabilities: Arc<HostCapabilities>,
 }
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
             .field("configured_credentials", &self.credentials.len())
+            .field("default_server", &self.server.is_some())
             .finish_non_exhaustive()
     }
 }
 
+/// The server election a client applies to a request that makes none of its own.
+#[derive(Clone)]
+enum DefaultServer {
+    Index(usize),
+    BaseUrl(Arc<str>),
+}
+
 /// Configure deadlines, explicit trust roots, origin-scoped core credentials, a
-/// default User-Agent and explicit proxies. The backend restrictions cannot be
-/// disabled through this builder.
+/// default server or base URL, a default User-Agent and explicit proxies. The
+/// backend restrictions cannot be disabled through this builder.
 pub struct ClientBuilder {
     inner: reqwest::ClientBuilder,
     credentials: Vec<(String, Credential)>,
+    server: Option<DefaultServer>,
     refusal: Option<Diagnostic>,
 }
 impl fmt::Debug for ClientBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientBuilder")
             .field("configured_credentials", &self.credentials.len())
+            .field("default_server", &self.server.is_some())
             .field("refused", &self.refusal.is_some())
             .finish_non_exhaustive()
     }
@@ -82,6 +93,30 @@ impl ClientBuilder {
     /// its allowed origins. Duplicate entries cause core duplicate refusal.
     pub fn credential(mut self, scheme: impl Into<String>, credential: Credential) -> Self {
         self.credentials.push((scheme.into(), credential));
+        self
+    }
+
+    /// Elect this authored server index for every request that makes no server
+    /// election of its own with `RequestBuilder::server` or `RequestBuilder::base_url`;
+    /// the request's own election takes precedence. The index applies to each
+    /// operation's effective servers, so an operation without it refuses with
+    /// [`Code::InvalidSelection`], and a request's `server_variable` values apply to
+    /// the server it elects. A later `server` or `base_url` call replaces this one.
+    /// By default a request with several usable servers must elect one.
+    pub fn server(mut self, index: usize) -> Self {
+        self.server = Some(DefaultServer::Index(index));
+        self
+    }
+
+    /// Send every request that makes no server election of its own to this base URL,
+    /// as `RequestBuilder::base_url` does: an absolute `http` or `https` URL without
+    /// userinfo, query or fragment, which replaces the operation's effective servers
+    /// and which every origin check uses. The request's own `server` or `base_url`
+    /// election takes precedence. Preparation checks the URL, so an unusable one
+    /// refuses each request that uses it. A later `server` or `base_url` call replaces
+    /// this one.
+    pub fn base_url(mut self, url: impl AsRef<str>) -> Self {
+        self.server = Some(DefaultServer::BaseUrl(Arc::from(url.as_ref())));
         self
     }
 
@@ -161,6 +196,7 @@ impl ClientBuilder {
                 Diagnostic::from(dynamic_openapi_client::diagnostics::HostRefusal::Configuration)
             })?,
             credentials: self.credentials.into(),
+            server: self.server,
             capabilities: Arc::new(capabilities()),
         })
     }
@@ -196,18 +232,26 @@ impl Client {
         ClientBuilder {
             inner,
             credentials: Vec::new(),
+            server: None,
             refusal: None,
         }
     }
 
     /// Consume a checked builder, applying configured scoped credentials once before
-    /// preparation. Per-call/default duplicates refuse rather than overriding.
-    /// Preparation and I/O share the builder's cancellation token. Preparation
-    /// failure returns a non-dispatched Outcome with the actual corrective diagnostic.
+    /// preparation, then the configured default server or base URL. Per-call/default
+    /// credential duplicates refuse rather than overriding; the request's own server
+    /// election overrides the default server. Preparation and I/O share the builder's
+    /// cancellation token. Preparation failure returns a non-dispatched Outcome with
+    /// the actual corrective diagnostic.
     pub async fn send(&self, mut request: RequestBuilder) -> Outcome {
         for (scheme, credential) in self.credentials.iter() {
             request = request.credential(scheme.as_str(), credential.clone());
         }
+        request = match &self.server {
+            Some(DefaultServer::Index(index)) => request.default_server(*index),
+            Some(DefaultServer::BaseUrl(url)) => request.default_base_url(url),
+            None => request,
+        };
         let (prepared, cancellation) = dynamic_openapi_client::advanced::prepare(request);
         match prepared {
             Ok(prepared) => advanced::execute(self, &prepared, cancellation).await,

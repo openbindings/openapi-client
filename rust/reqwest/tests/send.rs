@@ -142,6 +142,96 @@ async fn defaults_apply_once_and_refuse_duplicates_and_collisions() {
 }
 
 #[tokio::test]
+async fn a_default_server_or_base_url_applies_unless_the_request_elects_its_own() {
+    // Uppercase hosts force native preflight refusal after preparation succeeds, so
+    // HostCapability shows preparation accepted the server election.
+    let doc = Document::parse(
+        r#"{
+        "openapi":"3.1.0",
+        "servers":[{"url":"https://EXAMPLE.test/a"},{"url":"https://EXAMPLE.test/b"}],
+        "paths":{"/items":{"get":{"operationId":"list"}},
+          "/one":{"get":{"operationId":"one","servers":[{"url":"https://EXAMPLE.test/c"}]}}}
+    }"#,
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let list = doc.operation_id("list").unwrap();
+    let one = doc.operation_id("one").unwrap();
+    let code = |out: Outcome| {
+        assert_eq!(out.dispatch(), DispatchEvidence::NotDispatched);
+        out.error().unwrap().code()
+    };
+    let plain = Client::builder().build().unwrap();
+    assert_eq!(
+        code(plain.send(list.request()).await),
+        Code::AmbiguousSelection
+    );
+    let by_index = Client::builder().server(1).build().unwrap();
+    assert_eq!(
+        code(by_index.send(list.request()).await),
+        Code::HostCapability
+    );
+    assert_eq!(
+        code(by_index.send(list.request().server(0)).await),
+        Code::HostCapability
+    );
+    // The index applies to each operation's own servers; `one` has a single server.
+    let error = by_index.send(one.request()).await;
+    assert_eq!(error.error().unwrap().code(), Code::InvalidSelection);
+    assert!(matches!(
+        error.error().unwrap().context(),
+        Some(DiagnosticContext::Selection { index: Some(1), .. })
+    ));
+    assert_eq!(
+        code(by_index.send(one.request().server(0)).await),
+        Code::HostCapability
+    );
+    // A base URL replaces the servers and is the origin credentials are checked against.
+    let doc_with_key = document();
+    let create = || {
+        doc_with_key
+            .operation_id("create")
+            .unwrap()
+            .request()
+            .parameter(ParameterLocation::Path, "id", &"x")
+    };
+    let elsewhere = Client::builder()
+        .credential("token", credential())
+        .base_url("https://elsewhere.test")
+        .build()
+        .unwrap();
+    assert_eq!(code(elsewhere.send(create()).await), Code::CredentialOrigin);
+    // The request's own base URL takes precedence over the client's.
+    assert_eq!(
+        code(
+            elsewhere
+                .send(create().base_url("https://EXAMPLE.test"))
+                .await
+        ),
+        Code::HostCapability
+    );
+    // A later call replaces an earlier one, and an unusable base URL refuses.
+    let replaced = Client::builder()
+        .base_url("https://elsewhere.test")
+        .server(0)
+        .build()
+        .unwrap();
+    assert_eq!(
+        code(replaced.send(list.request()).await),
+        Code::HostCapability
+    );
+    let unusable = Client::builder()
+        .base_url("https://elsewhere.test/?q")
+        .build()
+        .unwrap();
+    assert_eq!(
+        code(unusable.send(list.request()).await),
+        Code::InvalidDestination
+    );
+}
+
+#[tokio::test]
 async fn advanced_execution_does_not_reapply_defaults() {
     let doc = document();
     let prepared = doc

@@ -98,9 +98,11 @@ To call a deployment the document does not list, such as staging, replace the
 effective servers with `.base_url("https://staging.example/v2")`: one absolute
 `http` or `https` URL without userinfo, query or fragment. The operation path is
 appended to it, credential origins and redirects are checked against it, and
-`.server` or `.server_variable` alongside it refuse.
-Configure shared credentials, deadlines, TLS roots, a default User-Agent and an
-explicit proxy in the [native companion](../reqwest/README.md). A prepared
+`.server` or `.server_variable` alongside it refuse. `.default_server(index)` and
+`.default_base_url(url)` elect the same way only when the request makes no `.server`
+or `.base_url` election of its own, so a transport can apply one default to every call.
+Configure shared credentials, a default server or base URL, deadlines, TLS roots, a
+default User-Agent and an explicit proxy in the [native companion](../reqwest/README.md). A prepared
 request's `credential_schemes()` names the schemes whose credentials it carries.
 For named forms and finite uploads, use [forms](FORMS.md). Custom transports use
 the [host reference](HOSTS.md).

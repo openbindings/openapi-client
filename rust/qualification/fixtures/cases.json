@@ -1416,13 +1416,12 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"color\",\"in\":\"cookie\",\"style\":\"form\",\"explode\":false,\"schema\":{}}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "target": "https://api.example/v1/items",
-        "headers": [
-          [
-            "Cookie",
-            "color=blue,black"
-          ]
-        ]
+        "error": "InvalidHeader",
+        "location": {
+          "start": 0,
+          "end": 16,
+          "pointer": ""
+        }
       },
       "path": "/items",
       "parameters": [
@@ -1464,13 +1463,12 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"color\",\"in\":\"cookie\",\"style\":\"form\",\"explode\":false,\"schema\":{}}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "target": "https://api.example/v1/items",
-        "headers": [
-          [
-            "Cookie",
-            "color=R,100,G,200"
-          ]
-        ]
+        "error": "InvalidHeader",
+        "location": {
+          "start": 0,
+          "end": 17,
+          "pointer": ""
+        }
       },
       "path": "/items",
       "parameters": [
@@ -1566,7 +1564,12 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items/{q}\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"path\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue"
+        "error": "MissingInput",
+        "location": {
+          "start": 220,
+          "end": 272,
+          "pointer": "/paths/~1items~1{q}/get/parameters/0"
+        }
       },
       "path": "/items/{q}",
       "parameters": [
@@ -1584,11 +1587,11 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items/{q}\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"path\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue",
+        "error": "MissingInput",
         "location": {
-          "start": 0,
-          "end": 2,
-          "pointer": ""
+          "start": 220,
+          "end": 272,
+          "pointer": "/paths/~1items~1{q}/get/parameters/0"
         }
       },
       "path": "/items/{q}",
@@ -1690,7 +1693,12 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"query\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue"
+        "error": "MissingInput",
+        "location": {
+          "start": 216,
+          "end": 269,
+          "pointer": "/paths/~1items/get/parameters/0"
+        }
       },
       "path": "/items",
       "parameters": [
@@ -1708,11 +1716,11 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"query\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue",
+        "error": "MissingInput",
         "location": {
-          "start": 0,
-          "end": 2,
-          "pointer": ""
+          "start": 216,
+          "end": 269,
+          "pointer": "/paths/~1items/get/parameters/0"
         }
       },
       "path": "/items",
@@ -1832,7 +1840,12 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"header\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue"
+        "error": "MissingInput",
+        "location": {
+          "start": 216,
+          "end": 270,
+          "pointer": "/paths/~1items/get/parameters/0"
+        }
       },
       "path": "/items",
       "parameters": [
@@ -1850,11 +1863,11 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"header\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue",
+        "error": "MissingInput",
         "location": {
-          "start": 0,
-          "end": 2,
-          "pointer": ""
+          "start": 216,
+          "end": 270,
+          "pointer": "/paths/~1items/get/parameters/0"
         }
       },
       "path": "/items",
@@ -1974,7 +1987,12 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"cookie\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue"
+        "error": "MissingInput",
+        "location": {
+          "start": 216,
+          "end": 270,
+          "pointer": "/paths/~1items/get/parameters/0"
+        }
       },
       "path": "/items",
       "parameters": [
@@ -1992,11 +2010,11 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"q\",\"in\":\"cookie\",\"schema\":{},\"required\":true}]}}}}",
       "authority": "OAS3.1.2 §4.8.12, Appendices B–E",
       "expected": {
-        "error": "UnsupportedValue",
+        "error": "MissingInput",
         "location": {
-          "start": 0,
-          "end": 2,
-          "pointer": ""
+          "start": 216,
+          "end": 270,
+          "pointer": "/paths/~1items/get/parameters/0"
         }
       },
       "path": "/items",

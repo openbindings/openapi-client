@@ -381,10 +381,6 @@ fn cross_origin_redirect_removes_header_and_cookie_credentials_and_targets_the_l
     // The step removes what the request carries; the Location is the server's.
     for (location, target) in [
         (
-            "https://other.example/v1/items/alpha?q=x&api_key=KEY",
-            "https://other.example/v1/items/alpha?q=x&api_key=KEY",
-        ),
-        (
             "https://other.example/files?api_key=OTHER",
             "https://other.example/files?api_key=OTHER",
         ),
@@ -418,6 +414,69 @@ fn cross_origin_redirect_removes_header_and_cookie_credentials_and_targets_the_l
     assert_eq!(names(&derived), ["x-trace", "content-type"]);
     let same = next(&original, 308, "/v2");
     assert_eq!(same.headers(), original.headers());
+}
+
+/// The scheme named by a credential-origin refusal.
+fn credential_refusal(error: &Diagnostic, scheme: &str) {
+    assert_eq!(error.code(), Code::CredentialOrigin);
+    assert!(
+        matches!(error.context(), Some(DiagnosticContext::Credential { scheme: s }) if s == scheme)
+    );
+    let display = format!("{error} {error:?}");
+    assert!(!display.contains("KEY"), "{display}");
+}
+
+#[test]
+fn a_location_that_repeats_a_query_credential_outside_its_grant_is_refused() {
+    let document = parse(Limits::default());
+    let original = secured(&document);
+    // The key is granted to https://api.example alone. A Location that repeats it
+    // for another origin would send it there, so the step derives nothing.
+    for location in [
+        "https://other.example/v1/items/alpha?q=x&api_key=KEY",
+        "https://other.example/v1?api%5Fkey=%4BEY",
+        "//cdn.example/blob?api_key=KEY",
+        "https://api.example:8443/v1?api_key=KEY",
+    ] {
+        let error = follow(&original, 307, location).unwrap_err();
+        credential_refusal(&error, "key");
+    }
+    // The 3xx stays the final outcome, and it can still be read.
+    let outcome = respond(
+        &original,
+        response(
+            307,
+            vec![Header::new(
+                "Location",
+                "https://other.example/v1?api_key=KEY",
+            )],
+        ),
+    );
+    assert!(original.follow_redirect(&outcome).is_err());
+    assert_eq!(outcome.status(), Some(307));
+    assert!(outcome.error().is_none());
+    assert_eq!(
+        outcome.header("location"),
+        Some(b"https://other.example/v1?api_key=KEY".as_slice())
+    );
+    // A grant that names the other origin lets the key follow there, while the
+    // header and cookie credentials still stay behind.
+    let granted = || vec![ORIGIN.to_owned(), "https://OTHER.example:443".to_owned()];
+    let wider = request(&document, "secured")
+        .json(&serde_json::json!({"a": 1}))
+        .credential("bearer", Credential::bearer("TOKEN", granted()))
+        .credential("key", Credential::api_key("KEY", granted()))
+        .credential("session", Credential::api_key("SESSION", granted()))
+        .credential("header", Credential::api_key("HEADER-KEY", granted()))
+        .prepare()
+        .unwrap();
+    let derived = next(&wider, 307, "https://other.example/v1?api_key=KEY");
+    assert_eq!(derived.target(), "https://other.example/v1?api_key=KEY");
+    assert_eq!(derived.credential_schemes(), ["key"]);
+    assert_eq!(names(&derived), ["content-type"]);
+    // A second hop applies the same grant.
+    let error = follow(&derived, 307, "https://third.example/?api_key=KEY").unwrap_err();
+    credential_refusal(&error, "key");
 }
 
 #[test]
@@ -509,6 +568,9 @@ fn serializing_a_redirect_does_not_widen_the_original_origin_grant() {
     assert_eq!(value(&derived, "authorization"), None);
     assert_eq!(value(&derived, "x-api-key"), None);
     assert_eq!(value(&derived, "cookie"), None);
+    // The grant names the prepared spelling, so the query key cannot follow either.
+    let error = follow(&original, 307, "/next?api_key=KEY").unwrap_err();
+    credential_refusal(&error, "key");
 }
 
 #[test]
@@ -532,18 +594,16 @@ fn derived_requests_list_only_the_credentials_they_still_carry() {
         let derived = next(&original, 307, location);
         assert_eq!(derived.credential_schemes(), schemes, "{location}");
     }
-    // Another origin loses header and cookie credentials. A Location that repeats
-    // the query key sends it there, and the list says so.
-    for (location, schemes) in [
-        (
-            "https://other.example/v1?q=x&api_key=KEY",
-            ["key"].as_slice(),
-        ),
-        ("https://other.example/v1?q=x", &[]),
-        ("https://api.example:8443/v1?api_key=KEY", &["key"]),
+    // Another origin loses header and cookie credentials, and a Location there
+    // that repeats the query key is refused rather than followed.
+    let derived = next(&original, 307, "https://other.example/v1?q=x");
+    assert!(derived.credential_schemes().is_empty());
+    for location in [
+        "https://other.example/v1?q=x&api_key=KEY",
+        "https://api.example:8443/v1?api_key=KEY",
     ] {
-        let derived = next(&original, 307, location);
-        assert_eq!(derived.credential_schemes(), schemes, "{location}");
+        let error = follow(&original, 307, location).unwrap_err();
+        assert_eq!(error.code(), Code::CredentialOrigin, "{location}");
     }
     // A removed field never returns; a later Location can carry the query key again.
     let away = next(&original, 302, "https://other.example/v1");

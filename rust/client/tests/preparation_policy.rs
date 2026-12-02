@@ -582,3 +582,221 @@ fn a_cookie_api_key_is_sent_unchanged() {
         assert!(!format!("{error} {error:?}").contains("SYNTHETIC"));
     }
 }
+
+#[test]
+fn a_default_server_or_base_url_stands_in_until_the_request_elects_its_own() {
+    let document = base_url_document(json!({
+        "openapi": "3.1.2",
+        "servers": [
+            {"url": "https://{region}.api.example/v1", "variables": {"region": {"default": "eu"}}},
+            {"url": "https://backup.api.example/v1"}
+        ],
+        "paths": {
+            "/items": {"get": {"operationId": "items", "security": [{"key": []}]}},
+            "/files": {"get": {
+                "operationId": "files",
+                "servers": [{"url": "https://files.example"}]
+            }}
+        },
+        "components": {"securitySchemes": {
+            "key": {"type": "apiKey", "in": "query", "name": "api_key"}
+        }}
+    }));
+    let items = document.operation_id("items").unwrap();
+    let key = |origin: &str| Credential::api_key("K", vec![origin.into()]);
+    let target = |builder: RequestBuilder| builder.prepare().unwrap().target().to_owned();
+    // Without an election two servers are ambiguous; a default elects one.
+    assert_eq!(
+        items
+            .request()
+            .credential("key", key("https://eu.api.example"))
+            .prepare()
+            .unwrap_err()
+            .code(),
+        Code::AmbiguousSelection
+    );
+    assert_eq!(
+        target(
+            items
+                .request()
+                .default_server(1)
+                .credential("key", key("https://backup.api.example"))
+        ),
+        "https://backup.api.example/v1/items?api_key=K"
+    );
+    // The request's own election wins over the default, in either order.
+    for builder in [
+        items.request().default_server(1).server(0),
+        items.request().server(0).default_server(1),
+        items
+            .request()
+            .default_base_url("https://staging.example")
+            .server(0),
+    ] {
+        assert_eq!(
+            target(builder.credential("key", key("https://eu.api.example"))),
+            "https://eu.api.example/v1/items?api_key=K"
+        );
+    }
+    for builder in [
+        items
+            .request()
+            .default_server(0)
+            .base_url("https://staging.example"),
+        items.request().default_base_url("https://staging.example"),
+    ] {
+        assert_eq!(
+            target(builder.credential("key", key("https://staging.example"))),
+            "https://staging.example/items?api_key=K"
+        );
+    }
+    // Server variables apply to the server the default elects.
+    assert_eq!(
+        target(
+            items
+                .request()
+                .server_variable("region", "us")
+                .default_server(0)
+                .credential("key", key("https://us.api.example"))
+        ),
+        "https://us.api.example/v1/items?api_key=K"
+    );
+    // Credential origins are checked against the server the default selects.
+    for builder in [
+        items.request().default_server(1),
+        items.request().default_base_url("https://staging.example"),
+    ] {
+        let error = builder
+            .credential("key", key("https://eu.api.example"))
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::CredentialOrigin);
+    }
+    // The index applies to each operation's effective servers: `files` has one.
+    let files = document.operation_id("files").unwrap();
+    assert_eq!(
+        target(files.request().default_server(0)),
+        "https://files.example/files"
+    );
+    let error = files.request().default_server(1).prepare().unwrap_err();
+    assert_eq!(error.code(), Code::InvalidSelection);
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Selection(SelectionKind::Server))
+    );
+    assert!(matches!(
+        error.context(),
+        Some(DiagnosticContext::Selection {
+            kind: SelectionKind::Server,
+            index: Some(1),
+            ..
+        })
+    ));
+    // A default can be given once, like the election it stands in for.
+    let error = files
+        .request()
+        .default_server(0)
+        .default_server(0)
+        .prepare()
+        .unwrap_err();
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::DuplicateAssignment {
+            first_assignment: 0,
+            repeated_assignment: 1
+        })
+    );
+    let error = files
+        .request()
+        .default_base_url("https://a.example")
+        .default_base_url("https://b.example")
+        .prepare()
+        .unwrap_err();
+    assert!(matches!(
+        error.reason(),
+        Some(DiagnosticReason::DuplicateAssignment { .. })
+    ));
+    // A default base URL is checked as a base URL is.
+    let error = files
+        .request()
+        .default_base_url("https://staging.example/v2?x=1")
+        .prepare()
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidDestination);
+}
+
+fn trace_operation() -> Document {
+    base_url_document(json!({
+        "openapi": "3.1.2",
+        "servers": [{"url": "https://api.example"}],
+        "paths": {"/echo": {"trace": {
+            "operationId": "trace",
+            "parameters": [
+                {"name": "theme", "in": "cookie", "schema": {}},
+                {"name": "X-Token", "in": "header", "schema": {}}
+            ],
+            "security": [{"bearer": []}, {}]
+        }}},
+        "components": {"securitySchemes": {
+            "bearer": {"type": "http", "scheme": "bearer"}
+        }}
+    }))
+}
+
+#[test]
+fn a_trace_request_carries_no_credentials() {
+    // RFC 9110 §9.3.8: a client must not send in TRACE fields it considers
+    // sensitive, such as credentials and cookies, since the response echoes them.
+    let document = trace_operation();
+    let operation = document.operation_id("trace").unwrap();
+    let request = || operation.request().security(1);
+    let anonymous = request()
+        .parameter(ParameterLocation::Header, "X-Token", &"plain")
+        .header(Header::new("X-Trace", "1"))
+        .prepare()
+        .unwrap();
+    assert_eq!(anonymous.target(), "https://api.example/echo");
+    assert_eq!(anonymous.credential_schemes(), Vec::<String>::new());
+    // A security alternative that applies a credential refuses, whether or not
+    // the credential was supplied.
+    for builder in [
+        operation.request().security(0),
+        operation.request().security(0).credential(
+            "bearer",
+            Credential::bearer("SECRET", vec!["https://api.example".into()]),
+        ),
+    ] {
+        let error = builder.prepare().unwrap_err();
+        assert_eq!(error.code(), Code::InvalidSelection);
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Selection(SelectionKind::Security))
+        );
+        assert!(matches!(
+            error.context(),
+            Some(DiagnosticContext::Selection {
+                kind: SelectionKind::Security,
+                index: Some(0),
+                ..
+            })
+        ));
+        assert!(!format!("{error} {error:?}").contains("SECRET"));
+    }
+    // A cookie, a field marked sensitive and a credential field refuse too.
+    for builder in [
+        request().parameter(ParameterLocation::Cookie, "theme", &"dark"),
+        request().sensitive_parameter(ParameterLocation::Header, "X-Token", &"SECRET"),
+        request().header(Header::sensitive("X-Signature", "SECRET")),
+        request().header(Header::new("Authorization", "Bearer SECRET")),
+        request().header(Header::new("proxy-authorization", "Basic SECRET")),
+        request().header(Header::new("Cookie", "sid=SECRET")),
+    ] {
+        let error = builder.prepare().unwrap_err();
+        assert_eq!(error.code(), Code::InvalidHeader);
+        assert!(matches!(
+            error.context(),
+            Some(DiagnosticContext::PreparedRequest)
+        ));
+        assert!(!format!("{error} {error:?}").contains("SECRET"));
+    }
+}

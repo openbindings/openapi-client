@@ -1049,7 +1049,7 @@ fn plan_style<'a>(
     };
     let mut emitted_name = String::new();
     let mut pieces = Vec::new();
-    crate::style::walk(value, name, config, true, rules.source, |event| {
+    crate::style::walk(value, name, config, rules.source, |event| {
         work.visit()?;
         match event {
             Event::Check => {}

@@ -752,3 +752,162 @@ fn a_content_query_name_is_form_urlencoded_with_its_value() {
         }
     }
 }
+
+fn location(name: &str) -> ParameterLocation {
+    match name {
+        "path" => ParameterLocation::Path,
+        "query" => ParameterLocation::Query,
+        "header" => ParameterLocation::Header,
+        "cookie" => ParameterLocation::Cookie,
+        _ => unreachable!(),
+    }
+}
+#[test]
+fn an_undefined_style_value_is_left_out_and_a_required_one_is_missing() {
+    // RFC 6570 §2.3 calls null, an empty list and an empty object undefined, and an
+    // expansion leaves an undefined variable out (§3.2.1).
+    for version in VERSIONS {
+        for (place, config) in [
+            ("query", json!({})),
+            ("query", json!({"explode":false})),
+            ("query", json!({"style":"deepObject","explode":true})),
+            ("query", json!({"style":"pipeDelimited"})),
+            ("header", json!({})),
+            ("header", json!({"explode":true})),
+            ("cookie", json!({})),
+        ] {
+            let d = parameter_doc(version, place, "p", config, Limits::default(), None);
+            let operation = d.operation_id("send").unwrap();
+            let at = location(place);
+            for value in ["null", "[]", "{}", " { } "] {
+                let request = operation
+                    .request()
+                    .parameter_exact(at, "p", &exact(value))
+                    .prepare()
+                    .unwrap();
+                assert_eq!(
+                    request.target(),
+                    "https://api.example/send",
+                    "{version} {place} {value}"
+                );
+                assert!(request.headers().is_empty(), "{version} {place} {value}");
+            }
+            // The ordinary route reaches the same values.
+            let none: Option<u8> = None;
+            for request in [
+                operation.request().parameter(at, "p", &none).prepare(),
+                operation
+                    .request()
+                    .parameter(at, "p", &Vec::<u8>::new())
+                    .prepare(),
+            ] {
+                assert_eq!(request.unwrap().target(), "https://api.example/send");
+            }
+        }
+        // An empty string is a defined value, and is sent.
+        let d = parameter_doc(version, "query", "p", json!({}), Limits::default(), None);
+        let request = d
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .parameter_exact(ParameterLocation::Query, "p", &exact(r#""""#))
+            .prepare()
+            .unwrap();
+        assert_eq!(request.target(), "https://api.example/send?p=");
+        // A collection holding null is defined; its null member has no expansion.
+        let error = d
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .parameter_exact(ParameterLocation::Query, "p", &exact("[null]"))
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::UnsupportedValue);
+        // A required parameter with an undefined value is missing.
+        for (place, config) in [
+            ("path", json!({})),
+            ("query", json!({"required":true})),
+            ("header", json!({"required":true})),
+            ("cookie", json!({"required":true})),
+        ] {
+            let d = parameter_doc(version, place, "p", config, Limits::default(), None);
+            for value in ["null", "[]", "{}"] {
+                let error = d
+                    .operation_id("send")
+                    .unwrap()
+                    .request()
+                    .parameter_exact(location(place), "p", &exact(value))
+                    .prepare()
+                    .unwrap_err();
+                assert_eq!(
+                    error.code(),
+                    Code::MissingInput,
+                    "{version} {place} {value}"
+                );
+                assert_eq!(error.source_context(), Some(d.root().source_context()));
+                assert!(matches!(
+                    error.context(),
+                    Some(DiagnosticContext::Parameter { name, .. }) if name == "p"
+                ));
+            }
+        }
+        // A content parameter has no RFC 6570 expansion: its value is a representation.
+        let d = cookie_document(
+            version,
+            json!({"name":"p","in":"query","content":{"application/json":{}}}),
+        );
+        for (value, query) in [("null", "p=null"), ("{}", "p=%7B%7D"), ("[]", "p=%5B%5D")] {
+            let request = d
+                .operation_id("send")
+                .unwrap()
+                .request()
+                .parameter_exact(ParameterLocation::Query, "p", &exact(value))
+                .prepare()
+                .unwrap();
+            assert_eq!(
+                request.target().split_once('?').unwrap().1,
+                query,
+                "{version} {value}"
+            );
+        }
+    }
+}
+#[test]
+fn header_values_are_sent_unchanged_in_every_3_x_edition() {
+    // OAS 3.1.2 forbids percent-encoding a header value (§4.8.12.2.2), and its
+    // Appendix D.1 records that percent-encoding was never intended for headers, so
+    // `simple` header values are written as they are under 3.0 as well. A value
+    // must still be a valid field value (RFC 9110 §5.5).
+    for version in VERSIONS {
+        let d = parameter_doc(version, "header", "X-P", json!({}), Limits::default(), None);
+        let operation = d.operation_id("send").unwrap();
+        for (value, wire) in [
+            (
+                r#""Tue, 01 Dec 2026 10:00:00 GMT""#,
+                "Tue, 01 Dec 2026 10:00:00 GMT",
+            ),
+            (r#""W/\"a+b=\"""#, r#"W/"a+b=""#),
+            (r#""abc/+=%20é""#, "abc/+=%20é"),
+            (r#"["a b","c/d"]"#, "a b,c/d"),
+        ] {
+            let request = operation
+                .request()
+                .parameter_exact(ParameterLocation::Header, "X-P", &exact(value))
+                .prepare()
+                .unwrap();
+            assert_eq!(
+                request.headers()[0].value(),
+                wire.as_bytes(),
+                "{version} {value}"
+            );
+        }
+        for value in [r#""a\r\nX-Injected: 1""#, r#""a\u0000b""#, r#""a\nb""#] {
+            let error = operation
+                .request()
+                .parameter_exact(ParameterLocation::Header, "X-P", &exact(value))
+                .prepare()
+                .unwrap_err();
+            assert_eq!(error.code(), Code::InvalidHeader, "{version} {value}");
+        }
+    }
+}

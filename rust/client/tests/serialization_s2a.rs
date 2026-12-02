@@ -42,7 +42,7 @@ fn expected_code(reason: &str) -> (Code, Option<DiagnosticReason>) {
             Code::UnsupportedValue,
             Some(DiagnosticReason::AmbiguousStyleDelimiter),
         ),
-        "UnsupportedStyleValue" | "NullSerializationPolicyRequired" => (
+        "UnsupportedStyleValue" => (
             Code::UnsupportedValue,
             Some(DiagnosticReason::UnsupportedStyleValue),
         ),
@@ -130,13 +130,11 @@ fn check(
                 .target()
                 .strip_prefix("https://api.example/prefix")
                 .unwrap(),
-            "query" => prepared
-                .target()
-                .split_once('?')
-                .unwrap()
-                .1
-                .strip_suffix("&token=fixture-secret")
-                .unwrap_or_else(|| prepared.target().split_once('?').unwrap().1),
+            // An undefined value leaves no query at all.
+            "query" => {
+                let query = prepared.target().split_once('?').map_or("", |(_, q)| q);
+                query.strip_suffix("&token=fixture-secret").unwrap_or(query)
+            }
             "header" => std::str::from_utf8(
                 prepared
                     .headers()

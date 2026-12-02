@@ -593,7 +593,7 @@
   },
   {
     "id": "style-null-policy",
-    "kind": "refusal",
+    "kind": "literal_wire",
     "families": [
       "3.0",
       "3.1",
@@ -604,9 +604,8 @@
       "style": "form"
     },
     "input": null,
-    "expected_reason_contract": "NullSerializationPolicyRequired",
-    "transport_attempts": 0,
-    "spec_classification": "initial_profile; P03 remains open",
+    "expected_utf8": "",
+    "spec_classification": "RFC 6570 §2.3: null is undefined, and an expansion leaves it out (§3.2.1)",
     "slice": "S2-or-separate-policy",
     "evidence_sources": [
       "oas30",

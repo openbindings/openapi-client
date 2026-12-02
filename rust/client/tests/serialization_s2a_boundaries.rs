@@ -136,7 +136,7 @@ fn credential_collision_keeps_external_scheme_source_after_parent_drop() {
     }
 }
 #[test]
-fn empty_collections_and_completed_dot_segments_keep_existing_policy() {
+fn empty_collections_are_undefined_and_completed_dot_segments_keep_existing_policy() {
     for style in ["matrix", "label", "spaceDelimited", "pipeDelimited"] {
         let path = matches!(style, "matrix" | "label");
         let d = document(
@@ -148,8 +148,6 @@ fn empty_collections_and_completed_dot_segments_keep_existing_policy() {
         } else {
             ParameterLocation::Query
         };
-        // The style and explode are supported, as a nonempty value shows; the
-        // refusal names the empty value, located in the caller's input.
         assert!(
             d.operation_id("send")
                 .unwrap()
@@ -158,18 +156,23 @@ fn empty_collections_and_completed_dot_segments_keep_existing_policy() {
                 .prepare()
                 .is_ok()
         );
+        // An empty collection is undefined (RFC 6570 §2.3): an optional parameter
+        // is left out, and a required one is missing.
         for value in ["[]", "{}"] {
             let input = exact(value);
-            let e = d
+            let prepared = d
                 .operation_id("send")
                 .unwrap()
                 .request()
                 .parameter_exact(location, "p", &input)
-                .prepare()
-                .unwrap_err();
-            assert_eq!(e.code(), Code::UnsupportedValue);
-            assert_eq!(e.reason(), Some(&DiagnosticReason::UnsupportedStyleValue));
-            assert_eq!(e.source_context(), Some(input.source_context()));
+                .prepare();
+            if !path {
+                assert_eq!(prepared.unwrap().target(), "https://api.example/send");
+                continue;
+            }
+            let e = prepared.unwrap_err();
+            assert_eq!(e.code(), Code::MissingInput);
+            assert_eq!(e.source_context(), Some(d.root().source_context()));
             assert!(
                 matches!(e.context(), Some(DiagnosticContext::Parameter { name, .. }) if name == "p")
             );

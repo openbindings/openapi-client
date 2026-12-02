@@ -84,12 +84,12 @@ fn combination(source: &Value) -> Diagnostic {
         .reasoned(DiagnosticReason::UnsupportedStyleCombination)
 }
 /// Walk only flat logical data. Callbacks admit each atom before storing it.
-/// Empty collections can be omitted for forms without changing parameter policy.
+/// An empty collection emits nothing. Preparation leaves an undefined parameter value
+/// out before walking it.
 pub(crate) fn walk(
     v: &Value,
     name: &str,
     cfg: Config,
-    empty: bool,
     source: &Value,
     mut emit: impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
@@ -131,15 +131,8 @@ pub(crate) fn walk(
     if matches!(v.kind(), ValueKind::Array | ValueKind::Object)
         && (v.elements().is_some_and(|v| v.len() == 0) || v.members().is_some_and(|v| v.len() == 0))
     {
-        // The style and explode are supported; the empty value is what has no
-        // selected serialization (RFC 6570 §2.3 calls it undefined).
-        return if empty {
-            Ok(())
-        } else {
-            Err(v
-                .error(Code::UnsupportedValue)
-                .reasoned(DiagnosticReason::UnsupportedStyleValue))
-        };
+        // RFC 6570 §2.3 calls an empty collection undefined, and §3.2.1 leaves it out.
+        return Ok(());
     }
     if matches!(cfg.style, Style::Label | Style::Matrix) {
         return walk_path(v, name, cfg, emit);

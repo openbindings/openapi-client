@@ -540,9 +540,11 @@ fn r12_error_chaining_and_source_domains() {
         .unwrap()
         .operation_id("op")
         .unwrap();
-    let bad = Value::from_serializable(&TestValue::Null, Limits::default())
+    // A null member has no style serialization; the refusal is located at it.
+    let bad = Value::from_serializable(&[TestValue::Null], Limits::default())
         .unwrap()
         .clone();
+    let member = bad.elements().unwrap().next().unwrap();
     let input = CaseInput {
         parameters: vec![CaseParameter {
             location: ParameterLocation::Query,
@@ -554,7 +556,7 @@ fn r12_error_chaining_and_source_domains() {
     let error = op.prepare_case(&input).unwrap_err();
     assert_eq!(error.code(), Code::UnsupportedValue);
     assert_eq!(error.source_context(), Some(bad.source_context()));
-    assert_eq!(error.location().cloned(), Some(bad.location()));
+    assert_eq!(error.location().cloned(), Some(member.location()));
 }
 
 #[test]
