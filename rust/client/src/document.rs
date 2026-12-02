@@ -268,7 +268,9 @@ pub struct OperationDescription {
 }
 impl Document {
     /// Detect JSON/YAML bytes and index a document with original source provenance.
-    /// Unsupported editions and malformed operations remain inspectable.
+    /// Unsupported editions and malformed operations remain inspectable. YAML mapping keys
+    /// are read as [`YamlKeys::ScalarText`](crate::graph::YamlKeys::ScalarText) reads them;
+    /// build through [`DocumentBuilder`](crate::graph::DocumentBuilder) to choose otherwise.
     pub fn parse(
         bytes: impl AsRef<[u8]>,
         base: Option<&str>,
@@ -285,14 +287,14 @@ impl Document {
     ) -> Result<Self, Diagnostic> {
         cancellation
             .check()
-            .map_err(|diagnostic| (diagnostic).parse_failure(Arc::from([])))?;
+            .map_err(|diagnostic| diagnostic.with_source_bytes(Arc::from([])))?;
         if bytes.as_ref().len() > limits.document_bytes {
             return Err((Diagnostic::limited(
                 crate::diagnostics::LimitKind::DocumentBytes,
                 limits.document_bytes,
                 bytes.as_ref().len(),
             ))
-            .parse_failure(Arc::from([])));
+            .with_source_bytes(Arc::from([])));
         }
         if let Some(base) = base {
             crate::graph::bound(
@@ -303,28 +305,28 @@ impl Document {
             )
             .map_err(|diagnostic| {
                 (diagnostic.contextual(crate::diagnostics::DiagnosticContext::CallerInput))
-                    .parse_failure(Arc::from([]))
+                    .with_source_bytes(Arc::from([]))
             })?;
         }
         let json = crate::loading::parse(
             bytes.as_ref(),
             limits.clone(),
-            crate::graph::YamlKeys::Strings,
+            crate::graph::YamlKeys::default(),
             cancellation,
         )?;
         let metadata = match base {
             Some(base) => crate::graph::ResourceInput::at(base, Arc::<[u8]>::from([]))
-                .map_err(|diagnostic| (diagnostic).parse_failure(Arc::from(bytes.as_ref())))?,
+                .map_err(|diagnostic| diagnostic.with_source_bytes(Arc::from(bytes.as_ref())))?,
             None => crate::graph::ResourceInput::anonymous(Arc::<[u8]>::from([])),
         };
         let mut builder =
             crate::graph::DocumentBuilder::new(limits, crate::graph::GraphLimits::default());
         let entry = builder
             .admit_parsed(json, metadata, cancellation)
-            .map_err(|diagnostic| (diagnostic).parse_failure(Arc::from(bytes.as_ref())))?;
+            .map_err(|diagnostic| diagnostic.with_source_bytes(Arc::from(bytes.as_ref())))?;
         builder
             .build_with_cancellation(entry, cancellation)
-            .map_err(|diagnostic| (diagnostic).parse_failure(Arc::from(bytes.as_ref())))
+            .map_err(|diagnostic| diagnostic.with_source_bytes(Arc::from(bytes.as_ref())))
     }
 
     pub(crate) fn from_graph(

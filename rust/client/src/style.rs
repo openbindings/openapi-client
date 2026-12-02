@@ -131,10 +131,14 @@ pub(crate) fn walk(
     if matches!(v.kind(), ValueKind::Array | ValueKind::Object)
         && (v.elements().is_some_and(|v| v.len() == 0) || v.members().is_some_and(|v| v.len() == 0))
     {
+        // The style and explode are supported; the empty value is what has no
+        // selected serialization (RFC 6570 §2.3 calls it undefined).
         return if empty {
             Ok(())
         } else {
-            Err(combination(source))
+            Err(v
+                .error(Code::UnsupportedValue)
+                .reasoned(DiagnosticReason::UnsupportedStyleValue))
         };
     }
     if matches!(cfg.style, Style::Label | Style::Matrix) {

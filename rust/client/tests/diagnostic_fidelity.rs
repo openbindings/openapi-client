@@ -60,9 +60,9 @@ fn malformed_response_reports_json_error_without_a_cause() {
     assert!(e.source().is_none());
 }
 #[test]
-fn parse_cause_preserves_full_diagnostic_equality() {
+fn parse_diagnostic_has_no_source_chain() {
     use std::error::Error;
     let e = Value::parse("{", Limits::default()).unwrap_err();
-    let cause = e.source().unwrap().downcast_ref::<Diagnostic>().unwrap();
-    assert_eq!(cause, &e);
+    assert!(e.source().is_none());
+    assert_eq!(e.clone(), e);
 }

@@ -10,9 +10,10 @@ pub enum YamlReason {
     MultipleDocuments,
     /// An explicit YAML directive selected another version.
     UnsupportedVersion,
-    /// A mapping key did not resolve to a string. OpenAPI requires string keys; a resource
-    /// read with [`YamlKeys::ScalarText`](crate::graph::YamlKeys::ScalarText) reads a scalar
-    /// key as its text instead.
+    /// A mapping key is composite, or did not resolve to a string in a resource read with
+    /// [`YamlKeys::Strings`](crate::graph::YamlKeys::Strings). The default,
+    /// [`YamlKeys::ScalarText`](crate::graph::YamlKeys::ScalarText), reads a scalar key as its
+    /// text.
     NonStringKey,
     /// A tag has no supported JSON-compatible interpretation.
     UnsupportedTag,
@@ -162,6 +163,18 @@ impl From<HostRefusal> for Diagnostic {
         Self::new(Code::HostCapability).reasoned(DiagnosticReason::Host(refusal))
     }
 }
+/// Why a supplied credential cannot be applied to the selected security scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CredentialReason {
+    /// The material cannot be sent as the scheme requires: a bearer token outside the
+    /// RFC 6750 §2.1 `b64token` syntax, or a Basic user-id containing `:` or a control
+    /// character, or a password containing a control character (RFC 7617 §2).
+    Malformed,
+    /// The credential was made for another mechanism, such as an API key supplied for an
+    /// HTTP bearer scheme.
+    WrongKind,
+}
 /// Controlled reason the redirect step cannot derive the next request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -189,13 +202,15 @@ pub enum DiagnosticReason {
     Host(HostRefusal),
     /// A controlled refusal of the redirect step.
     Redirect(RedirectRefusal),
+    /// Why the supplied credential cannot be applied.
+    Credential(CredentialReason),
     /// Selected schema interpretation or bounded fact refusal.
     Schema(crate::schema::SchemaReason),
     /// Why a finite named form could not be represented.
     Form(crate::form::FormReason),
     /// The declared style/type/explode combination has no supported defined serialization.
     UnsupportedStyleCombination,
-    /// A nested or null value requires a separately selected serialization convention.
+    /// A nested, null or empty value requires a separately selected serialization convention.
     UnsupportedStyleValue,
     /// A data delimiter needs an explicit interoperability convention.
     AmbiguousStyleDelimiter,
@@ -430,6 +445,9 @@ pub enum Code {
     UnsupportedMedia,
     /// A chosen security requirement lacks caller-supplied credential material.
     MissingCredential,
+    /// A supplied credential is malformed or of the wrong kind for its scheme; inspect
+    /// its Credential reason. The context names the scheme.
+    InvalidCredential,
     /// Credential admission does not include the resolved destination origin.
     CredentialOrigin,
     /// A chosen security scheme is outside supplied Basic/Bearer/API-key support.
@@ -519,6 +537,9 @@ impl Code {
             Self::MissingCredential => {
                 "the selected security requirement needs a supplied credential"
             }
+            Self::InvalidCredential => {
+                "the supplied credential is malformed or the wrong kind for its security scheme"
+            }
             Self::CredentialOrigin => {
                 "the credential is not authorized for this destination origin"
             }
@@ -557,13 +578,14 @@ pub struct Location {
 
 /// Structured, safely displayed diagnostic. No arbitrary host error is displayed.
 /// Source metadata is immutable to callers; add application context with a wrapper error.
-/// Equality compares all diagnostic data, independently of its source-chain snapshot.
+/// Equality compares all diagnostic data. A diagnostic is complete in itself, so
+/// [`Error::source`](std::error::Error::source) is `None`.
 /// ```compile_fail
 /// use dynamic_openapi_client::{diagnostics::Code, Diagnostic};
 /// let mut error = Diagnostic::new(Code::InvalidJson);
 /// error.location = None;
 /// ```
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     /// Stable category.
     pub(crate) code: Code,
@@ -574,19 +596,7 @@ pub struct Diagnostic {
     /// A setting that can repair the failure; never contains a setting value.
     pub(crate) setting: Option<String>,
     details: Option<Box<Details>>,
-    // Compatibility with removed parse/request wrappers; not diagnostic data.
-    cause: Option<std::sync::Arc<Diagnostic>>,
 }
-impl PartialEq for Diagnostic {
-    fn eq(&self, other: &Self) -> bool {
-        self.code == other.code
-            && self.location == other.location
-            && self.related == other.related
-            && self.setting == other.setting
-            && self.details == other.details
-    }
-}
-impl Eq for Diagnostic {}
 impl Diagnostic {
     /// Construct a category-only diagnostic; source/input details are optional.
     pub fn new(code: Code) -> Self {
@@ -596,7 +606,6 @@ impl Diagnostic {
             related: vec![],
             setting: None,
             details: None,
-            cause: None,
         }
     }
     /// Admitted original bytes, including invalid UTF-8. Empty when byte admission refused.
@@ -636,27 +645,7 @@ impl Diagnostic {
         if !bytes.is_empty() {
             self.details.get_or_insert_with(Default::default).bytes = bytes;
         }
-        self.refresh_cause()
-    }
-    // Only boundaries formerly returning ParseFailure expose a diagnostic cause.
-    pub(crate) fn parse_failure(self, bytes: std::sync::Arc<[u8]>) -> Self {
-        self.with_source_bytes(bytes).caused()
-    }
-    // Preserve the safe structured cause formerly supplied by the parse/request
-    // wrappers. The cause is another Diagnostic, never the untrusted Serde error.
-    // Refresh a single terminal snapshot rather than building wrapper chains.
-    pub(crate) fn caused(mut self) -> Self {
-        let mut cause = self.clone();
-        cause.cause = None;
-        self.cause = Some(std::sync::Arc::new(cause));
         self
-    }
-    fn refresh_cause(self) -> Self {
-        if self.cause.is_some() {
-            self.caused()
-        } else {
-            self
-        }
     }
     pub(crate) fn http_status(status: u16) -> Self {
         let mut diagnostic = Self::new(Code::HttpStatus);
@@ -704,11 +693,11 @@ impl Diagnostic {
             details.primary_source = None;
         }
         self.location = Some(location);
-        self.refresh_cause()
+        self
     }
     pub(crate) fn with_setting(mut self, key: impl Into<String>) -> Self {
         self.setting = Some(key.into());
-        self.refresh_cause()
+        self
     }
     /// Typed corrective reason, without parsing Display text.
     pub fn reason(&self) -> Option<&DiagnosticReason> {
@@ -749,7 +738,7 @@ impl Diagnostic {
     }
     pub(crate) fn need_fact(mut self, fact: crate::graph::NeedFact) -> Self {
         self.details.get_or_insert_with(Default::default).need_fact = Some(fact);
-        self.refresh_cause()
+        self
     }
     pub(crate) fn bind_graph(mut self, store: &std::sync::Arc<crate::document::Store>) -> Self {
         if let Some(details) = &mut self.details
@@ -760,7 +749,7 @@ impl Diagnostic {
                 fact: fact.clone(),
             });
         }
-        self.refresh_cause()
+        self
     }
     /// Whether corrective context was omitted because its complete name exceeded the bound.
     pub fn context_omitted_for_limit(&self) -> bool {
@@ -772,11 +761,11 @@ impl Diagnostic {
         self.details
             .get_or_insert_with(Default::default)
             .context_omitted_for_limit = true;
-        self.refresh_cause()
+        self
     }
     pub(crate) fn reasoned(mut self, reason: DiagnosticReason) -> Self {
         self.details.get_or_insert_with(Default::default).reason = Some(reason);
-        self.refresh_cause()
+        self
     }
     pub(crate) fn identity_collision(previous: &crate::exact::Value) -> Self {
         Self::new(Code::IdentityCollision).reasoned(DiagnosticReason::IdentityCollision {
@@ -785,13 +774,13 @@ impl Diagnostic {
     }
     pub(crate) fn contextual(mut self, context: DiagnosticContext) -> Self {
         self.details.get_or_insert_with(Default::default).context = Some(context);
-        self.refresh_cause()
+        self
     }
     pub(crate) fn sourced(mut self, source: SourceContext) -> Self {
         let details = self.details.get_or_insert_with(Default::default);
         details.primary_source = None;
         details.source = Some(source);
-        self.refresh_cause()
+        self
     }
     pub(crate) fn positioned(self, position: crate::source::SourcePosition) -> Self {
         debug_assert!(
@@ -806,7 +795,7 @@ impl Diagnostic {
             .as_mut()
             .expect("source details")
             .primary_source = Some(position.source);
-        diagnostic.refresh_cause()
+        diagnostic
     }
     pub(crate) fn limited(kind: LimitKind, maximum: usize, actual: usize) -> Self {
         Self::new(Code::Limit).reasoned(DiagnosticReason::Limit {
@@ -871,11 +860,7 @@ impl Diagnostic {
         Ok(())
     }
 }
-impl std::error::Error for Diagnostic {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.cause.as_deref().map(|cause| cause as _)
-    }
-}
+impl std::error::Error for Diagnostic {}
 
 impl fmt::Debug for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

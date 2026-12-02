@@ -845,12 +845,11 @@ impl Serializer for Key<'_, '_> {
 }
 
 fn construction(diagnostic: Diagnostic) -> Diagnostic {
-    let diagnostic = if diagnostic.context().is_none() && !diagnostic.context_omitted_for_limit() {
+    if diagnostic.context().is_none() && !diagnostic.context_omitted_for_limit() {
         diagnostic.contextual(crate::diagnostics::DiagnosticContext::Construction)
     } else {
         diagnostic
-    };
-    diagnostic.caused()
+    }
 }
 
 #[cfg(test)]

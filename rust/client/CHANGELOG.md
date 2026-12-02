@@ -1,5 +1,56 @@
 # Unreleased (0.0.0)
 
+- Accept a valid OpenAPI 3.2 Response Object without `description`. OAS 3.2.1
+  §4.17.1 no longer marks it REQUIRED, but the client required it in every
+  edition, so such a response blocked `describe()` and preparation of its whole
+  operation. Earlier
+  editions still require it (OAS 3.1.2 §4.8.17.1). A declaration authored in
+  place with the wrong shape or a missing required field is now
+  `InvalidDeclaration`; `WrongReferenceKind` is kept for a reference whose target
+  is the wrong kind.
+
+- Report an empty array or object parameter value as `UnsupportedValue` with the
+  reason `UnsupportedStyleValue`, located at the value. It was
+  `UnsupportedParameter` with `UnsupportedStyleCombination`, which describes an
+  unsupported style and explode combination, though the combination is
+  supported. Empty parameter collections still refuse; omitting them is a
+  separate policy.
+
+- Report a supplied credential that cannot be sent as `InvalidCredential`, not
+  `MissingCredential`, with the reason `Credential(CredentialReason::Malformed)`
+  (a bearer token outside RFC 6750 `b64token`, or a Basic user-id with `:` or a
+  control character) or `Credential(CredentialReason::WrongKind)` (for example
+  an API key for a bearer scheme), and the scheme in a `Credential` context.
+  `MissingCredential` is kept for a scheme with no supplied credential.
+
+- Remove `Proxy-Authorization` on a cross-origin redirect, like `Authorization`:
+  its value consists of credentials (RFC 9110 §11.7.2). Add
+  `RequestBuilder::sensitive_parameter` for a secret in a declared parameter,
+  such as an `X-Auth-Token` header: its field is sensitive, as
+  `Header::sensitive` makes one, so the redirect step removes it on another
+  origin. A query or path value is part of the target and refuses the mark with
+  `UnsupportedParameter`.
+
+- Refuse content in a TRACE request, which a client must not send (RFC 9110
+  §9.3.8). In 3.1 and 3.2, supplied content refuses with `InvalidSelection`, and
+  a request body declared required on TRACE is `InvalidDeclaration`, since it
+  cannot be met; 3.0 already ignores `requestBody` on TRACE.
+
+- Compare decoded names when a query API key is checked against the query
+  parameters. A content parameter's name is form-urlencoded and a style
+  parameter's keeps its RFC 3986 spelling, so a parameter and a key with the
+  same name could both be sent; preparation now refuses with
+  `CredentialCollision`.
+
+- Add `Outcome::received_2xx`, which accepts a received 2xx response in the order
+  the JSON reads use and returns its status without reading the body, and
+  `Outcome::header`, the first retained field with a name, compared
+  case-insensitively.
+
+- `Diagnostic` no longer returns a copy of itself from `Error::source`, so an
+  error chain prints each refusal once. The copy was kept for parse and request
+  wrappers that were never published.
+
 - Describe an operation whose security alternative names a scheme the
   document does not declare. OAS 3.1.2 §4.8.30 requires each name to
   correspond to a declared scheme, which makes that alternative unusable, but
@@ -26,14 +77,18 @@
   the core cut the body off; before, it could not be told from a failed body.
   The code is unchanged, and truncation still sets no `Outcome::error()`.
 
-- Add `graph::YamlKeys` and `ResourceInput::yaml_keys`. With
-  `YamlKeys::ScalarText` every scalar mapping key of a YAML resource is read as
-  its text, so a hand-written `200:` response key is the member `"200"` rather
-  than a refusal, and `0x1F` stays `"0x1F"` rather than becoming 31. Composite
-  keys and tags outside the JSON-compatible set still refuse, values keep their
-  Core-schema resolution, and keys that read alike, such as `200` and `'200'`,
-  are one key repeated. The default, `YamlKeys::Strings`, keeps refusing
-  non-string keys, and `Document::parse` uses it. JSON is unaffected.
+- Add `graph::YamlKeys` and `ResourceInput::yaml_keys`, and read YAML mapping
+  keys as their text by default, in `Document::parse` and the document builder.
+  OAS 3.0.4 and 3.1.2 §4.2 limit keys to scalar strings as the YAML Failsafe
+  schema defines them, and that schema reads every plain scalar as a string, so
+  a hand-written `200:` response key is the member `"200"` rather than a
+  refusal, and `0x1F` stays `"0x1F"` rather than becoming 31. OAS 3.2.1 §3.1
+  points to RFC 9512 §3.4, which lists keys that are not strings as an
+  interoperability risk, so the reading holds there too. Composite keys and tags
+  outside the JSON-compatible set still refuse, values keep their Core-schema
+  resolution, and keys that read alike, such as `200` and `'200'`, are one key
+  repeated. `YamlKeys::Strings` opts into refusing keys that do not resolve to
+  strings under the Core schema. JSON is unaffected.
 
 - Resolve and serialize a redirect's `Location` using the URL Standard. Native
   and Fetch can now send the next request when `Location` contains a query
@@ -214,7 +269,7 @@
   refuse JSON with IncompleteHeaders, without inventing transport failure. Retained
   malformed evidence and contradictory ExactFields/Incomplete remain invalid.
 - Bound native response metadata before copying names/values; retain strict replay,
-  upload, pooling and body provenance behavior. See HOSTS.md and MIGRATION.md.
+  upload, pooling and body provenance behavior. See HOSTS.md.
 
 - Value-located diagnostics retain source bytes through an owning source_position()
   accessor. Same-resource YAML reference errors now use authored related ranges.
@@ -230,8 +285,7 @@
 - Make ResponseInput non-exhaustive with an Unknown-fidelity constructor; retain
   delivered structured-field fidelity independently from core omission and body
   provenance. Native and Fetch-derived metadata declare HostProcessed.
-- Redact arbitrary header names in Header and HostCapabilities Debug. See HOSTS.md
-  and MIGRATION.md for this unpublished construction change.
+- Redact arbitrary header names in Header and HostCapabilities Debug. See HOSTS.md.
 
 - Add immutable schema identity, dialect and anchor indexing, owning inspection
   handles, one-edge static resolution and uniform missing-resource/layout recovery.

@@ -23,8 +23,7 @@ Wasm with explicit host-managed replay; host qualification remains in progress.
 Resource acquisition, schema evaluation, remaining serialization/coding profiles
 and streaming codecs remain open work.
 Browser/workerd test glue is qualification machinery, not a supported
-TypeScript package. See [supported scope and verification](rust/README.md) and
-the [development checkpoint and remaining qualification](rust/DEVELOPMENT-STATUS.md).
+TypeScript package. See [supported scope and verification](rust/README.md).
 
 ## Develop and verify
 

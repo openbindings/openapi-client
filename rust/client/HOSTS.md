@@ -123,7 +123,9 @@ is neither applied nor listed. Header and cookie credentials sit in fields marke
 sensitive, but a query credential is only in `target()`, so a host that redacts or
 attributes credentials reads this list together with the described schemes rather
 than inferring from fields. The names are not secret. A request derived by the
-redirect step lists only what it still carries; see below.
+redirect step lists only what it still carries; see below. A declared header
+parameter set with `RequestBuilder::sensitive_parameter` is also in a field
+marked sensitive.
 
 `PreparedRequest::response_admission()` returns one immutable view for adapters: retained body bytes, header entries and
 header bytes. These map to `Limits::body_bytes`, `Limits::headers` and the existing

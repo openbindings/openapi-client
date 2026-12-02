@@ -521,13 +521,9 @@ fn r12_error_chaining_and_source_domains() {
     assert_eq!(failure.context(), Some(&DiagnosticContext::CallerInput));
 
     let failure = Value::parse("[", Limits::default()).unwrap_err();
-    let cause = std::error::Error::source(&failure)
-        .unwrap()
-        .downcast_ref::<Diagnostic>()
-        .unwrap();
-    assert_eq!(cause, &failure);
+    assert!(std::error::Error::source(&failure).is_none());
     assert_eq!(
-        cause.source_context().unwrap().origin,
+        failure.source_context().unwrap().origin,
         SourceOrigin::Authored
     );
     let a = Value::parse("1", Limits::default()).unwrap();

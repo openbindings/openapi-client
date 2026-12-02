@@ -95,14 +95,8 @@ fn immutable_parse_pair_still_composes_as_standard_error() {
     owned_error(&error);
     assert_eq!(error.source_bytes(), b"{");
     assert_eq!(error.code(), Code::InvalidJson);
-    assert_eq!(
-        error
-            .source()
-            .unwrap()
-            .downcast_ref::<Diagnostic>()
-            .unwrap(),
-        &error
-    );
+    // The diagnostic is the whole refusal; an error chain prints it once.
+    assert!(error.source().is_none());
     let too_large = Document::parse(
         b"{}",
         None,

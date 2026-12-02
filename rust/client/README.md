@@ -134,7 +134,10 @@ Run `cargo run --manifest-path rust/Cargo.toml -p dynamic-openapi-client-reqwest
 execution error or cancellation. Unknown or Incomplete upload is accepted and
 remains visible; require `transport::UploadState::Complete` explicitly when your
 application needs it. `received_2xx_json_exact()` applies the same rule and
-returns an exact value. `body_json()` is independent of status and execution.
+returns an exact value, and `received_2xx()` applies it without reading the body,
+returning the status, for a response such as a 204. `body_json()` is independent
+of status and execution. `header(name)` returns the first retained field with
+that name, compared case-insensitively.
 The example checks execution error/cancellation before treating a decoded error
 body as a handled call. These acceptance rules are client policy.
 
@@ -167,8 +170,9 @@ response, a status other than 301, 302, 303, 307 or 308, or no `Location`. It
 applies each status's method and content rule and writes the resolved `Location`
 using the URL Standard, with no query pair added or removed. A query credential
 follows only if the `Location` carries it. The step keeps header and cookie
-credentials on the same origin, removes them and every `Cookie`
-field on another origin, refuses https to http and stops past `Limits::redirects`
+credentials on the same origin, removes them and every sensitive,
+`Authorization`, `Proxy-Authorization` and `Cookie` field on another origin
+(mark a secret header parameter with `sensitive_parameter`), refuses https to http and stops past `Limits::redirects`
 (default 20). The derived request's `credential_schemes()` lists only the
 credentials it still carries. These are client
 policies ([CP25](../../docs/policies.md#cp25-explicit-redirect-step)). The loop
@@ -216,8 +220,7 @@ nested/positional multipart and streaming remain open work.
 Reference pages: [exact values and Serde](EXACT.md), [loading and source](LOADING.md),
 [resource graphs](GRAPH.md), [schema inspection](SCHEMAS.md), [forms](FORMS.md),
 [parameter serialization](SERIALIZATION.md), and [custom host contracts](HOSTS.md).
-Their modules include the corresponding reference in rustdoc. Existing callers
-should follow [one coordinated migration](MIGRATION.md).
+Their modules include the corresponding reference in rustdoc.
 
 For documentation changes, `python3 rust/qualification/docs.py` checks excerpts
 against compiled sources and all matrix evidence paths. Use `--write` to refresh

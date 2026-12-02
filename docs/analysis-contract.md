@@ -40,7 +40,7 @@ originating handles are dropped. See [loading](../rust/client/LOADING.md).
 dialect-aware identity, anchors, reference resolution and bounded fact
 inspection. It is not instance validation, default insertion or a guarantee of
 schema-dependent request planning. Remaining preparation limits are recorded
-in the Rust guides and [development checkpoint](../rust/DEVELOPMENT-STATUS.md).
+in the Rust guides.
 
 A server, media type, security alternative, credential or host permission
 belongs to a call. Selections do not change authored declarations or the

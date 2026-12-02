@@ -46,8 +46,7 @@ schema evaluation, streaming and remaining codecs are open capabilities.
 Advanced contracts live in [exact values and Serde](client/EXACT.md),
 [loading](client/LOADING.md), [graphs](client/GRAPH.md), [schemas](client/SCHEMAS.md),
 [forms](client/FORMS.md), [parameter serialization](client/SERIALIZATION.md), and
-[custom hosts](client/HOSTS.md). Existing consumers use the coordinated
-[migration guide](client/MIGRATION.md).
+[custom hosts](client/HOSTS.md).
 
 From the repository root with Rust 1.99.0, Python 3.13+ and locked dependencies,
 run `python3 rust/qualification/verify.py`. It checks excerpts, matrix evidence,
@@ -59,8 +58,7 @@ Use cached dependencies and `CARGO_NET_OFFLINE=true` for offline replay.
 CI also checks the locked dependencies against the RustSec advisory database
 with `cargo deny check advisories` under [the advisory policy](deny.toml).
 The non-default `qualification` feature is unsupported test instrumentation;
-ordinary consumers omit it. [Development status](DEVELOPMENT-STATUS.md) retains
-the broader qualification history and open work.
+ordinary consumers omit it.
 
 ### Dependency requirements
 

@@ -110,6 +110,7 @@ use prepare::Input;
 /// Structured diagnostic categories and corrective details.
 pub mod diagnostics {
     pub use crate::error::Code;
+    pub use crate::error::CredentialReason;
     pub use crate::error::DiagnosticContext;
     pub use crate::error::DiagnosticReason;
     pub use crate::error::HostRefusal;
