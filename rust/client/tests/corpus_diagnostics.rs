@@ -60,11 +60,21 @@ fn undefined_scheme_locates_inherited_and_operation_requirement_in_every_family(
                 } else {
                     "/paths/~1items/get/security/0/missing~0~1scheme"
                 };
-                for error in [
-                    op.describe().unwrap_err(),
+                let mut errors = vec![
                     op.prepare_case(&CaseInput::default()).unwrap_err(),
                     op.request().prepare().unwrap_err().clone(),
-                ] {
+                ];
+                // An undefined name is described and marks its alternative unusable;
+                // OpenAPI 3.2 reads it as a URI reference whose resource is missing.
+                if version == "3.2.1" {
+                    errors.push(op.describe().unwrap_err());
+                } else {
+                    let security = op.describe().unwrap().security;
+                    assert_eq!(security.len(), 1);
+                    assert!(security[0].requirements.is_empty());
+                    assert_eq!(security[0].undefined_schemes, ["missing~/scheme"]);
+                }
+                for error in errors {
                     if version == "3.2.1" {
                         assert_eq!(error.code(), Code::ResourceUnavailable);
                         assert_eq!(error.location().unwrap().pointer, pointer);
@@ -94,6 +104,74 @@ fn undefined_scheme_locates_inherited_and_operation_requirement_in_every_family(
             }
         }
     }
+}
+
+#[test]
+fn an_undefined_scheme_disables_only_its_alternative() {
+    let source = r#"{"openapi":"3.1.2","servers":[{"url":"https://example.test"}],
+        "components":{"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-API-Key"}}},
+        "paths":{
+            "/anonymous":{"get":{"operationId":"anonymous","security":[{"nosuch":[]},{}],
+                "responses":{"200":{"description":"ok"}}}},
+            "/keyed":{"get":{"operationId":"keyed","security":[{"other":[],"key":[],"nosuch":[]},{"key":[]}],
+                "responses":{"200":{"description":"ok"}}}}
+        }}"#;
+    let doc = Document::parse(source, None, Limits::default()).unwrap();
+    let key = || Credential::api_key("k1", vec!["https://example.test".into()]);
+
+    let anonymous = doc.operation_id("anonymous").unwrap();
+    let security = anonymous.describe().unwrap().security;
+    assert_eq!(security.len(), 2);
+    assert_eq!(security[0].undefined_schemes, ["nosuch"]);
+    assert!(security[0].requirements.is_empty());
+    assert!(security[1].undefined_schemes.is_empty());
+    assert!(security[1].requirements.is_empty());
+    let request = anonymous.request().security(1).prepare().unwrap();
+    assert!(request.credential_schemes().is_empty());
+
+    let keyed = doc.operation_id("keyed").unwrap();
+    let security = keyed.describe().unwrap().security;
+    assert_eq!(security[0].undefined_schemes, ["other", "nosuch"]);
+    let declared: Vec<_> = security[0]
+        .requirements
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(declared, ["key"]);
+    assert!(security[1].undefined_schemes.is_empty());
+    let request = keyed
+        .request()
+        .security(1)
+        .credential("key", key())
+        .prepare()
+        .unwrap();
+    assert_eq!(request.credential_schemes(), ["key"]);
+
+    // Electing the unusable alternative still refuses, naming the undefined scheme
+    // only through the requirement's location.
+    for (op, pointer) in [
+        (&anonymous, "/paths/~1anonymous/get/security/0/nosuch"),
+        (&keyed, "/paths/~1keyed/get/security/0/nosuch"),
+    ] {
+        let error = op
+            .request()
+            .security(0)
+            .credential("key", key())
+            .prepare()
+            .unwrap_err();
+        assert_location(
+            &error,
+            DiagnosticReason::UndefinedSecurityScheme,
+            pointer,
+            source,
+            "[]",
+        );
+    }
+    // Without an election, two alternatives remain a choice to make.
+    assert_eq!(
+        anonymous.request().prepare().unwrap_err().code(),
+        Code::AmbiguousSelection
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use dynamic_openapi_client::diagnostics::Code;
+use dynamic_openapi_client::diagnostics::{Code, DiagnosticReason, LimitKind};
 use dynamic_openapi_client::exact::Value;
 use dynamic_openapi_client::transport::{BodyState, DispatchEvidence, Provenance, UploadState};
 use dynamic_openapi_client::{
@@ -503,6 +503,19 @@ async fn response_limit_distinguishes_eof_from_more_bytes() {
         assert_eq!(received.raw().unwrap(), &body[..body.len().min(limit)]);
         assert_eq!(received.body_state().unwrap(), state);
         assert_eq!(received.provenance().unwrap(), Provenance::Wire);
+        if state == BodyState::Truncated {
+            assert!(outcome.error().is_none());
+            let refused = outcome.received_2xx_json_exact().unwrap_err();
+            assert_eq!(refused.code(), Code::IncompleteBody);
+            assert_eq!(
+                refused.reason(),
+                Some(&DiagnosticReason::Limit {
+                    kind: LimitKind::BodyBytes,
+                    maximum: limit,
+                    actual: limit + 1,
+                })
+            );
+        }
         server.await.unwrap();
     }
 }
@@ -616,6 +629,39 @@ async fn deadline_interrupts_body_and_keeps_metadata() {
     assert_eq!(received.status().unwrap(), 503);
     assert_eq!(received.raw().unwrap(), b"abc");
     assert_eq!(received.body_state().unwrap(), BodyState::Failed);
+    server.abort();
+}
+
+#[tokio::test]
+async fn missing_the_connect_deadline_is_a_connection_failure() {
+    // A TLS peer that accepts the connection and never answers the handshake holds the
+    // call in connection establishment until the connect deadline ends it, well
+    // before the total deadline. The request itself was never written.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let doc = document(
+        &format!("https://{}", listener.local_addr().unwrap()),
+        4096,
+        false,
+    );
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_millis(100))
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let outcome = execute(&client, &prepared(&doc), Cancellation::default()).await;
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+    assert_eq!(
+        outcome.host_error_detail(),
+        Some("connection or TLS establishment failed")
+    );
+    assert!(outcome.status().is_none());
+    assert!(!outcome.cancelled());
     server.abort();
 }
 

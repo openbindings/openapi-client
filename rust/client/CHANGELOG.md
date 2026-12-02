@@ -1,5 +1,31 @@
 # Unreleased (0.0.0)
 
+- Describe an operation whose security alternative names a scheme the
+  document does not declare. OAS 3.1.2 §4.8.30 requires each name to
+  correspond to a declared scheme, which makes that alternative unusable, but
+  `describe()` refused the whole operation, hiding its usable alternatives.
+  `SecurityAlternative` gains `undefined_schemes`, the undefined names in
+  authored order; `requirements` lists the alternative's declared schemes, and
+  an alternative with either list non-empty is not anonymous. Preparing a
+  request that elects such an alternative still refuses with
+  `UndefinedSecurityScheme`, and other alternatives prepare as before. In
+  OpenAPI 3.2 such a name is a URI reference, resolved as before. Code that
+  builds a `SecurityAlternative` with a struct literal must add the field.
+
+- Report a missed connect deadline in the native companion as the connection
+  failure it is. The companion tested for a timeout before a connection
+  failure, so a connection or TLS handshake that outlived the connect deadline
+  had the detail `request deadline exceeded`, which reads as if the request may
+  have been sent. Nothing is written before the connection is established, and
+  it now has the detail `connection or TLS establishment failed`, like any other
+  connection failure. The total deadline keeps its detail.
+
+- Name the bound when a JSON read refuses a body cut off at
+  `Limits::body_bytes`. The `IncompleteBody` refusal now has the reason
+  `Limit` of kind `BodyBytes`, with the bound as `maximum`, whether the host or
+  the core cut the body off; before, it could not be told from a failed body.
+  The code is unchanged, and truncation still sets no `Outcome::error()`.
+
 - Add `graph::YamlKeys` and `ResourceInput::yaml_keys`. With
   `YamlKeys::ScalarText` every scalar mapping key of a YAML resource is read as
   its text, so a hand-written `200:` response key is the member `"200"` rather
