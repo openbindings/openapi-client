@@ -1,5 +1,19 @@
 # Unreleased (0.0.0)
 
+- Report a missed connect deadline in the native companion as the connection
+  failure it is. The companion tested for a timeout before a connection
+  failure, so a connection or TLS handshake that outlived the connect deadline
+  had the detail `request deadline exceeded`, which reads as if the request may
+  have been sent. Nothing is written before the connection is established, and
+  it now has the detail `connection or TLS establishment failed`, like any other
+  connection failure. The total deadline keeps its detail.
+
+- Name the bound when a JSON read refuses a body cut off at
+  `Limits::body_bytes`. The `IncompleteBody` refusal now has the reason
+  `Limit` of kind `BodyBytes`, with the bound as `maximum`, whether the host or
+  the core cut the body off; before, it could not be told from a failed body.
+  The code is unchanged, and truncation still sets no `Outcome::error()`.
+
 - Add `graph::YamlKeys` and `ResourceInput::yaml_keys`. With
   `YamlKeys::ScalarText` every scalar mapping key of a YAML resource is read as
   its text, so a hand-written `200:` response key is the member `"200"` rather

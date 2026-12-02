@@ -1,4 +1,4 @@
-use crate::diagnostics::{Code, HostRefusal};
+use crate::diagnostics::{Code, DiagnosticReason, HostRefusal, LimitKind};
 use crate::exact::Value;
 pub use crate::prepare::PreparedRequest;
 use crate::{Cancellation, Diagnostic, Limits};
@@ -418,7 +418,7 @@ impl ReceivedResponse {
             return Err(Diagnostic::new(Code::IncompleteHeaders));
         }
         if self.body_state() != BodyState::Complete {
-            return Err(Diagnostic::new(Code::IncompleteBody));
+            return Err(self.incomplete_body());
         }
         if self.raw().is_empty() {
             return Err(Diagnostic::new(Code::EmptyBody));
@@ -456,6 +456,22 @@ impl ReceivedResponse {
         let mut limits = self.limits.clone();
         limits.document_bytes = limits.body_bytes;
         Value::parse_response(self.raw(), limits)
+    }
+    /// A body cut off at the retained-byte bound names that bound: at least one more
+    /// byte followed it. Other incomplete bodies, failed or truncated short of the
+    /// bound, carry no reason.
+    fn incomplete_body(&self) -> Diagnostic {
+        let incomplete = Diagnostic::new(Code::IncompleteBody);
+        let maximum = self.limits.body_bytes;
+        if self.body_state() == BodyState::Truncated && self.raw().len() == maximum {
+            incomplete.reasoned(DiagnosticReason::Limit {
+                kind: LimitKind::BodyBytes,
+                maximum,
+                actual: maximum.saturating_add(1),
+            })
+        } else {
+            incomplete
+        }
     }
 }
 /// Immutable execution and response evidence. Inspect body data independently of failure.

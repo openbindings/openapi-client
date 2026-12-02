@@ -92,7 +92,9 @@ impl ClientBuilder {
         self
     }
 
-    /// Set the connection deadline. The default is 10 seconds.
+    /// Set the connection deadline, which covers TCP, TLS and any proxy tunnel. The
+    /// default is 10 seconds. Missing it is a connection failure: the request was not
+    /// sent, and the outcome's detail is `connection or TLS establishment failed`.
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.inner = self.inner.connect_timeout(timeout);
         self
@@ -420,11 +422,16 @@ fn failed(
     }
 }
 
+// Connection establishment, TLS and a proxy tunnel included, ends before any request
+// bytes are written, so a failure there is reported as one whatever its cause: missing
+// the connect deadline is a timeout too, and testing it first would read as the request
+// deadline. A body read always follows an established connection, so the body stage
+// classifies only its own deadline.
 fn request_error(error: &reqwest::Error) -> &'static str {
-    if error.is_timeout() {
-        "request deadline exceeded"
-    } else if error.is_connect() {
+    if error.is_connect() {
         "connection or TLS establishment failed"
+    } else if error.is_timeout() {
+        "request deadline exceeded"
     } else {
         "request dispatch failed"
     }

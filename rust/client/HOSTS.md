@@ -147,8 +147,12 @@ alone does not create an `Outcome::error()` diagnostic or transport detail. JSON
 uninspected fields remain unclassified. Opaque evidence takes priority, followed
 by invalid status/retained fields or the contradictory `ExactFields` plus
 `Incomplete` assertion (`InvalidHostEvidence`); then known metadata incompleteness,
-body completeness, media and coding checks. JSON media is `application/json` or any
-type whose subtype ends in `+json`, the same rule request bodies use. The named JSON reads retain
+body completeness, media and coding checks. A body cut off at `Limits::body_bytes`,
+by the host or by the core, refuses with `IncompleteBody` and the reason `Limit` of
+kind `BodyBytes`: `maximum` is the bound and `actual` the lower bound one byte past
+it. A failed body, or one the host truncated short of the bound, has no reason.
+JSON media is `application/json` or any type whose subtype ends in `+json`, the
+same rule request bodies use. The named JSON reads retain
 their separate execution-diagnostic/cancellation/evidence/status/decode priority and preserve
 the decode result. Metadata cutoff/conversion failure alone must not be passed as
 `TransportResult::error_detail`, which reports transport failure.

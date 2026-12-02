@@ -317,3 +317,33 @@ fn host_refusals_remain_controlled_and_do_not_fabricate_locations() {
         assert_eq!(out.upload(), UploadState::NotStarted);
     }
 }
+
+#[test]
+fn a_body_cut_off_at_the_bound_names_the_bound() {
+    let bound = Some(DiagnosticReason::Limit {
+        kind: LimitKind::BodyBytes,
+        maximum: 64,
+        actual: 65,
+    });
+    for (delivered, state, reason) in [
+        // The host delivers more than the bound and the core cuts it off.
+        (65, BodyState::Complete, bound.clone()),
+        // The host cuts it off at the bound it was given.
+        (64, BodyState::Truncated, bound),
+        // Neither stops at the bound, so neither names it.
+        (3, BodyState::Truncated, None),
+        (64, BodyState::Failed, None),
+    ] {
+        let mut i = input(HeaderDelivery::Complete, HeaderFidelity::HostProcessed);
+        i.bytes = vec![b' '; delivered].into();
+        i.body_state = state;
+        let out = invoke(&prepare(2), i, UploadState::Unknown, None);
+        assert!(out.error().is_none());
+        assert_eq!(out.raw().unwrap().len(), delivered.min(64));
+        for refused in [out.body_json(), out.received_2xx_json_exact()] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.code(), Code::IncompleteBody);
+            assert_eq!(refused.reason(), reason.as_ref());
+        }
+    }
+}

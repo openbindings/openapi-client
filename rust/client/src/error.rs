@@ -448,7 +448,8 @@ pub enum Code {
     InvalidHostEvidence,
     /// JSON decoding was requested for an empty delivered body.
     EmptyBody,
-    /// JSON decoding was requested for incomplete/truncated body evidence.
+    /// JSON decoding was requested for incomplete/truncated body evidence. A body cut
+    /// off at `Limits::body_bytes` has the reason `Limit` of kind `BodyBytes`.
     IncompleteBody,
     /// JSON decoding was requested after known response-header delivery omission.
     IncompleteHeaders,
