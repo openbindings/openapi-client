@@ -1,6 +1,5 @@
-//! RFC3986 component handling and literal-dot reference resolution.
-//! The grammar parser is fluent-uri. Resolution implements only RFC3986 §5.2;
-//! percent-encoded dot segments and absent/empty components remain distinct.
+//! RFC 3986 component handling and literal-dot resolution for OpenAPI references.
+//! HTTP redirects use the URL Standard to resolve and serialize the next target.
 #![doc = include_str!("../SERIALIZATION.md")]
 use crate::Diagnostic;
 use crate::diagnostics::Code;
@@ -148,38 +147,13 @@ pub fn origin(target: &str) -> Result<String, Diagnostic> {
     }
     Ok(format!("{scheme}://{host}:{port}"))
 }
-/// Resolve a redirect's Location reference against the request target, drop any
-/// fragment and require an admitted HTTP(S) destination. Only literal dot
-/// segments are removed, and path and query keep their spelling. Scheme and host
-/// are written in lowercase but for a host's percent triples, which take uppercase
-/// hexadecimal, a default or empty port is left out and an empty path is "/":
-/// RFC 9110 §4.2.3 makes each the same URI and RFC 3986 §6.2.2.1 and §6.2.3 its
-/// normal form, the one HTTP stacks send, so a `Location` naming only an origin is
-/// usable.
+/// Resolve the HTTP Location using the host platforms' URL rules. Keep the
+/// serialized query intact, including an empty query, and omit the fragment.
 pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Diagnostic> {
-    let mut resolved = resolve(location, target)?;
-    // Scheme, authority, path and query never contain a raw '#', so the first
-    // one, if any, begins the fragment.
-    if let Some(fragment) = resolved.find('#') {
-        resolved.truncate(fragment);
-    }
-    let origin = origin(&resolved)?;
-    let default = if origin.starts_with("https:") {
-        ":443"
-    } else {
-        ":80"
-    };
-    let u = UriRef::parse(resolved.as_str()).map_err(|_| invalid())?;
-    let mut next = origin.strip_suffix(default).unwrap_or(&origin).to_owned();
-    next.push_str(match u.path().as_str() {
-        "" => "/",
-        path => path,
-    });
-    if let Some(query) = u.query() {
-        next.push('?');
-        next.push_str(query.as_str());
-    }
-    Ok(next)
+    let base = url::Url::parse(target).map_err(|_| invalid())?;
+    let mut next = base.join(location).map_err(|_| invalid())?;
+    next.set_fragment(None);
+    Ok(next.into())
 }
 pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, Diagnostic> {
     let u = UriRef::parse(server).map_err(|_| invalid())?;

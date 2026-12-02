@@ -336,7 +336,14 @@ async fn redirects_are_evidence_and_never_followed() {
 async fn replies(replies: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<Captured>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
+    (origin, serve_replies(listener, replies))
+}
+
+fn serve_replies(
+    listener: TcpListener,
+    replies: Vec<Vec<u8>>,
+) -> tokio::task::JoinHandle<Vec<Captured>> {
+    tokio::spawn(async move {
         let mut requests = Vec::new();
         for reply in replies {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -344,8 +351,7 @@ async fn replies(replies: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<
             stream.write_all(&reply).await.unwrap();
         }
         requests
-    });
-    (origin, task)
+    })
 }
 
 #[tokio::test]
@@ -427,6 +433,55 @@ async fn redirect_step_follows_a_native_chain_explicitly() {
     assert!(!moved.head.to_ascii_lowercase().contains("authorization"));
     let [root] = <[Captured; 1]>::try_from(end.await.unwrap()).unwrap();
     assert!(root.head.starts_with("GET / HTTP/1.1\r\n"));
+}
+
+#[tokio::test]
+async fn redirect_locations_reach_loopback_with_the_url_standard_target() {
+    let client = Client::new().unwrap();
+    for (bind, location, expected) in [
+        (
+            "127.0.0.1:0",
+            "?q='&q=%2f&flag+#frag",
+            "/items/alpha?q=%27&q=%2f&flag+",
+        ),
+        ("127.0.0.1:0", "%2e%2E/next", "/next"),
+        ("127.0.0.1:0", "http://127.1:PORT/v4", "/v4"),
+        ("[::1]:0", "http://[0:0:0:0:0:0:0:1]:PORT/v6", "/v6"),
+        ("127.0.0.1:0", "http://%31%32%37.0.0.1:PORT/host", "/host"),
+    ] {
+        let listener = TcpListener::bind(bind).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let location = location.replace("PORT", &address.port().to_string());
+        let server = serve_replies(
+            listener,
+            vec![
+                response(
+                    "303 See Other",
+                    &format!("Connection: close\r\nLocation: {location}\r\n"),
+                    b"",
+                ),
+                response("200 OK", "Connection: close\r\n", b"{}"),
+            ],
+        );
+        let origin = format!("http://{address}");
+        let request = prepared(&document(&origin, 4096, false));
+        let cancel = Cancellation::default();
+        let outcome = execute(&client, &request, cancel.clone()).await;
+        let next = request.follow_redirect(&outcome).unwrap().unwrap();
+        assert_eq!(next.target(), format!("{origin}{expected}"), "{location}");
+        assert_eq!(execute(&client, &next, cancel).await.status(), Some(200));
+
+        let requests = server.await.unwrap();
+        let head = &requests[1].head;
+        assert_eq!(
+            head.lines().next().unwrap(),
+            format!("GET {expected} HTTP/1.1")
+        );
+        assert!(
+            head.lines()
+                .any(|line| line.eq_ignore_ascii_case(&format!("host: {address}")))
+        );
+    }
 }
 
 #[tokio::test]
