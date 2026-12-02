@@ -1,8 +1,7 @@
 # Maintained client API contract
 
 Status: the unpublished Rust development line. This is not an API stabilization
-or full-edition conformance claim. Go and TypeScript are legacy and are not the
-maintained client; their preserved API snapshots describe that separate line.
+or full-edition conformance claim.
 
 ## Product promise
 
@@ -99,8 +98,8 @@ graphs and actual hosts. Examples and tests must agree with implemented
 profiles, refusals, ownership and native evidence. Full standards coverage,
 streaming, acquisition, schema evaluation, complete host qualification and a
 supported TypeScript facade remain open. The
-[release contract](release-qualification.md) separates these claims from legacy
-qualification and downstream integration schedules.
+[release contract](release-qualification.md) separates these claims from
+downstream integration schedules.
 
 The [capability and policy matrix](../rust/client/CAPABILITIES.md) records the
 implemented shapes, standards authority, policies and verification scope.
