@@ -354,6 +354,53 @@ fn serve_replies(
     })
 }
 
+#[test]
+fn localhost_reaches_both_loopback_families_without_system_resolution() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    // hyper-util runs system lookups on Tokio's blocking pool. Occupy its only
+    // worker so a lookup would time out even if the OS resolves localhost.
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let worker = runtime.spawn_blocking(move || hold.recv());
+    runtime.block_on(async {
+        let client = Client::new().unwrap();
+        for bind in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = match TcpListener::bind(bind).await {
+                Ok(listener) => listener,
+                Err(error) if bind == "[::1]:0" => {
+                    eprintln!("Skipping IPv6 localhost check: cannot bind {bind}: {error}");
+                    continue;
+                }
+                Err(error) => panic!("cannot bind {bind}: {error}"),
+            };
+            let host = format!("localhost:{}", listener.local_addr().unwrap().port());
+            let server = serve_replies(
+                listener,
+                vec![response("200 OK", "Connection: close\r\n", b"{}")],
+            );
+            let request = prepared(&document(&format!("http://{host}"), 4096, false));
+            let outcome = execute(&client, &request, Cancellation::default()).await;
+            assert_eq!(outcome.status(), Some(200), "{bind}");
+            let requests = tokio::time::timeout(Duration::from_secs(3), server)
+                .await
+                .expect("loopback listener did not receive the request")
+                .unwrap();
+            let host_field = format!("Host: {host}");
+            assert!(
+                requests[0]
+                    .head
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case(&host_field))
+            );
+        }
+    });
+    release.send(()).unwrap();
+    runtime.block_on(worker).unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn redirect_step_follows_a_native_chain_explicitly() {
     let (last, end) = replies(vec![response(

@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Resolve the exact host `localhost` to `127.0.0.1` and `::1` in the native
+  client. A system resolver or hosts file could previously send a direct
+  request for `localhost` to another machine.
+
 - Accept a valid OpenAPI 3.2 Response Object without `description`. OAS 3.2.1
   §4.17.1 no longer marks it REQUIRED, but the client required it in every
   edition, so such a response blocked `describe()` and preparation of its whole

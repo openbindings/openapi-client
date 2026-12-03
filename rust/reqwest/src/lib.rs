@@ -11,7 +11,12 @@ use dynamic_openapi_client::transport::{
 use dynamic_openapi_client::{
     Cancellation, Credential, Diagnostic, Header, Outcome, RequestBuilder,
 };
-use std::{fmt, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+    time::Duration,
+};
 
 /// Explicit TLS trust configuration using the backend's certificate type.
 pub mod tls {
@@ -211,6 +216,9 @@ impl Client {
     /// Begin configuring a client. It cannot acquire ambient authentication,
     /// cookies or proxy configuration, follow redirects or replay a started request;
     /// it uses a proxy only when the host supplies one with `ClientBuilder::proxy`.
+    /// For direct connections, it resolves the exact host `localhost` to
+    /// `127.0.0.1` and `::1` without consulting the system resolver
+    /// ([RFC 6761 §6.3](https://www.rfc-editor.org/rfc/rfc6761#section-6.3)).
     /// Proven-never-serialized recovery is permitted within the request deadline.
     pub fn builder() -> ClientBuilder {
         let inner = reqwest::Client::builder()
@@ -219,6 +227,13 @@ impl Client {
             .retry(reqwest::retry::never())
             .referer(false)
             .no_proxy()
+            .resolve_to_addrs(
+                "localhost",
+                &[
+                    (Ipv4Addr::LOCALHOST, 0).into(),
+                    (Ipv6Addr::LOCALHOST, 0).into(),
+                ],
+            )
             .no_gzip()
             .no_brotli()
             .no_deflate()
