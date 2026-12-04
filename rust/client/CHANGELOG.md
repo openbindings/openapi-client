@@ -1,5 +1,12 @@
 # Unreleased (0.0.0)
 
+- Match a concrete request media type such as `application/vnd.example+json`
+  against a structured-suffix range such as `application/*+json`, ignoring
+  ASCII case. The match requires the same top-level type and a subtype ending
+  in `+suffix`. An exact subtype takes precedence, followed by `type/*+suffix`,
+  `type/*` and `*/*`. Within each rank, more matching parameters take precedence
+  and ties still refuse.
+
 - Send `Content-Length: 0` when the native client sends an empty request body,
   as recommended by RFC 9110 §8.6.
 

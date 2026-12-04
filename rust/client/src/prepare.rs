@@ -3063,10 +3063,15 @@ pub(crate) fn parse_media(s: &str, ranges: bool) -> Result<Media, Diagnostic> {
     if ty.is_empty() || sub.is_empty() || !ty.bytes().all(token) || !sub.bytes().all(token) {
         return Err(bad());
     }
-    if (ty.contains('*') || sub.contains('*'))
-        && (!ranges || !(ty == "*" && sub == "*" || !ty.contains('*') && sub == "*"))
-    {
-        return Err(bad());
+    if ty.contains('*') || sub.contains('*') {
+        let suffix_range = sub
+            .strip_prefix("*+")
+            .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('*'));
+        let valid_range =
+            ty == "*" && sub == "*" || !ty.contains('*') && (sub == "*" || suffix_range);
+        if !ranges || !valid_range {
+            return Err(bad());
+        }
     }
     let mut parameters = BTreeMap::new();
     let mut rest = tail;
@@ -3139,24 +3144,26 @@ pub(crate) fn media_type(s: &str) -> Result<(String, bool), Diagnostic> {
 pub(crate) fn media_matches(key: &Media, selected: &Media) -> Option<(u8, usize)> {
     let (ty, sub) = key.essence.split_once('/')?;
     let (st, ss) = selected.essence.split_once('/')?;
-    if !(ty == "*" || ty == st)
-        || !(sub == "*" || sub == ss)
-        || !key.parameters.iter().all(|(k, v)| {
-            selected.parameters.get(k).is_some_and(|s| {
-                if k == "charset" {
-                    s.eq_ignore_ascii_case(v)
-                } else {
-                    s == v
-                }
-            })
+    let specificity = match (ty, sub) {
+        ("*", "*") => 0,
+        _ if ty != st => return None,
+        (_, "*") => 1,
+        _ if sub == ss => 3,
+        _ if sub.starts_with("*+") && ss.ends_with(&sub[1..]) => 2,
+        _ => return None,
+    };
+    if !key.parameters.iter().all(|(k, v)| {
+        selected.parameters.get(k).is_some_and(|s| {
+            if k == "charset" {
+                s.eq_ignore_ascii_case(v)
+            } else {
+                s == v
+            }
         })
-    {
+    }) {
         return None;
     }
-    Some((
-        u8::from(ty != "*") + u8::from(sub != "*"),
-        key.parameters.len(),
-    ))
+    Some((specificity, key.parameters.len()))
 }
 pub(crate) fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
@@ -3641,6 +3648,40 @@ impl std::fmt::Debug for Body {
             Self::Json(v) => f.debug_tuple("Body::Json").field(&v.raw().len()).finish(),
             Self::Raw(b) => f.debug_tuple("Body::Raw").field(&b.len()).finish(),
             Self::Form(form) => f.debug_tuple("Form").field(&form.len()).finish(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    #[test]
+    fn suffix_ranges_rank_between_exact_subtypes_and_wildcards() {
+        let selected = parse_media("application/vnd.example+json; profile=example", false).unwrap();
+        let ranks = [
+            "*/*; profile=example",
+            "application/*; profile=example",
+            "Application/*+JSON",
+            "application/*+json; profile=example",
+            "application/vnd.example+json",
+        ]
+        .map(|key| media_matches(&parse_media(key, true).unwrap(), &selected).unwrap());
+        assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]), "{ranks:?}");
+    }
+
+    #[test]
+    fn suffix_range_requires_a_concrete_type_and_a_nonempty_suffix() {
+        let key = "application/*+xml";
+        assert!(parse_media(key, true).is_ok());
+        assert!(parse_media(key, false).is_err());
+        for key in [
+            "*/*+xml",
+            "application/*+",
+            "application/*+x*l",
+            "application/x*+xml",
+        ] {
+            assert!(parse_media(key, true).is_err(), "{key}");
         }
     }
 }

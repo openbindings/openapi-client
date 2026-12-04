@@ -108,6 +108,7 @@ fn automatic_media_election_counts_body_compatible_choices() {
         json!({"application/json": {}, "text/plain": {}}),
         json!({"application/json": {}, "application/xml": {}, "bad/type/extra": {}}),
         json!({"application/json": {}, "application/*": {}}),
+        json!({"application/json": {}, "application/*+json": {}}),
     ] {
         let request = operation("/", &[], Some(content))
             .prepare_case(&CaseInput {
@@ -172,6 +173,11 @@ fn automatic_media_election_counts_body_compatible_choices() {
         ),
         (
             json!({"application/*": {}}),
+            json_body(),
+            Code::InvalidSelection,
+        ),
+        (
+            json!({"application/*+json": {}}),
             json_body(),
             Code::InvalidSelection,
         ),
@@ -242,6 +248,58 @@ fn a_json_structured_suffix_is_json_under_any_top_level_type() {
                 .code(),
             Code::UnsupportedMedia
         );
+    }
+}
+
+#[test]
+fn explicit_suffix_media_selection_matches_concrete_json() {
+    let media = "application/vnd.example+json";
+    for content in [
+        json!({"application/json": {}, "application/*+json": {}}),
+        json!({"application/*+json": {}, "application/*": {}}),
+        json!({"application/vnd.example+json": {}, "application/*+json": {}}),
+    ] {
+        let request = operation("/", &[], Some(content))
+            .request()
+            .json(&json!({"event": "created"}))
+            .media(media)
+            .prepare()
+            .unwrap();
+        assert_eq!(request.body_kind(), "json");
+        assert_eq!(
+            request
+                .headers()
+                .iter()
+                .find(|h| h.name() == "Content-Type")
+                .unwrap()
+                .value(),
+            media.as_bytes()
+        );
+    }
+    for (media, content, code) in [
+        (
+            "application/json",
+            json!({"application/*+json": {}}),
+            Code::InvalidSelection,
+        ),
+        (
+            "text/vnd.x+json",
+            json!({"application/*+json": {}}),
+            Code::InvalidSelection,
+        ),
+        (
+            media,
+            json!({"application/*+json": {}, "Application/*+JSON": {}}),
+            Code::AmbiguousSelection,
+        ),
+    ] {
+        let error = operation("/", &[], Some(content))
+            .request()
+            .json(&json!({"event": "created"}))
+            .media(media)
+            .prepare()
+            .unwrap_err();
+        assert_eq!(error.code(), code, "{media}");
     }
 }
 
