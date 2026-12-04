@@ -105,6 +105,68 @@ async fn execute(
 }
 
 #[tokio::test]
+async fn request_framing_distinguishes_empty_from_absent_content() {
+    let doc = Document::parse(
+        r#"{
+            "openapi":"3.1.0", "info":{"title":"local test","version":"1"},
+            "paths":{"/items":{
+                "get":{"operationId":"list","responses":{"200":{"description":"ok"}}},
+                "post":{"operationId":"create",
+                    "requestBody":{"required":true,"content":{"text/plain":{"schema":{"type":"string"}}}},
+                    "responses":{"200":{"description":"ok"}}},
+                "put":{"operationId":"replace",
+                    "requestBody":{"required":true,"content":{"application/octet-stream":{}}},
+                    "responses":{"200":{"description":"ok"}}}
+            }}
+        }"#,
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let client = Client::new().unwrap();
+    for (operation, method, body, length) in [
+        ("list", "GET", None, None),
+        ("create", "POST", Some(b"".as_slice()), Some("0")),
+        ("replace", "PUT", Some(b"".as_slice()), Some("0")),
+        ("replace", "PUT", Some(b"\x00\xff".as_slice()), Some("2")),
+    ] {
+        let (origin, server) = one_reply(response("200 OK", "", b"{}")).await;
+        let mut request = doc
+            .operation_id(operation)
+            .unwrap()
+            .request()
+            .base_url(&origin);
+        if let Some(body) = body {
+            request = request.raw_body(body);
+        }
+        assert_eq!(client.send(request).await.status(), Some(200));
+
+        let received = server.await.unwrap();
+        assert!(
+            received
+                .head
+                .starts_with(&format!("{method} /items HTTP/1.1\r\n"))
+        );
+        let mut headers = received
+            .head
+            .lines()
+            .filter_map(|line| line.split_once(':'));
+        let lengths: Vec<_> = headers
+            .clone()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map(|(_, value)| value.trim())
+            .collect();
+        assert_eq!(lengths, length.as_slice(), "{}", received.head);
+        assert!(
+            !headers.any(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding")),
+            "{}",
+            received.head
+        );
+        assert_eq!(received.body, body.unwrap_or_default());
+    }
+}
+
+#[tokio::test]
 async fn accept_encoding_defaults_to_identity_only_when_absent() {
     let client = Client::new().unwrap();
     for (supplied, expected) in [

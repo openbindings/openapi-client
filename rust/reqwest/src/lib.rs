@@ -393,6 +393,13 @@ pub mod advanced {
                 let admission = dispatch.response_admission();
                 let mut request = request;
                 if let Some(body) = dispatch.body() {
+                    // Hyper omits the length header for an empty body.
+                    if body.is_empty() {
+                        request.headers_mut().insert(
+                            reqwest::header::CONTENT_LENGTH,
+                            reqwest::header::HeaderValue::from_static("0"),
+                        );
+                    }
                     *request.body_mut() = Some(bytes::Bytes::from_owner(body.clone()).into());
                 }
                 client.exchange(request, admission, cancellation)
