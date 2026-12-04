@@ -126,6 +126,37 @@ fn borrowed_shared_files_and_exact_metadata_use_owned_prepared_bytes() {
     }
 }
 #[test]
+fn multipart_part_media_matches_a_suffix_range() {
+    let doc = document(
+        "3.1.2",
+        "multipart/form-data",
+        json!({"metadata":{"type":"object"}}),
+        json!({"metadata":{"contentType":"application/json, application/*+json"}}),
+        Limits::default(),
+    );
+    let operation = doc.operation_id("send").unwrap();
+    let field = operation
+        .describe_form_field("multipart/form-data", "metadata")
+        .unwrap();
+    assert_eq!(
+        field.representation.unwrap().media_types,
+        ["application/json", "application/*+json"]
+    );
+    let request = operation
+        .request()
+        .form_fields([FormField::part(
+            "metadata",
+            Part::bytes(br#"{"event":"created"}"#.as_slice())
+                .media_type("application/vnd.example+json"),
+        )])
+        .prepare()
+        .unwrap();
+    let body = std::str::from_utf8(request.body().unwrap()).unwrap();
+    assert!(
+        body.contains("Content-Type: application/vnd.example+json\r\n\r\n{\"event\":\"created\"}")
+    );
+}
+#[test]
 fn arrays_and_media_style_precedence_follow_minor_profiles() {
     let values = [TestValue::String("a"), TestValue::String("b")];
     for version in ["3.0.4", "3.1.2", "3.2.1"] {
