@@ -4,8 +4,8 @@ use crate::document::Store;
 use crate::exact::{Value, ValueKind};
 pub use crate::form_description::SchemaDescription;
 use crate::graph::{
-    Context, Graph, NeedFact, NodeKey, ObjectKind, bound, identity_key, key, resolve_uri,
-    without_fragment,
+    Context, Graph, NeedFact, NodeKey, ObjectKind, PRIVATE_ROOT, ScopedUri, bound, identity_key,
+    key, resolve_scoped, without_fragment,
 };
 use crate::graph::{
     ReferenceKind, ResourceFragment, ResourceHandle, ResourceId, ResourceInterpretation,
@@ -203,13 +203,13 @@ impl SchemaHandle {
     pub fn schema_resource_root(&self) -> Value {
         self.store.graph.value(self.scope().root)
     }
-    /// Canonical lexical resource identity, when one exists.
+    /// Canonical lexical resource URI, when it has a public identity.
     pub fn schema_resource_uri(&self) -> Option<&str> {
-        self.scope().uri.as_deref()
+        self.scope().base.as_ref().and_then(ScopedUri::public_uri)
     }
-    /// Base used for this schema's relative references.
+    /// Public base used for relative references. A private schema base returns `None`.
     pub fn effective_base(&self) -> Option<&str> {
-        self.scope().base.as_deref()
+        self.schema_resource_uri()
     }
     /// Physical pointer relative to the lexical schema resource root.
     pub fn resource_relative_pointer(&self) -> &str {
@@ -354,8 +354,17 @@ pub(crate) struct Scope {
     pub root: NodeKey,
     pub profile: Arc<SchemaProfile>,
     pub fallback: Arc<SchemaProfile>,
-    pub base: Option<Arc<str>>,
-    pub uri: Option<Arc<str>>,
+    base: Option<ScopedUri<Arc<str>>>,
+}
+impl Scope {
+    fn reference_base(&self) -> Option<ScopedUri<&str>> {
+        self.base.as_ref().map(ScopedUri::borrowed).or_else(|| {
+            self.profile.modern().then_some(ScopedUri {
+                text: PRIVATE_ROOT,
+                private: Some(ResourceId(self.root.0)),
+            })
+        })
+    }
 }
 struct Node {
     scope: usize,
@@ -369,13 +378,13 @@ pub(crate) struct SchemaIndex {
 struct SchemaState {
     nodes: HashMap<NodeKey, Node>,
     scopes: Vec<Scope>,
-    identities: HashMap<String, NodeKey>,
+    identities: HashMap<Option<ResourceId>, HashMap<String, NodeKey>>,
     anchors: HashMap<NodeKey, HashMap<String, (NodeKey, bool)>>,
     roots: HashSet<NodeKey>,
     inferred: HashMap<NodeKey, (Arc<SchemaProfile>, NodeKey)>,
     bytes: usize,
     edges: usize,
-    anonymous_anchors: usize,
+    identity_count: usize,
 }
 impl SchemaIndex {
     // Reads never initialize storage. Only an admitted first schema seed does.
@@ -388,12 +397,24 @@ impl SchemaIndex {
     fn anchor(&self, root: NodeKey, name: &str) -> Option<&(NodeKey, bool)> {
         self.state.as_ref()?.anchors.get(&root)?.get(name)
     }
-    pub(crate) fn indexed_identity(&self, normalized: &str) -> Option<NodeKey> {
-        self.state.as_ref()?.identities.get(normalized).copied()
+    pub(crate) fn indexed_identity(
+        &self,
+        private: Option<ResourceId>,
+        normalized: &str,
+    ) -> Option<NodeKey> {
+        self.state
+            .as_ref()?
+            .identities
+            .get(&private)?
+            .get(normalized)
+            .copied()
     }
     #[cfg(test)]
     pub(crate) fn identity_keys(&self) -> impl Iterator<Item = &String> {
-        self.state.iter().flat_map(|state| state.identities.keys())
+        self.state
+            .iter()
+            .filter_map(|state| state.identities.get(&None))
+            .flat_map(|public| public.keys())
     }
     // Mutation and direct storage access are confined to admitted seed indexing.
     fn state(&self) -> &SchemaState {
@@ -429,16 +450,11 @@ impl SchemaIndex {
         value: &Value,
     ) -> Result<(), Diagnostic> {
         let (existing_identities, existing_bytes) = graph.metadata_usage();
-        let (schema_bytes, schema_identities) =
-            graph.schemas.state.as_ref().map_or((0, 0), |state| {
-                (
-                    state.bytes,
-                    state
-                        .identities
-                        .len()
-                        .saturating_add(state.anonymous_anchors),
-                )
-            });
+        let (schema_bytes, schema_identities) = graph
+            .schemas
+            .state
+            .as_ref()
+            .map_or((0, 0), |state| (state.bytes, state.identity_count));
         bound(
             existing_bytes,
             schema_bytes.saturating_add(bytes),
@@ -455,15 +471,14 @@ impl SchemaIndex {
         .map_err(|e| value.locate(e))?;
         // Preserve admission before the first state allocation. An empty index
         // never constructs even the RandomState seeds of its maps and set.
-        graph.schemas.state.get_or_insert_with(Box::default).bytes += bytes;
+        let state = graph.schemas.state.get_or_insert_with(Box::default);
+        state.bytes += bytes;
+        state.identity_count += identities;
         Ok(())
     }
-    fn identity(graph: &mut Graph, uri: &str, value: &Value) -> Result<(), Diagnostic> {
-        let identity = identity_key(uri).map_err(|e| value.locate(e))?;
-        let previous = graph
-            .schemas
-            .indexed_identity(&identity)
-            .or(graph.physical_identity(uri)?);
+    fn identity(graph: &mut Graph, uri: ScopedUri<&str>, value: &Value) -> Result<(), Diagnostic> {
+        let identity = identity_key(uri.text).map_err(|e| value.locate(e))?;
+        let previous = graph.indexed_identity(uri.private, &identity);
         if let Some(previous) = previous {
             if previous != key(value) {
                 return Err(value.locate(Diagnostic::identity_collision(&graph.value(previous))));
@@ -475,6 +490,8 @@ impl SchemaIndex {
             .schemas
             .state_mut()
             .identities
+            .entry(uri.private)
+            .or_default()
             .insert(identity, key(value));
         Ok(())
     }
@@ -638,7 +655,8 @@ impl SchemaIndex {
             let scope = graph.schemas.scope(node).expect("indexed edge").clone();
             let value = graph.value(edge);
             let Some(text) = value.as_str() else { continue };
-            let Ok(address) = graph.address(&value, text, scope.base.as_deref(), scope.root) else {
+            let Ok(address) = graph.address(&value, text, scope.reference_base(), scope.root)
+            else {
                 continue;
             };
             if address.fragment != ResourceFragment::Root {
@@ -714,8 +732,7 @@ impl SchemaIndex {
             root: (owner.id.0, 0),
             profile: seed.profile,
             fallback: seed.fallback,
-            uri: base.clone(),
-            base,
+            base: base.map(ScopedUri::public),
         };
         let mut queue = VecDeque::new();
         queue.push_back((seed.value, initial, true));
@@ -767,19 +784,21 @@ impl SchemaIndex {
                         })?;
                         bound(0, text.len(), limits.target_bytes, LimitKind::TargetBytes)
                             .map_err(|e| id.locate(e))?;
-                        let uri =
-                            resolve_uri(text, scope.base.as_deref()).map_err(|e| id.locate(e))?;
-                        if uri.split_once('#').is_some_and(|(_, f)| !f.is_empty()) {
+                        let uri = resolve_scoped(text, scope.reference_base())
+                            .map_err(|e| id.locate(e))?;
+                        if uri.text.split_once('#').is_some_and(|(_, f)| !f.is_empty()) {
                             return Err(id.error(Code::InvalidResourceUri));
                         }
-                        Ok(without_fragment(&uri).to_owned())
+                        Ok(ScopedUri {
+                            text: Arc::<str>::from(without_fragment(&uri.text)),
+                            private: uri.private,
+                        })
                     })();
                     match result {
                         Ok(uri) => {
-                            new_identity = Some((uri.clone(), id.clone()));
+                            new_identity = Some((uri.clone(), id));
                             scope.root = key(&value);
-                            scope.base = Some(Arc::from(uri.as_str()));
-                            scope.uri = scope.base.clone();
+                            scope.base = Some(uri);
                             boundary = true;
                         }
                         Err(error) if matches!(error.code(), Code::Limit | Code::Cancelled) => {
@@ -826,8 +845,8 @@ impl SchemaIndex {
                 continue;
             }
             if let Some((uri, id)) = new_identity {
-                Self::charge(graph, uri.len(), 0, &id)?;
-                Self::identity(graph, &uri, &value)?;
+                Self::charge(graph, uri.text.len(), 0, &id)?;
+                Self::identity(graph, uri.borrowed(), &value)?;
             }
             if value.kind() != ValueKind::Object
                 && !(scope.profile.modern() && value.kind() == ValueKind::Boolean)
@@ -883,12 +902,11 @@ impl SchemaIndex {
                             return Err(anchor.locate(Diagnostic::identity_collision(&previous)));
                         }
                         Self::charge(graph, name.len(), 0, &anchor)?;
-                        if let Some(base) = &scope.base {
+                        if let Some(base) = scope.base.as_ref().and_then(ScopedUri::public_uri) {
                             let uri = format!("{}#{name}", without_fragment(base));
-                            Self::identity(graph, &uri, &value)?;
+                            Self::identity(graph, ScopedUri::public(&uri), &value)?;
                         } else {
                             Self::charge(graph, 0, 1, &anchor)?;
-                            graph.schemas.state_mut().anonymous_anchors += 1;
                         }
                         graph
                             .schemas
@@ -1086,14 +1104,15 @@ impl Graph {
             .as_str()
             .ok_or_else(|| source.error(Code::InvalidReference))?;
         let scope = self.schemas.scope(node).expect("checked");
-        let address = self.address(&source, reference, scope.base.as_deref(), scope.root)?;
+        let address = self.address(&source, reference, scope.reference_base(), scope.root)?;
         checkpoint(cancellation)?;
         // A requested-resource string is diagnostic data. Successful traversal
         // needs only the borrowed address and must not allocate this copy.
         let request = || {
             address
                 .uri
-                .as_deref()
+                .as_ref()
+                .and_then(ScopedUri::public_uri)
                 .map(|u| without_fragment(u).to_owned())
         };
         let need = |kind, target, uri| NeedFact {
@@ -1108,10 +1127,11 @@ impl Graph {
             need: kind,
         };
         let Some(root) = address.root.or(address.exact) else {
+            let uri = request().ok_or_else(|| source.error(Code::MissingReference))?;
             return Err(source.error(Code::ResourceUnavailable).need_fact(need(
                 ResourceNeedKind::Bytes,
                 None,
-                request(),
+                Some(uri),
             )));
         };
         let resource = self
@@ -1197,9 +1217,10 @@ impl Graph {
             && root != target_scope.root
         {
             Some(SchemaAccessReason::CrossingPointer)
-        } else if let (Some(uri), Some(canonical)) = (&address.uri, &target_scope.uri) {
-            (without_fragment(uri) != canonical.as_ref()
-                && identity_key(without_fragment(uri))? != identity_key(canonical)?)
+        } else if let (Some(uri), Some(canonical)) = (&address.uri, target_scope.reference_base()) {
+            (uri.private != canonical.private
+                || (without_fragment(&uri.text) != canonical.text
+                    && identity_key(without_fragment(&uri.text))? != identity_key(canonical.text)?))
             .then_some(SchemaAccessReason::RetrievalAlias)
         } else {
             None
@@ -1288,7 +1309,7 @@ mod lazy_index_tests {
                         doc.0
                             .graph
                             .schemas
-                            .indexed_identity("https://ignored.example")
+                            .indexed_identity(None, "https://ignored.example")
                             .is_none()
                     );
                     assert!(doc.0.graph.schemas.state.is_none());
@@ -1331,15 +1352,14 @@ mod lazy_index_tests {
             assert!(
                 doc.0
                     .graph
-                    .physical_identity("https://docs.example/parts")
-                    .unwrap()
+                    .indexed_identity(None, "https://docs.example/parts")
                     .is_some()
             );
             assert!(
                 doc.0
                     .graph
                     .schemas
-                    .indexed_identity("https://docs.example/parts")
+                    .indexed_identity(None, "https://docs.example/parts")
                     .is_none()
             );
             assert!(doc.0.graph.schemas.state.is_none());

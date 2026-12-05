@@ -188,7 +188,8 @@ impl std::fmt::Debug for ResourceInput {
     }
 }
 impl ResourceInput {
-    /// Supply bytes without inventing a base URI. Local fragments remain meaningful.
+    /// Supply bytes without a retrieval URI. Local fragments resolve. Modern Schema
+    /// Objects have a private base for relative identifiers and references.
     pub fn anonymous(bytes: impl Into<Arc<[u8]>>) -> Self {
         Self {
             bytes: bytes.into(),
@@ -1108,19 +1109,58 @@ fn absolute_uri(uri: &str, fragment: bool) -> Result<fluent_uri::UriRef<&str>, D
 pub(crate) fn without_fragment(uri: &str) -> &str {
     uri.split_once('#').map_or(uri, |(s, _)| s)
 }
+// The string supplies RFC 3986 components. A private URI also requires the
+// owning ResourceId, which cannot be supplied by a URI in an input document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScopedUri<T> {
+    pub text: T,
+    pub private: Option<ResourceId>,
+}
+impl<T> ScopedUri<T> {
+    pub fn public(text: T) -> Self {
+        Self {
+            text,
+            private: None,
+        }
+    }
+}
+impl<T: AsRef<str>> ScopedUri<T> {
+    pub fn borrowed(&self) -> ScopedUri<&str> {
+        ScopedUri {
+            text: self.text.as_ref(),
+            private: self.private,
+        }
+    }
+    pub fn public_uri(&self) -> Option<&str> {
+        self.private.is_none().then(|| self.text.as_ref())
+    }
+}
+// Only the URI components are shared. Each anonymous source owns a distinct base.
+pub(crate) const PRIVATE_ROOT: &str = "x:/";
+
 pub(crate) fn resolve_uri(reference: &str, base: Option<&str>) -> Result<String, Diagnostic> {
+    Ok(resolve_scoped(reference, base.map(ScopedUri::public))?.text)
+}
+pub(crate) fn resolve_scoped(
+    reference: &str,
+    base: Option<ScopedUri<&str>>,
+) -> Result<ScopedUri<String>, Diagnostic> {
     let parsed = fluent_uri::UriRef::parse(reference)
         .map_err(|_| Diagnostic::new(Code::InvalidResourceUri))?;
     if parsed.authority().is_some_and(|a| a.userinfo().is_some()) {
         return Err(Diagnostic::new(Code::InvalidResourceUri));
     }
     let base = if parsed.scheme().is_some() {
-        reference
+        ScopedUri::public(reference)
     } else {
         base.ok_or_else(|| Diagnostic::new(Code::MissingResourceBase))?
     };
-    crate::uri::resolve(reference, without_fragment(base))
-        .map_err(|_| Diagnostic::new(Code::InvalidResourceUri))
+    let text = crate::uri::resolve(reference, without_fragment(base.text))
+        .map_err(|_| Diagnostic::new(Code::InvalidResourceUri))?;
+    Ok(ScopedUri {
+        text,
+        private: base.private,
+    })
 }
 pub(crate) fn identity_key(uri: &str) -> Result<String, Diagnostic> {
     let parsed = absolute_uri(uri, true)?;
@@ -1593,17 +1633,17 @@ impl Graph {
             .at_identity(key.1)
             .expect("indexed value")
     }
-    pub(crate) fn physical_identity(&self, uri: &str) -> Result<Option<NodeKey>, Diagnostic> {
-        Ok(self
-            .admission
-            .aliases
-            .get(&identity_key(uri)?)
-            .map(|id| (id.0, 0)))
-    }
-    fn indexed_identity(&self, normalized: &str) -> Option<NodeKey> {
+    pub(crate) fn indexed_identity(
+        &self,
+        private: Option<ResourceId>,
+        normalized: &str,
+    ) -> Option<NodeKey> {
         self.schemas
-            .indexed_identity(normalized)
-            .or_else(|| self.admission.aliases.get(normalized).map(|id| (id.0, 0)))
+            .indexed_identity(private, normalized)
+            .or_else(|| match private {
+                Some(id) => (normalized == PRIVATE_ROOT).then_some((id.0, 0)),
+                None => self.admission.aliases.get(normalized).map(|id| (id.0, 0)),
+            })
     }
     pub(crate) fn metadata_usage(&self) -> (usize, usize) {
         (
@@ -1617,7 +1657,7 @@ impl Graph {
         &self,
         source: &Value,
         reference: &str,
-        base: Option<&str>,
+        base: Option<ScopedUri<&str>>,
         local_root: NodeKey,
     ) -> Result<Address, Diagnostic> {
         bound(
@@ -1639,15 +1679,15 @@ impl Graph {
                 )?,
             });
         }
-        let uri = resolve_uri(reference, base).map_err(|e| source.locate(e))?;
-        let fragment = decode_fragment(uri.split_once('#').map_or("", |(_, f)| f), source)?;
-        let normalized = identity_key(&uri)?;
-        let exact = self.indexed_identity(&normalized);
+        let uri = resolve_scoped(reference, base).map_err(|e| source.locate(e))?;
+        let fragment = decode_fragment(uri.text.split_once('#').map_or("", |(_, f)| f), source)?;
+        let normalized = identity_key(&uri.text)?;
+        let exact = self.indexed_identity(uri.private, &normalized);
         // Normalization preserves delimiters and does not decode `%23`. Reuse
         // its fragment-free prefix; empty query and fragment remain distinct.
         let root = match normalized.split_once('#') {
             None => exact,
-            Some((root_key, _)) => self.indexed_identity(root_key),
+            Some((root_key, _)) => self.indexed_identity(uri.private, root_key),
         };
         Ok(Address {
             root,
@@ -1658,7 +1698,12 @@ impl Graph {
     }
     fn target_address(&self, source: &Value, reference: &str) -> Result<(Value, bool), Diagnostic> {
         let owner = self.owner(source)?;
-        let address = self.address(source, reference, owner.base.as_deref(), (owner.id.0, 0))?;
+        let address = self.address(
+            source,
+            reference,
+            owner.base.as_deref().map(ScopedUri::public),
+            (owner.id.0, 0),
+        )?;
         let target = if let Some(exact) = address.exact {
             self.value(exact)
         } else {
@@ -1677,7 +1722,7 @@ impl Graph {
         let canonical = resource.canonical.as_ref().is_none_or(|canonical| {
             address.uri.as_ref().is_some_and(|uri| {
                 identity_key(without_fragment(canonical)).ok()
-                    == identity_key(without_fragment(uri)).ok()
+                    == identity_key(without_fragment(&uri.text)).ok()
             })
         });
         Ok((target, canonical))
@@ -1981,7 +2026,7 @@ pub(crate) struct Address {
     pub root: Option<NodeKey>,
     pub exact: Option<NodeKey>,
     pub fragment: ResourceFragment,
-    pub uri: Option<String>,
+    pub uri: Option<ScopedUri<String>>,
 }
 pub(crate) fn decode_fragment(
     fragment: &str,
@@ -2061,7 +2106,7 @@ mod identity_controls {
             let result = doc.0.graph.address(
                 &source,
                 case["reference"].as_str().unwrap(),
-                case["base"].as_str(),
+                case["base"].as_str().map(ScopedUri::public),
                 local,
             );
             if let Some(code) = case["code"].as_str() {
@@ -2081,7 +2126,11 @@ mod identity_controls {
                 }
             } else {
                 let address = result.unwrap();
-                assert_eq!(address.uri.as_deref(), case["uri"].as_str(), "{case}");
+                assert_eq!(
+                    address.uri.as_ref().and_then(ScopedUri::public_uri),
+                    case["uri"].as_str(),
+                    "{case}"
+                );
                 let fragment = match address.fragment {
                     ResourceFragment::Root => String::new(),
                     ResourceFragment::Pointer(v) | ResourceFragment::Anchor(v) => v,
@@ -2127,7 +2176,7 @@ mod identity_controls {
         assert_eq!(address.root, Some((root.0, 0)));
         assert_ne!(address.root, Some((other.0, 0)));
         assert_eq!(
-            address.uri.as_deref(),
+            address.uri.as_ref().and_then(ScopedUri::public_uri),
             Some("HTTPS://DOCS.EXAMPLE/root?#Child")
         );
         let resolved = resource

@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- Resolve a relative JSON Schema `$id` such as `tile.json` and a `$ref` to it
+  in the same anonymous source. Previously these reported `MissingResourceBase`.
+  A reference to a missing private identifier now reports `MissingReference` at
+  the reference without requesting bytes. The resource and schema URI getters
+  expose only public URIs.
+
 - Match a concrete request media type such as `application/vnd.example+json`
   against a structured-suffix range such as `application/*+json`, ignoring
   ASCII case. The match requires the same top-level type and a subtype ending

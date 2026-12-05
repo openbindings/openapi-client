@@ -443,6 +443,173 @@ fn schema_doc(value: Json) -> Document {
 fn selected(doc: &Document, pointer: &str) -> SchemaHandle {
     doc.entry_resource().schema_at(pointer).unwrap()
 }
+fn schema_edge(schema: &SchemaHandle) -> SchemaReference {
+    schema.references().unwrap().next().unwrap()
+}
+
+#[test]
+fn anonymous_response_schema_resolves_its_relative_id() {
+    let document = json!({
+        "openapi": "3.1.2",
+        "servers": [{"url": "/api"}],
+        "paths": {
+            "/tile": {"get": {"operationId": "tile", "responses": {"200": {
+                "description": "A tile",
+                "content": {"application/json": {"schema": {"$ref": "tile.json"}}}
+            }}}},
+            "/mount": {"$ref": "tile.json"}
+        },
+        "components": {
+            "schemas": {
+                "Tile": {"$id": "tile.json", "enum": ["blue", "green"]},
+                "Missing": {"$ref": "other.json"}
+            },
+            "responses": {"Other": {"$ref": "tile.json"}}
+        }
+    });
+    let doc = Document::parse(document.to_string(), None, Limits::default()).unwrap();
+    let resource = doc.entry_resource();
+    assert_eq!(resource.retrieval_uri(), None);
+    assert_eq!(resource.description_base(), None);
+
+    let schema = selected(
+        &doc,
+        "/paths/~1tile/get/responses/200/content/application~1json/schema",
+    );
+    let resolved = schema_edge(&schema).resolve_static().unwrap();
+    let tile = resolved.target();
+    assert!(resolved.canonical());
+    assert_eq!(
+        tile.authored().location().pointer,
+        "/components/schemas/Tile"
+    );
+    assert_eq!(tile.schema_resource_uri(), None);
+    assert_eq!(tile.effective_base(), None);
+    // The consumer checks the only assertion in the resolved schema.
+    let allowed: Vec<Json> = tile.authored().get("enum").unwrap().deserialize().unwrap();
+    assert!(allowed.contains(&json!("blue")));
+    assert!(!allowed.contains(&json!("red")));
+
+    let missing = selected(&doc, "/components/schemas/Missing");
+    let error = schema_edge(&missing).resolve_static().unwrap_err();
+    assert_eq!(error.code(), Code::MissingReference);
+    assert!(error.resource_need().is_none());
+    let pointer = "/components/schemas/Missing/$ref";
+    assert_eq!(error.location().unwrap().pointer, pointer);
+    assert!(error.display_with_location().to_string().contains(pointer));
+    assert!(!format!("{error} {error:?} {}", error.display_with_location()).contains(PRIVATE_ROOT));
+    let fact = run_fact(&doc, &missing, "Types");
+    assert_eq!(fact["kind"], "Invalid");
+    assert_eq!(fact["source_pointer"], pointer);
+    assert_eq!(fact["resource_need"], false);
+
+    for (pointer, kind) in [
+        ("/components/responses/Other", ReferenceKind::Response),
+        ("/paths/~1mount", ReferenceKind::PathItem),
+    ] {
+        let site = doc.protocol_at(pointer, kind).unwrap();
+        let error = doc.resolve_protocol(&site).unwrap_err();
+        assert_eq!(error.code(), Code::MissingResourceBase);
+        assert!(error.resource_need().is_none());
+    }
+    let op = doc.operation("/tile", inspect::Method::Get).unwrap();
+    assert_eq!(
+        op.prepare(&Input::default()).unwrap_err().code(),
+        Code::MissingBase
+    );
+}
+
+#[test]
+fn anonymous_schema_names_are_scoped_to_the_owning_resource() {
+    let source = |kind: &str| {
+        ResourceInput::anonymous(
+            json!({
+                "openapi": "3.1.2", "paths": {},
+                "components": {"schemas": {
+                    "Use": {"$ref": "a.json"},
+                    "A": {"$id": "a.json", "$ref": "nested/b.json#leaf"},
+                    "Nested": {"$id": "nested/", "$defs": {
+                        "B": {"$id": "b.json", "$anchor": "leaf", "$ref": "../tile.json"}
+                    }},
+                    "Tile": {"$id": "tile.json", "type": kind},
+                    "Public": {"$ref": "x:/tile.json"}
+                }}
+            })
+            .to_string()
+            .into_bytes(),
+        )
+    };
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let left = builder.add(source("string")).unwrap();
+    let right = builder.add(source("number")).unwrap();
+    let doc = builder.build(left).unwrap();
+    for (id, kind) in [(left, "string"), (right, "number")] {
+        let use_site = handle(&doc, id, "/components/schemas/Use").unwrap();
+        let target = schema_edge(&use_site).resolve_static().unwrap();
+        assert_eq!(target.target().resource().id(), id);
+        let fact = run_fact(&doc, &use_site, "Types");
+        assert_eq!(fact["value"], json!([kind]));
+        assert_eq!(
+            fact["source_pointers"],
+            json!(["/components/schemas/Tile/type"])
+        );
+    }
+
+    // The same absolute spelling is an ordinary public URI, even in this source.
+    let public = schema_edge(&selected(&doc, "/components/schemas/Public"));
+    let error = public.resolve_static().unwrap_err();
+    let need = error.resource_need().unwrap();
+    assert_eq!(need.requested_uri(), Some("x:/tile.json"));
+    let mut builder = DocumentBuilder::from_document(&doc);
+    builder
+        .supply(
+            need,
+            ResourceInput::at("x:/tile.json", br#"{"type":"boolean"}"#.as_slice()).unwrap(),
+        )
+        .unwrap();
+    let completed = builder.build(left).unwrap();
+    let fact = |name| run_fact(&completed, &selected(&completed, name), "Types")["value"].clone();
+    assert_eq!(fact("/components/schemas/Public"), json!(["boolean"]));
+    assert_eq!(fact("/components/schemas/Use"), json!(["string"]));
+
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let other = builder.add(source("string")).unwrap();
+    let separate = builder.build(other).unwrap();
+    let private_tile = |doc: &Document, owner| {
+        doc.0
+            .graph
+            .schemas
+            .indexed_identity(Some(owner), "x:/tile.json")
+    };
+    assert!(private_tile(&doc, other).is_none());
+    assert!(private_tile(&separate, left).is_none());
+    assert_eq!(
+        private_tile(&separate, other),
+        Some(selected(&separate, "/components/schemas/Tile").key)
+    );
+    assert_eq!(private_tile(&doc, left), private_tile(&completed, left));
+}
+
+#[test]
+fn colliding_private_ids_report_the_two_authored_pointers() {
+    let doc = json!({"openapi": "3.1.2", "paths": {}, "components": {"schemas": {
+        "A": {"$id": "nested/../tile.json"}, "B": {"$id": "tile.json"}
+    }}});
+    let error = Document::parse(doc.to_string(), None, Limits::default()).unwrap_err();
+    assert_eq!(error.code(), Code::IdentityCollision);
+    assert_eq!(error.location().unwrap().pointer, "/components/schemas/B");
+    let Some(DiagnosticReason::IdentityCollision { previous }) = error.reason() else {
+        panic!("expected earlier declaration")
+    };
+    assert_eq!(previous.location().pointer, "/components/schemas/A");
+    assert!(
+        !error
+            .display_with_location()
+            .to_string()
+            .contains(PRIVATE_ROOT)
+    );
+}
+
 #[test]
 fn anonymous_layout_and_bytes_recovery_keep_old_snapshots() -> Result<(), Diagnostic> {
     let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
