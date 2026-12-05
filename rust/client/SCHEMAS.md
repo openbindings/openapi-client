@@ -37,6 +37,17 @@ pointers crossing an embedded `$id` can identify the indexed schema and record
 aliases record their own noncanonical access reason. No incoming reference rebases
 the target schema.
 
+In an anonymous source without a description base, JSON Schema identifiers
+and references start at a private, hierarchical base with a path ending in
+`/`. A reference to `tile.json` resolves to a schema with `"$id": "tile.json"`
+in that source. Nested identifiers resolve against the enclosing schema's
+identifier. Each anonymous resource has its own base. An absolute `$id` or
+`$ref` uses the ordinary URI index, including in an anonymous source.
+
+`SchemaHandle::schema_resource_uri()` and `effective_base()` return `None`
+for a private identity. The physical resource and the authored JSON Pointer
+identify the schema in diagnostics and fact provenance.
+
 Supplied bare whole-schema resources receive their default interpretation through
 a bounded closure before publication, regardless of insertion order. Explicit
 contexts win; conflicting implicit defaults refuse with both source contexts.
@@ -50,7 +61,7 @@ Schema and protocol recovery use the same ResourceNeed getters:
 
 | Getter | Result |
 | --- | --- |
-| `requested_uri()` | `Option<&str>`; Bytes has an absolute fragment-free URI, anonymous Layout can have none. |
+| `requested_uri()` | `Option<&str>`; Bytes has a public absolute fragment-free URI. Anonymous Layout can have none. A missing private schema identifier produces `MissingReference` at the reference, with no need. |
 | `reference_kind()` / `edition()` | `Option`; protocol needs return Some, schema needs return None. |
 | `target_pointer()` | `Option<&str>`; root is Some empty string, pointer is Some pointer, anchor is None. |
 | `interpretation()` | `Protocol { kind, edition }` or `Schema { default_profile }`. |

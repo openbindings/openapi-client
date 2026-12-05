@@ -108,7 +108,11 @@ the fragment-free URI supplies the relative base. Retrieval aliases remain usabl
 and are observable as noncanonical when they differ. Empty `$self` resolves against
 a real retrieval URI; without a base it reports located `MissingResourceBase`.
 API Server URLs use the declaring source's retrieval context independently.
-Anonymous sources resolve local fragments without an invented base URI.
+Anonymous sources resolve local fragments. When an anonymous source has no
+description base, its modern Schema Objects use a private base to resolve
+relative identifiers and references within that source. Relative OpenAPI
+references still require a description base, and relative server URLs still
+require a deployment base or a retrieval URI.
 
 `GraphLimits` caps aggregate resource count, original/source-arena bytes, nodes,
 reference edges, identities, layout roots and URI/pointer metadata bytes. Admission
@@ -125,9 +129,8 @@ URI inspection are not implemented by this Reference Object resolver; their raw
 fields remain inspectable. Schema inspection and private bounded facts are described
 in [SCHEMAS.md](SCHEMAS.md). Form planning and selected-field descriptions expose
 schema needs through this same recovery path. File/HTTP/custom acquisition
-remains caller-owned. No evaluator,
-implicit fetching, synthetic base, document rewrite or complete-feature claim is
-introduced by this graph layer.
+remains caller-owned. No evaluator, implicit fetching, document rewrite or
+complete-feature claim is introduced by this graph layer.
 
 Protocol interpretation follows the edition's Reference and Path Item Objects,
 [RFC3986 §5.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2) and

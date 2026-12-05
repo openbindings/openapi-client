@@ -410,7 +410,7 @@
         ]
       }
     },
-    "relative-id-no-base": {
+    "anonymous-relative-id": {
       "retrieval": null,
       "document": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1304,21 +1304,20 @@
       }
     },
     {
-      "id": "S39-relative-id-no-base",
+      "id": "S39-anonymous-relative-id",
       "slice": "G2a",
       "resources": [
-        "relative-id-no-base"
+        "anonymous-relative-id"
       ],
       "site": {
-        "resource": "relative-id-no-base",
+        "resource": "anonymous-relative-id",
         "pointer": ""
       },
-      "action": "schema_at",
+      "action": "fact:Types",
       "expect": {
-        "kind": "Diagnostic",
-        "code": "MissingResourceBase",
-        "source_pointer": "/$id",
-        "resource_need": false
+        "kind": "Known",
+        "value": ["string"],
+        "source_pointers": ["/type"]
       }
     },
     {
