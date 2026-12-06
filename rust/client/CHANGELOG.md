@@ -13,8 +13,8 @@
   `type/*` and `*/*`. Within each rank, more matching parameters take precedence
   and ties still refuse.
 
-- Send `Content-Length: 0` when the native client sends an empty request body,
-  as recommended by RFC 9110 §8.6.
+- Send `Content-Length: 0` when the native client sends an empty request body
+  or sends a POST, PUT or PATCH without a body, as recommended by RFC 9110 §8.6.
 
 - Resolve the exact host `localhost` to `127.0.0.1` and `::1` in the native
   client. A system resolver or hosts file could previously send a direct

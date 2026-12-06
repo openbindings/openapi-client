@@ -105,18 +105,25 @@ async fn execute(
 }
 
 #[tokio::test]
-async fn request_framing_distinguishes_empty_from_absent_content() {
+async fn request_framing_covers_empty_and_absent_content() {
     let doc = Document::parse(
         r#"{
             "openapi":"3.1.0", "info":{"title":"local test","version":"1"},
             "paths":{"/items":{
                 "get":{"operationId":"list","responses":{"200":{"description":"ok"}}},
+                "head":{"operationId":"head","responses":{"200":{"description":"ok"}}},
+                "delete":{"operationId":"delete","responses":{"200":{"description":"ok"}}},
+                "options":{"operationId":"options","responses":{"200":{"description":"ok"}}},
                 "post":{"operationId":"create",
-                    "requestBody":{"required":true,"content":{"text/plain":{"schema":{"type":"string"}}}},
+                    "requestBody":{"content":{"text/plain":{"schema":{"type":"string"}}}},
                     "responses":{"200":{"description":"ok"}}},
                 "put":{"operationId":"replace",
                     "requestBody":{"required":true,"content":{"application/octet-stream":{}}},
-                    "responses":{"200":{"description":"ok"}}}
+                    "responses":{"200":{"description":"ok"}}},
+                "patch":{"operationId":"patch","responses":{"200":{"description":"ok"}}}
+            },"/archive":{
+                "post":{"operationId":"archive","responses":{"200":{"description":"ok"}}},
+                "put":{"operationId":"tag","responses":{"200":{"description":"ok"}}}
             }}
         }"#,
         None,
@@ -124,13 +131,26 @@ async fn request_framing_distinguishes_empty_from_absent_content() {
     )
     .unwrap();
     let client = Client::new().unwrap();
-    for (operation, method, body, length) in [
-        ("list", "GET", None, None),
-        ("create", "POST", Some(b"".as_slice()), Some("0")),
-        ("replace", "PUT", Some(b"".as_slice()), Some("0")),
-        ("replace", "PUT", Some(b"\x00\xff".as_slice()), Some("2")),
+    for (operation, method, path, body, length) in [
+        ("list", "GET", "/items", None, None),
+        ("head", "HEAD", "/items", None, None),
+        ("delete", "DELETE", "/items", None, None),
+        ("options", "OPTIONS", "/items", None, None),
+        ("archive", "POST", "/archive", None, Some("0")),
+        ("tag", "PUT", "/archive", None, Some("0")),
+        ("patch", "PATCH", "/items", None, Some("0")),
+        ("create", "POST", "/items", None, Some("0")),
+        ("create", "POST", "/items", Some(b"".as_slice()), Some("0")),
+        ("replace", "PUT", "/items", Some(b"".as_slice()), Some("0")),
+        (
+            "replace",
+            "PUT",
+            "/items",
+            Some(b"\x00\xff".as_slice()),
+            Some("2"),
+        ),
     ] {
-        let (origin, server) = one_reply(response("200 OK", "", b"{}")).await;
+        let (origin, server) = one_reply(response("200 OK", "", b"")).await;
         let mut request = doc
             .operation_id(operation)
             .unwrap()
@@ -145,7 +165,7 @@ async fn request_framing_distinguishes_empty_from_absent_content() {
         assert!(
             received
                 .head
-                .starts_with(&format!("{method} /items HTTP/1.1\r\n"))
+                .starts_with(&format!("{method} {path} HTTP/1.1\r\n"))
         );
         let mut headers = received
             .head
