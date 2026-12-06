@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Explain a YAML syntax failure caused by a tab in indentation with
+  `YamlReason::TabIndentation`. The code stays `Code::InvalidYaml`.
+
 - Say that the response body exceeds the byte limit when a read reaches
   `Limits::body_bytes` and more bytes followed, regardless of media type.
 
