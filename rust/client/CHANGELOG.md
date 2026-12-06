@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Ignore undefined Responses Object keys such as `404.0`. Operation
+  descriptions list those names in `ignored_response_keys` and requests can
+  use the declared responses.
+
 - Refuse a `multipart/form-data` body that yields no parts with
   `FormReason::EmptyMultipart`. RFC 2046 §5.1.1 requires at least one part.
 

@@ -1,15 +1,86 @@
 #[path = "support/strict_json.rs"]
 mod policies;
+use dynamic_openapi_client::graph::{DocumentBuilder, GraphLimits, ResourceInput};
 use dynamic_openapi_client::*;
-use dynamic_openapi_client::{diagnostics::*, exact::*, source::*, transport::*};
+use dynamic_openapi_client::{diagnostics::*, exact::*, inspect::Method, source::*, transport::*};
 use policies::CompleteJsonRefusal;
 use serde::Deserialize;
+use serde_json::json;
 use std::{
     error::Error,
     future::Future,
     sync::Arc,
     task::{Context, Poll, Waker},
 };
+
+#[test]
+fn unknown_response_keys_are_reported_without_blocking_the_operation() {
+    let source = "openapi: 3.0.3
+servers: [{url: 'https://api.example'}]
+paths:
+  /a:
+    post:
+      operationId: createA
+      responses:
+        200: {description: ok}
+        404.0: {$ref: 'missing.yaml'}
+        4XX: {description: client error}
+        default: {description: fallback}
+        x-example: {$ref: 'extension.yaml'}
+";
+    let mut graph_limits = GraphLimits::default();
+    graph_limits.reference_edges = 0;
+    let mut builder = DocumentBuilder::new(Limits::default(), graph_limits);
+    let entry = builder
+        .add(ResourceInput::at("https://api.example/openapi.yaml", source.as_bytes()).unwrap())
+        .unwrap();
+    let doc = builder.build(entry).unwrap();
+    assert!(doc.graph_issues().next().is_none());
+    let operation = doc.operation_id("createA").unwrap();
+    let description = operation.describe().unwrap();
+    assert_eq!(description.ignored_response_keys, ["404.0"]);
+    assert_eq!(
+        description
+            .responses
+            .iter()
+            .map(|r| r.status.as_str())
+            .collect::<Vec<_>>(),
+        ["200", "4XX", "default"]
+    );
+    let request = operation.request().prepare().unwrap();
+    for (status, expected) in [(200, "200"), (404, "4XX"), (503, "default")] {
+        assert_eq!(request.response_declaration(status).unwrap().0, expected);
+    }
+}
+
+#[test]
+fn unknown_keys_do_not_satisfy_or_disable_declared_response_requirements() {
+    for (responses, expected_pointer) in [
+        (
+            json!({"404.0": {"description": "ignored"}}),
+            "/paths/~1a/get/responses",
+        ),
+        (
+            json!({"404.0": {"description": "ignored"}, "200": {}}),
+            "/paths/~1a/get/responses/200",
+        ),
+    ] {
+        let spec = json!({
+            "openapi": "3.1.2",
+            "servers": [{"url": "https://api.example"}],
+            "paths": {"/a": {"get": {"responses": responses}}}
+        });
+        let doc = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let operation = doc.operation("/a", Method::Get).unwrap();
+        for error in [
+            operation.describe().unwrap_err(),
+            operation.request().prepare().unwrap_err(),
+        ] {
+            assert_eq!(error.code(), Code::InvalidDeclaration);
+            assert_eq!(error.location().unwrap().pointer, expected_pointer);
+        }
+    }
+}
 
 #[test]
 fn typed_projection_keeps_exact_source_and_uses_explicit_serde_numeric_semantics() {

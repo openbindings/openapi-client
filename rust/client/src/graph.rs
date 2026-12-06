@@ -1494,7 +1494,7 @@ impl Graph {
                     && let Some(values) = responses.members()
                 {
                     for (key, value) in values {
-                        if !key.starts_with("x-") {
+                        if edition.is_response_key(key) {
                             child(value, refs(ReferenceKind::Response))?;
                         }
                     }

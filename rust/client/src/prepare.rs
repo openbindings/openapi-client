@@ -443,6 +443,9 @@ pub struct EffectiveOperationDescription {
     pub request_body: Option<crate::inspect::RequestBodyDescription>,
     /// Effective status and representation declarations.
     pub responses: Vec<ResponseDescription>,
+    /// Authored Responses Object keys ignored because the edition does not define them.
+    /// Specification extensions are omitted from this list.
+    pub ignored_response_keys: Vec<String>,
     /// Effective security alternatives.
     pub security: Vec<SecurityAlternative>,
 }
@@ -1306,7 +1309,10 @@ impl Operation {
             .map(|body| self.describe_body(body, &mut work, &mut facts))
             .transpose()?;
         let mut responses = vec![];
-        for (status, declaration) in self.response_declarations(&mut work)? {
+        let mut ignored_response_keys = vec![];
+        for (status, declaration) in
+            self.response_declarations(&mut work, Some(&mut ignored_response_keys))?
+        {
             let media = self.media_descriptions(
                 &declaration.target,
                 (self.store.edition == Ok(Edition::Swagger20)).then_some("produces"),
@@ -1334,31 +1340,30 @@ impl Operation {
             parameters,
             request_body,
             responses,
+            ignored_response_keys,
             security: self.security_descriptions(&mut work)?,
         })
     }
     fn response_declarations(
         &self,
         work: &mut DescriptorWork<'_>,
+        mut ignored_keys: Option<&mut Vec<String>>,
     ) -> Result<Vec<(String, crate::graph::ResolvedReference)>, Diagnostic> {
         let mut result = vec![];
         if let Some(responses) = self.value().get("responses") {
+            let edition = self.store.edition.clone()?;
             for (key, value) in responses
                 .members()
                 .ok_or_else(|| responses.error(Code::InvalidDeclaration))?
             {
                 work.step(&value)?;
-                if key.starts_with("x-") {
+                if !edition.is_response_key(key) {
+                    if let Some(keys) = ignored_keys.as_deref_mut()
+                        && !key.starts_with("x-")
+                    {
+                        keys.push(work.text(&value, key)?);
+                    }
                     continue;
-                }
-                let valid = key == "default"
-                    || key.len() == 3
-                        && key.as_bytes()[0] >= b'1'
-                        && key.as_bytes()[0] <= b'5'
-                        && (self.store.edition.clone()? != Edition::Swagger20 && &key[1..] == "XX"
-                            || key.bytes().all(|b| b.is_ascii_digit()));
-                if !valid {
-                    return Err(value.error(Code::InvalidDeclaration));
                 }
                 let declaration =
                     work.resolve(&self.store.graph, &value, ReferenceKind::Response)?;
@@ -2031,7 +2036,7 @@ impl Operation {
             let result: Result<_, Diagnostic> = (|| {
                 let body = self.body_description(&mut work)?;
                 let mut responses = vec![];
-                for (key, value) in self.response_declarations(&mut work)? {
+                for (key, value) in self.response_declarations(&mut work, None)? {
                     work.entry(&value.target)?;
                     responses.push((key, value.target));
                 }

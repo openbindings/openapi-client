@@ -74,6 +74,12 @@ impl Edition {
     pub(crate) fn reference_siblings(self) -> bool {
         matches!(self, Self::OpenApi31 | Self::OpenApi32)
     }
+    pub(crate) fn is_response_key(self, key: &str) -> bool {
+        matches!(
+            key.as_bytes(),
+            b"default" | [b'1'..=b'5', b'0'..=b'9', b'0'..=b'9']
+        ) || self != Self::Swagger20 && matches!(key.as_bytes(), [b'1'..=b'5', b'X', b'X'])
+    }
 }
 /// HTTP method with standard conveniences and exact extension-token spelling.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
