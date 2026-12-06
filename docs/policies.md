@@ -57,6 +57,8 @@ Evidence: [Preparation policy tests](../rust/client/tests/preparation_policy.rs)
 
 Multiple authored security alternatives require an explicit election, including an anonymous alternative. Supplied credentials never elect an OR branch.
 
+Swagger 2.0 and OpenAPI 3.0 require authors to leave the lists for non-OAuth schemes empty (OpenAPI 3.0 also allows scopes for OpenID Connect). The client preserves authored scope lists in descriptions and prepares requests independently of those lists.
+
 Configuration: Use builder `security(index)` and provide every credential required by the selected alternative. The no-credential-election rule is fixed.
 
 Evidence: [Preparation policy tests](../rust/client/tests/preparation_policy.rs) (`security_alternatives_require_an_election_independent_of_credentials`).

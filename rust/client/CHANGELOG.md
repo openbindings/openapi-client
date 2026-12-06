@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Describe authored scope lists for all security schemes in Swagger 2.0 and
+  OpenAPI 3.0. A non-empty list on a non-OAuth scheme no longer prevents
+  describing the operation or preparing a request with that alternative.
+
 - Explain a YAML syntax failure caused by a tab in indentation with
   `YamlReason::TabIndentation`. The code stays `Code::InvalidYaml`.
 
