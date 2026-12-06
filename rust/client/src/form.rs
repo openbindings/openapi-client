@@ -23,6 +23,8 @@ pub enum FormReason {
     UnsupportedCoding,
     /// Positional or nested multipart needs a richer body representation.
     StructuredMultipart,
+    /// The supplied multipart form yields no parts.
+    EmptyMultipart,
     /// A concrete part media type must be elected.
     PartMediaRequired,
     /// A supplied part media type does not match its declaration.
@@ -1694,6 +1696,11 @@ fn finish(
     multipart: bool,
     work: &mut Work<'_>,
 ) -> Result<(Arc<[u8]>, String), Diagnostic> {
+    // RFC 2046 §5.1.1 requires at least one body part.
+    if multipart && parts.is_empty() {
+        return Err(refusal(Code::UnsupportedValue, FormReason::EmptyMultipart)
+            .contextual(DiagnosticContext::Body));
+    }
     let boundary = if multipart {
         let mut chosen = None;
         for attempt in 0..work.limits.boundary_attempts {

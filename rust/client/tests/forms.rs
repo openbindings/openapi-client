@@ -126,6 +126,66 @@ fn borrowed_shared_files_and_exact_metadata_use_owned_prepared_bytes() {
     }
 }
 #[test]
+fn multipart_requires_a_part_even_when_the_body_is_required() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        for required in [false, true] {
+            let spec = json!({
+                "openapi": version,
+                "servers": [{"url": "https://api.example"}],
+                "paths": {"/send": {"post": {
+                    "requestBody": {"required": required, "content": {
+                        "multipart/form-data": {"schema": {"type": "object", "properties": {
+                            "label": {"type": "string"},
+                            "tags": {"type": "array", "items": {"type": "string"}}
+                        }}}
+                    }},
+                    "responses": {"200": {"description": "ok"}}
+                }}}
+            });
+            let doc = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+            let operation = doc.operation("/send", Method::Post).unwrap();
+
+            for prepared in [
+                operation.request().form(&json!({})).prepare(),
+                operation.request().form(&json!({"tags": []})).prepare(),
+                operation.request().form_fields([]).prepare(),
+                operation
+                    .request()
+                    .form_fields([FormField::parts("tags", &[])])
+                    .prepare(),
+            ] {
+                let error = prepared.unwrap_err();
+                assert_eq!(error.code(), Code::UnsupportedValue);
+                assert_eq!(
+                    error.reason(),
+                    Some(&DiagnosticReason::Form(FormReason::EmptyMultipart))
+                );
+                assert_eq!(error.context(), Some(&DiagnosticContext::Body));
+                assert!(
+                    error
+                        .to_string()
+                        .contains("multipart/form-data body has no parts")
+                );
+            }
+
+            let absent = operation.request().prepare();
+            if required {
+                assert_eq!(absent.unwrap_err().code(), Code::MissingBody);
+            } else {
+                assert!(absent.unwrap().body().is_none());
+            }
+            let with_part = operation
+                .request()
+                .form(&json!({"label": "", "tags": []}))
+                .prepare()
+                .unwrap();
+            let body = std::str::from_utf8(with_part.body().unwrap()).unwrap();
+            assert_eq!(body.matches("Content-Disposition: form-data").count(), 1);
+            assert!(body.contains("name=\"label\"\r\n"));
+        }
+    }
+}
+#[test]
 fn multipart_part_media_matches_a_suffix_range() {
     let doc = document(
         "3.1.2",
