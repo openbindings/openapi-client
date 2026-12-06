@@ -6,7 +6,7 @@ use crate::graph::YamlKeys;
 use crate::source::{AuthoredEntry, PendingMap};
 use crate::source::{SourceContext, SourceOrigin};
 use crate::{Cancellation, Diagnostic, Limits};
-use granit_parser::{Event, Parser, ScalarStyle, Tag};
+use granit_parser::{ErrorKind, Event, Parser, ScalarStyle, Tag};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -93,27 +93,37 @@ pub(crate) fn parse(
                 .unwrap_or(source.len())
                 .min(source.len());
             let span = offset..offset;
-            if matches!(e.kind(), granit_parser::ErrorKind::RecursionLimitExceeded) {
-                limited(
+            let diagnostic = at(Code::InvalidYaml, &span, context);
+            match e.kind() {
+                ErrorKind::RecursionLimitExceeded => limited(
                     LimitKind::Depth,
                     limits.depth,
                     limits.depth.saturating_add(1),
                     &span,
                     context,
-                )
-            } else if matches!(
-                e.kind(),
-                granit_parser::ErrorKind::TabInIndentation
-                    | granit_parser::ErrorKind::TabInBlockIndentation
-                    | granit_parser::ErrorKind::TabAtBlockScalarStart
-                    // Reported only for a tab in the indentation columns of a line that
-                    // continues a plain scalar.
-                    | granit_parser::ErrorKind::TabInPlainScalar
-            ) {
-                at(Code::InvalidYaml, &span, context)
-                    .reasoned(DiagnosticReason::Yaml(YamlReason::TabIndentation))
-            } else {
-                at(Code::InvalidYaml, &span, context)
+                ),
+                ErrorKind::TabInIndentation
+                | ErrorKind::TabInBlockIndentation
+                | ErrorKind::TabAtBlockScalarStart
+                // These are the indentation columns of a line continuing a plain scalar.
+                | ErrorKind::TabInPlainScalar => {
+                    diagnostic.reasoned(DiagnosticReason::Yaml(YamlReason::TabIndentation))
+                }
+                ErrorKind::InvalidQuotedScalarIndent => diagnostic.reasoned(
+                    DiagnosticReason::Yaml(YamlReason::QuotedScalarIndentation),
+                ),
+                // The string parser does not use external input adapters or resolvers.
+                ErrorKind::InputIo { .. } | ErrorKind::InputDecoding { .. } | ErrorKind::Custom(_) => {
+                    diagnostic
+                }
+                ErrorKind::UnexpectedCharacter { .. } => {
+                    diagnostic.reasoned(DiagnosticReason::YamlSyntax {
+                        message: "unexpected character".into(),
+                    })
+                }
+                kind => diagnostic.reasoned(DiagnosticReason::YamlSyntax {
+                    message: kind.to_string(),
+                }),
             }
         })?;
         let range = span.byte_range().expect("str parser reports byte offsets");
@@ -266,7 +276,13 @@ pub(crate) fn parse(
             });
         }
     }
-    let root = root.ok_or_else(|| at(Code::InvalidYaml, &(0..source.len()), context))?;
+    let root = root.ok_or_else(|| {
+        let diagnostic = at(Code::InvalidYaml, &(0..source.len()), context);
+        if source.trim_matches([' ', '\t', '\r', '\n']).is_empty() {
+            return diagnostic.reasoned(DiagnosticReason::Yaml(YamlReason::EmptyInput));
+        }
+        diagnostic
+    })?;
     let (json, mappings) = emit(&nodes, root, context, &limits, cancellation)?;
     // The normalized representation has its own byte/node/depth admission, independently
     // of the original YAML budget. It is never marked as authored JSON.

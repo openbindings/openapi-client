@@ -406,7 +406,7 @@ pub enum SecurityScheme {
 pub struct SecurityRequirement {
     /// Declared scheme identity.
     pub name: String,
-    /// Required OAuth scopes or later-edition roles; verifying credentials remains caller-owned.
+    /// Authored scope or role names, available to callers for credential verification.
     pub scopes: Vec<String>,
     /// Original scheme declaration and reference provenance.
     pub declaration: crate::graph::ResolvedReference,
@@ -1421,15 +1421,6 @@ impl Operation {
                                 .ok_or_else(|| scope.error(Code::InvalidDeclaration))?,
                         )?,
                     );
-                }
-                if matches!(edition, Edition::Swagger20 | Edition::OpenApi30)
-                    && !matches!(
-                        scheme,
-                        SecurityScheme::OAuth2 { .. } | SecurityScheme::OpenIdConnect { .. }
-                    )
-                    && !scopes.is_empty()
-                {
-                    return Err(scopes_source.error(Code::InvalidDeclaration));
                 }
                 work.entry(&scopes_source)?;
                 requirements.push(SecurityRequirement {
@@ -3434,16 +3425,6 @@ fn apply_security(
             return Err(scheme.error(Code::UnsupportedSecurity));
         }
         if scopes.elements().unwrap().any(|v| v.as_str().is_none()) {
-            return Err(scopes.error(Code::InvalidDeclaration));
-        }
-        if matches!(
-            Edition::detect(root)?,
-            Edition::Swagger20 | Edition::OpenApi30
-        ) && !matches!(
-            kind,
-            SecurityMechanism::OAuth2 | SecurityMechanism::OpenIdConnect
-        ) && scopes.elements().unwrap().next().is_some()
-        {
             return Err(scopes.error(Code::InvalidDeclaration));
         }
         let credential = input

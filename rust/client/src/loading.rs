@@ -343,8 +343,6 @@ mod tests {
             load("a: x\ty\n").root().get("a").unwrap().as_str(),
             Some("x\ty")
         );
-        // Other syntax failures carry no reason.
-        assert_eq!(failure("x: [one, two\n").reason(), None);
     }
     #[test]
     fn yaml_flow_comments_bom_and_scalar_styles_use_dependency_grammar() {

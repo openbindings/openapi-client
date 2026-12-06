@@ -29,6 +29,10 @@ pub enum YamlReason {
     /// [`Code::InvalidYaml`](crate::diagnostics::Code::InvalidYaml) syntax failure rather than
     /// refusing well-formed YAML.
     TabIndentation,
+    /// The input is empty or contains only whitespace.
+    EmptyInput,
+    /// A continuation line in a quoted scalar needs more indentation.
+    QuotedScalarIndentation,
 }
 
 /// The configured resource whose admission check failed.
@@ -219,8 +223,13 @@ pub enum DiagnosticReason {
     UnsupportedStyleValue,
     /// A data delimiter needs an explicit interoperability convention.
     AmbiguousStyleDelimiter,
-    /// YAML syntax-to-JSON profile refusal.
+    /// A named YAML syntax or profile refusal.
     Yaml(crate::diagnostics::YamlReason),
+    /// A YAML parser syntax message with input values omitted.
+    YamlSyntax {
+        /// A description of the syntax failure.
+        message: String,
+    },
     /// Edition discrimination failed without rewriting the authored source.
     Version(VersionReason),
     /// Checked Serde construction refused the emitted representation.
@@ -832,6 +841,13 @@ impl Diagnostic {
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match (self.code, self.reason()) {
+            (Code::InvalidYaml, Some(DiagnosticReason::Yaml(YamlReason::EmptyInput))) => {
+                "input is empty"
+            }
+            (
+                Code::InvalidYaml,
+                Some(DiagnosticReason::Yaml(YamlReason::QuotedScalarIndentation)),
+            ) => "a continuation line in a quoted YAML scalar is under-indented",
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"
             }
@@ -856,8 +872,10 @@ impl Diagnostic {
     // can embed that formatting into otherwise successful JSON output.
     pub(crate) fn fmt_structured(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.code)?;
-        if let Some(reason) = self.reason() {
-            write!(f, ": {reason:?}")?;
+        match self.reason() {
+            Some(DiagnosticReason::YamlSyntax { message }) => write!(f, ": {message}")?,
+            Some(reason) => write!(f, ": {reason:?}")?,
+            None => {}
         }
         if let Some(context) = self.context() {
             write!(f, " ({context:?})")?;

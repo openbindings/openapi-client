@@ -65,6 +65,91 @@ fn field<'a>(request: &'a PreparedRequest, name: &str) -> Option<&'a [u8]> {
 }
 
 #[test]
+fn legacy_scope_lists_preserve_all_security_alternatives() {
+    let security = json!([
+        {"bearer": ["read", "write"]},
+        {"header": ["read"]},
+        {},
+        {"query": []}
+    ]);
+    for swagger in [true, false] {
+        for inherited in [true, false] {
+            let mut source = if swagger {
+                // Swagger 2.0 describes a bearer header as an API key.
+                json!({
+                    "swagger": "2.0", "host": "api.example", "schemes": ["https"],
+                    "securityDefinitions": {
+                        "bearer": {"type": "apiKey", "in": "header", "name": "Authorization"}
+                    }
+                })
+            } else {
+                json!({
+                    "openapi": "3.0.4", "servers": [{"url": ORIGIN}],
+                    "components": {"securitySchemes": {
+                        "bearer": {"type": "http", "scheme": "bearer"}
+                    }}
+                })
+            };
+            let schemes = if swagger {
+                &mut source["securityDefinitions"]
+            } else {
+                &mut source["components"]["securitySchemes"]
+            };
+            schemes["header"] = json!({"type": "apiKey", "in": "header", "name": "X-Api-Key"});
+            schemes["query"] = json!({"type": "apiKey", "in": "query", "name": "api_key"});
+            source["paths"] = json!({"/items": {"get": {
+                "operationId": "call", "responses": {"200": {"description": "ok"}}
+            }}});
+            if inherited {
+                source["security"] = security.clone();
+            } else {
+                source["paths"]["/items"]["get"]["security"] = security.clone();
+            }
+
+            let document = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+            let operation = document.operation_id("call").unwrap();
+            let description = operation.describe().unwrap();
+            let alternatives = &description.security;
+            assert_eq!(alternatives.len(), 4);
+            assert_eq!(alternatives[0].requirements[0].name, "bearer");
+            assert_eq!(alternatives[0].requirements[0].scopes, ["read", "write"]);
+            assert_eq!(alternatives[1].requirements[0].name, "header");
+            assert_eq!(alternatives[1].requirements[0].scopes, ["read"]);
+            assert!(alternatives[2].requirements.is_empty());
+            assert!(alternatives[2].undefined_schemes.is_empty());
+            assert_eq!(alternatives[3].requirements[0].name, "query");
+            assert!(alternatives[3].requirements[0].scopes.is_empty());
+
+            let bearer = if swagger {
+                Credential::api_key("Bearer SECRET", vec![ORIGIN.to_owned()])
+            } else {
+                credential("bearer")
+            };
+            let request = operation
+                .request()
+                .security(0)
+                .credential("bearer", bearer)
+                .prepare()
+                .unwrap();
+            assert_eq!(request.credential_schemes(), ["bearer"]);
+            assert_eq!(
+                field(&request, "authorization"),
+                Some(b"Bearer SECRET".as_slice())
+            );
+            let request = prepare(&document, Some(1), &["header", "query"]).unwrap();
+            assert_eq!(request.credential_schemes(), ["header"]);
+            assert_eq!(field(&request, "x-api-key"), Some(b"SECRET".as_slice()));
+            let request = prepare(&document, Some(2), &["header", "query"]).unwrap();
+            assert!(request.credential_schemes().is_empty());
+            assert_eq!(request.target(), "https://api.example/items");
+            let request = prepare(&document, Some(3), &["header", "query"]).unwrap();
+            assert_eq!(request.credential_schemes(), ["query"]);
+            assert_eq!(request.target(), "https://api.example/items?api_key=SECRET");
+        }
+    }
+}
+
+#[test]
 fn each_mechanism_lists_its_scheme_where_its_credential_is_carried() {
     for scheme in [
         "basic", "bearer", "oauth", "oidc", "header", "query", "cookie",
