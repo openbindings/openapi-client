@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Say that the response body exceeds the byte limit when a read reaches
+  `Limits::body_bytes` and more bytes followed, regardless of media type.
+
 - Distinguish DNS resolution failure, connection refusal and TLS establishment
   failure in the native client's `Outcome::host_error_detail()`.
 

@@ -827,14 +827,20 @@ impl Diagnostic {
 }
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if matches!(
-            self.reason(),
-            Some(DiagnosticReason::Host(HostRefusal::Configuration))
-        ) {
-            f.write_str("native client construction failed; check additional TLS trust certificates and host TLS availability: ")?;
-        } else {
-            write!(f, "{}: ", self.code.message())?;
-        }
+        let message = match (self.code, self.reason()) {
+            (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
+                "native client construction failed; check additional TLS trust certificates and host TLS availability"
+            }
+            (
+                Code::IncompleteBody,
+                Some(DiagnosticReason::Limit {
+                    kind: LimitKind::BodyBytes,
+                    ..
+                }),
+            ) => "Response body exceeds the byte limit",
+            _ => self.code.message(),
+        };
+        write!(f, "{message}: ")?;
         if let Some(status) = self.details.as_ref().and_then(|d| d.http_status) {
             write!(f, "{status} ")?;
         }
