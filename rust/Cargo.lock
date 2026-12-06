@@ -196,6 +196,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

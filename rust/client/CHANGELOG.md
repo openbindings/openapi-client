@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- Say that the response body exceeds the byte limit when a read reaches
+  `Limits::body_bytes` and more bytes followed, regardless of media type.
+
+- Distinguish DNS resolution failure, connection refusal and TLS establishment
+  failure in the native client's `Outcome::host_error_detail()`.
+
 - Resolve a relative JSON Schema `$id` such as `tile.json` and a `$ref` to it
   in the same anonymous source. Previously these reported `MissingResourceBase`.
   A reference to a missing private identifier now reports `MissingReference` at
@@ -13,8 +19,8 @@
   `type/*` and `*/*`. Within each rank, more matching parameters take precedence
   and ties still refuse.
 
-- Send `Content-Length: 0` when the native client sends an empty request body,
-  as recommended by RFC 9110 §8.6.
+- Send `Content-Length: 0` when the native client sends an empty request body
+  or sends a POST, PUT or PATCH without a body, as recommended by RFC 9110 §8.6.
 
 - Resolve the exact host `localhost` to `127.0.0.1` and `::1` in the native
   client. A system resolver or hosts file could previously send a direct

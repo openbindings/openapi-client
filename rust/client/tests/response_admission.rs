@@ -335,6 +335,7 @@ fn a_body_cut_off_at_the_bound_names_the_bound() {
         (64, BodyState::Failed, None),
     ] {
         let mut i = input(HeaderDelivery::Complete, HeaderFidelity::HostProcessed);
+        i.headers = vec![Header::new("content-type", "text/plain")];
         i.bytes = vec![b' '; delivered].into();
         i.body_state = state;
         let out = invoke(&prepare(2), i, UploadState::Unknown, None);
@@ -344,6 +345,12 @@ fn a_body_cut_off_at_the_bound_names_the_bound() {
             let refused = refused.unwrap_err();
             assert_eq!(refused.code(), Code::IncompleteBody);
             assert_eq!(refused.reason(), reason.as_ref());
+            let expected = if reason.is_some() {
+                "Response body exceeds the byte limit: IncompleteBody: Limit { kind: BodyBytes, maximum: 64, actual: 65 }"
+            } else {
+                "JSON decoding requires a complete response body: IncompleteBody"
+            };
+            assert_eq!(refused.to_string(), expected);
         }
     }
 }
