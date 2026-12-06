@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Refuse a `multipart/form-data` body that yields no parts with
+  `FormReason::EmptyMultipart`. RFC 2046 §5.1.1 requires at least one part.
+
 - Identify empty description input and under-indented continuations in quoted
   YAML scalars. Other YAML syntax failures include the parser's cause when
   available, with input values omitted.

@@ -848,6 +848,10 @@ impl fmt::Display for Diagnostic {
                 Code::InvalidYaml,
                 Some(DiagnosticReason::Yaml(YamlReason::QuotedScalarIndentation)),
             ) => "a continuation line in a quoted YAML scalar is under-indented",
+            (
+                Code::UnsupportedValue,
+                Some(DiagnosticReason::Form(crate::form::FormReason::EmptyMultipart)),
+            ) => "the multipart/form-data body has no parts",
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"
             }
