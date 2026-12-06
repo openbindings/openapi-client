@@ -25,6 +25,10 @@ pub enum YamlReason {
     AliasCycle,
     /// An alias refers to no admitted definition.
     UnknownAlias,
+    /// A line is indented with a tab, which YAML forbids (YAML 1.2.2 §6.1). This explains an
+    /// [`Code::InvalidYaml`](crate::diagnostics::Code::InvalidYaml) syntax failure rather than
+    /// refusing well-formed YAML.
+    TabIndentation,
 }
 
 /// The configured resource whose admission check failed.

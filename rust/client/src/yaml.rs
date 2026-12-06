@@ -101,6 +101,17 @@ pub(crate) fn parse(
                     &span,
                     context,
                 )
+            } else if matches!(
+                e.kind(),
+                granit_parser::ErrorKind::TabInIndentation
+                    | granit_parser::ErrorKind::TabInBlockIndentation
+                    | granit_parser::ErrorKind::TabAtBlockScalarStart
+                    // Reported only for a tab in the indentation columns of a line that
+                    // continues a plain scalar.
+                    | granit_parser::ErrorKind::TabInPlainScalar
+            ) {
+                at(Code::InvalidYaml, &span, context)
+                    .reasoned(DiagnosticReason::Yaml(YamlReason::TabIndentation))
             } else {
                 at(Code::InvalidYaml, &span, context)
             }

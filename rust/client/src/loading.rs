@@ -323,6 +323,30 @@ mod tests {
         );
     }
     #[test]
+    fn tab_indentation_is_invalid_yaml_with_its_reason() {
+        for source in [
+            "a:\n\tb: 1\n",
+            "a:\n  b: 1\n\tc: 2\n",
+            "items:\n\t- one\n",
+            "a: |\n\ttext\n",
+            "a:\n  b: 1\n  \tc: 2\n",
+        ] {
+            assert_eq!(failure(source).code(), Code::InvalidYaml, "{source:?}");
+            reason(source, YamlReason::TabIndentation);
+        }
+        // Tabs that separate tokens or sit inside a scalar are not indentation.
+        assert_eq!(
+            load("a:\t1\n").root().get("a").unwrap().kind(),
+            ValueKind::Number
+        );
+        assert_eq!(
+            load("a: x\ty\n").root().get("a").unwrap().as_str(),
+            Some("x\ty")
+        );
+        // Other syntax failures carry no reason.
+        assert_eq!(failure("x: [one, two\n").reason(), None);
+    }
+    #[test]
     fn yaml_flow_comments_bom_and_scalar_styles_use_dependency_grammar() {
         let source = "\u{feff}---\n# heading\nx: >-\n  first\n  second\ny: |\n  two\n  lines\n";
         let owner = load(source);
