@@ -406,7 +406,7 @@ pub enum SecurityScheme {
 pub struct SecurityRequirement {
     /// Declared scheme identity.
     pub name: String,
-    /// Authored scope or role names. They do not change the request; the caller verifies credentials.
+    /// Authored scope or role names, available to callers for credential verification.
     pub scopes: Vec<String>,
     /// Original scheme declaration and reference provenance.
     pub declaration: crate::graph::ResolvedReference,

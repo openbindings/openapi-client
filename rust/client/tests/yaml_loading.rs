@@ -1,10 +1,57 @@
 #[path = "support/request_case.rs"]
 mod request_case;
-use dynamic_openapi_client::diagnostics::Code;
+use dynamic_openapi_client::diagnostics::{Code, DiagnosticReason, YamlReason};
 use dynamic_openapi_client::inspect::Method;
 use dynamic_openapi_client::source::{SourceFormat, SourceOrigin};
 use dynamic_openapi_client::{Document, Limits};
 use request_case::*;
+
+#[test]
+fn empty_description_input_has_its_own_reason() {
+    for source in ["", " \t\r\n"] {
+        let error = Document::parse(source, None, Limits::default()).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidYaml);
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Yaml(YamlReason::EmptyInput))
+        );
+        assert!(error.to_string().starts_with("input is empty"));
+        assert_eq!(error.source_bytes(), source.as_bytes());
+    }
+}
+
+#[test]
+fn yaml_reports_the_under_indented_line_in_a_quoted_scalar() {
+    let source = "openapi: 3.0.0\ninfo:\n  title: T\n  version: \"1\"\n  description: 'one\n\n    xx\ntwo at column zero'\npaths: {}\n";
+    let error = Document::parse(source, None, Limits::default()).unwrap_err();
+    assert_eq!(error.code(), Code::InvalidYaml);
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Yaml(YamlReason::QuotedScalarIndentation))
+    );
+    assert!(error.to_string().contains("under-indented"));
+    let offset = source.find("two at column zero").unwrap();
+    let location = error.location().unwrap();
+    assert_eq!(location.start..location.end, offset..offset);
+    assert_eq!(error.source_bytes(), source.as_bytes());
+}
+
+#[test]
+fn other_yaml_syntax_failures_explain_the_parser_cause() {
+    let error = Document::parse("x: 'unterminated", None, Limits::default()).unwrap_err();
+    assert_eq!(error.code(), Code::InvalidYaml);
+    assert!(matches!(
+        error.reason(),
+        Some(DiagnosticReason::YamlSyntax { message }) if message == "unclosed quote"
+    ));
+    assert!(error.to_string().contains("unclosed quote"));
+    assert!(!error.to_string().contains("unterminated"));
+
+    let error = Document::parse("x: @secret", None, Limits::default()).unwrap_err();
+    assert!(error.to_string().contains("unexpected character"));
+    assert!(!error.to_string().contains('@'));
+    assert!(!error.to_string().contains("secret"));
+}
 
 #[test]
 fn one_document_api_prepares_equivalent_json_and_yaml() {
