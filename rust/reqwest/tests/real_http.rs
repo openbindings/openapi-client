@@ -762,6 +762,23 @@ async fn deadline_interrupts_body_and_keeps_metadata() {
 }
 
 #[tokio::test]
+async fn refused_connection_has_its_own_detail() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let doc = document(&origin, 4096, false);
+    drop(listener);
+    let outcome = execute(
+        &Client::new().unwrap(),
+        &prepared(&doc),
+        Cancellation::default(),
+    )
+    .await;
+    assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+    assert_eq!(outcome.host_error_detail(), Some("connection refused"));
+    assert_eq!(outcome.status(), None);
+}
+
+#[tokio::test]
 async fn missing_the_connect_deadline_is_a_connection_failure() {
     // A TLS peer that accepts the connection and never answers the handshake holds the
     // call in connection establishment until the connect deadline ends it, well
@@ -941,7 +958,11 @@ async fn https_checks_trust_and_additional_roots_are_additive() {
                 r#"{"tls":true}"#
             );
         } else {
-            assert!(outcome.error().is_some());
+            assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+            assert_eq!(
+                outcome.host_error_detail(),
+                Some("TLS establishment failed")
+            );
             assert!(outcome.status().is_none());
             assert_eq!(outcome.upload(), UploadState::Unknown);
         }

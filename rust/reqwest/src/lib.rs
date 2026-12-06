@@ -12,7 +12,8 @@ use dynamic_openapi_client::{
     Cancellation, Credential, Diagnostic, Header, Outcome, RequestBuilder,
 };
 use std::{
-    fmt,
+    error::Error,
+    fmt, io,
     net::{Ipv4Addr, Ipv6Addr},
     sync::Arc,
     time::Duration,
@@ -496,14 +497,9 @@ fn failed(
     }
 }
 
-// Connection establishment, TLS and a proxy tunnel included, ends before any request
-// bytes are written, so a failure there is reported as one whatever its cause: missing
-// the connect deadline is a timeout too, and testing it first would read as the request
-// deadline. A body read always follows an established connection, so the body stage
-// classifies only its own deadline.
 fn request_error(error: &reqwest::Error) -> &'static str {
     if error.is_connect() {
-        "connection or TLS establishment failed"
+        connection_error(error)
     } else if error.is_timeout() {
         "request deadline exceeded"
     } else {
@@ -511,10 +507,68 @@ fn request_error(error: &reqwest::Error) -> &'static str {
     }
 }
 
+// Check connection errors first so a connect deadline keeps its own classification.
+// Return fixed details without exposing the backend's URLs or error text.
+fn connection_error(error: &reqwest::Error) -> &'static str {
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let io_error = cause.downcast_ref::<io::Error>();
+        if cause.is::<rustls::Error>() {
+            return "TLS establishment failed";
+        }
+        if io_error.is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused) {
+            return "connection refused";
+        }
+        // The pinned hyper-util wraps resolver errors in a private ConnectError
+        // whose Display is this fixed string, independent of the OS resolver.
+        if cause.to_string() == "dns error" {
+            return "DNS resolution failed";
+        }
+        // io::Error::source can skip its wrapped error, such as a rustls error.
+        source = match io_error.and_then(io::Error::get_ref) {
+            Some(inner) => Some(inner),
+            None => cause.source(),
+        };
+    }
+    "connection or TLS establishment failed"
+}
+
 #[cfg(test)]
 mod request_tests {
     use super::*;
     use dynamic_openapi_client::{Document, Limits};
+
+    #[tokio::test]
+    async fn resolver_failure_has_its_own_detail() {
+        struct FailingResolver;
+        impl reqwest::dns::Resolve for FailingResolver {
+            fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+                assert_eq!(name.as_str(), "unresolved.invalid");
+                Box::pin(async { Err(io::Error::other("test resolver failure").into()) })
+            }
+        }
+
+        let mut builder = Client::builder();
+        builder.inner = builder.inner.dns_resolver(Arc::new(FailingResolver));
+        let client = builder.build().unwrap();
+        let doc = Document::parse(
+            br#"{
+                "openapi": "3.1.0",
+                "info": {"title": "test", "version": "1"},
+                "servers": [{"url": "http://unresolved.invalid"}],
+                "paths": {"/": {"get": {"operationId": "read", "responses": {"200": {"description": "ok"}}}}}
+            }"#,
+            None,
+            Limits::default(),
+        )
+        .unwrap();
+        let outcome = client
+            .send(doc.operation_id("read").unwrap().request())
+            .await;
+        assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+        assert_eq!(outcome.host_error_detail(), Some("DNS resolution failed"));
+        assert_eq!(outcome.status(), None);
+    }
 
     #[test]
     fn backend_request_defaults_accept_encoding_to_identity() {

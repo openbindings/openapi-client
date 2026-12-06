@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Distinguish DNS resolution failure, connection refusal and TLS establishment
+  failure in the native client's `Outcome::host_error_detail()`.
+
 - Resolve a relative JSON Schema `$id` such as `tile.json` and a `$ref` to it
   in the same anonymous source. Previously these reported `MissingResourceBase`.
   A reference to a missing private identifier now reports `MissingReference` at
