@@ -1,5 +1,7 @@
 # Unreleased (0.0.0)
 
+- Lock `serde_json` to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 - Ignore undefined Responses Object keys such as `404.0`. Operation
   descriptions list those names in `ignored_response_keys` and requests can
   use the declared responses.
