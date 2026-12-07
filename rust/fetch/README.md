@@ -66,7 +66,7 @@ decompression promises. Content-Encoding remains visible metadata. Valid deliver
 JSON with stale gzip or unknown labels intentionally parses; encoded binary refuses
 exact parsing. There is no decoder, sniffing, codec allowlist, JS JSON roundtrip or
 post-parse provenance upgrade. All existing media, completeness, metadata, limits,
-status, replay and cancellation guards still apply. Native companion remains Wire.
+status, replay and cancellation guards still apply. The native companion defaults to Wire and can opt into gzip decoding.
 
 Each invocation owns its controller, reader and cancellation registration. Dropping
 one future aborts/cancels/releases its own resources without cancelling sibling

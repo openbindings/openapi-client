@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod gzip;
+
 use dynamic_openapi_client::diagnostics::Code;
 use dynamic_openapi_client::transport::{
     BodyState, HeaderDelivery, HeaderFidelity, HostCapabilities, PreparedRequest, Provenance,
@@ -58,6 +60,8 @@ pub struct Client {
     inner: reqwest::Client,
     credentials: Arc<[(String, Credential)]>,
     server: Option<DefaultServer>,
+    decode_gzip: bool,
+    timeout: Duration,
     capabilities: Arc<HostCapabilities>,
 }
 impl fmt::Debug for Client {
@@ -77,12 +81,14 @@ enum DefaultServer {
 }
 
 /// Configure deadlines, explicit trust roots, origin-scoped core credentials, a
-/// default server or base URL, a default User-Agent and explicit proxies. The
+/// default server or base URL, a default User-Agent, proxies and gzip decoding. The
 /// backend restrictions cannot be disabled through this builder.
 pub struct ClientBuilder {
     inner: reqwest::ClientBuilder,
     credentials: Vec<(String, Credential)>,
     server: Option<DefaultServer>,
+    decode_gzip: bool,
+    timeout: Duration,
     refusal: Option<Diagnostic>,
 }
 impl fmt::Debug for ClientBuilder {
@@ -129,7 +135,16 @@ impl ClientBuilder {
     /// Set the deadline from backend execution through response-body completion.
     /// The default is 30 seconds; zero requests an immediate deadline.
     pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.inner = self.inner.timeout(timeout);
+        self.timeout = timeout;
+        self
+    }
+
+    /// Decode responses whose content codings are all gzip or x-gzip. By default
+    /// the companion delivers wire bytes. When enabled, requests without an
+    /// explicit Accept-Encoding advertise `gzip, identity`. The response byte
+    /// limit applies to the wire body and each decoded layer.
+    pub fn decode_gzip(mut self, enabled: bool) -> Self {
+        self.decode_gzip = enabled;
         self
     }
 
@@ -198,11 +213,13 @@ impl ClientBuilder {
             return Err(refusal);
         }
         Ok(Client {
-            inner: self.inner.build().map_err(|_| {
+            inner: self.inner.timeout(self.timeout).build().map_err(|_| {
                 Diagnostic::from(dynamic_openapi_client::diagnostics::HostRefusal::Configuration)
             })?,
             credentials: self.credentials.into(),
             server: self.server,
+            decode_gzip: self.decode_gzip,
+            timeout: self.timeout,
             capabilities: Arc::new(capabilities()),
         })
     }
@@ -243,12 +260,13 @@ impl Client {
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))
             .http1_max_headers(256)
-            .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10));
         ClientBuilder {
             inner,
             credentials: Vec::new(),
             server: None,
+            decode_gzip: false,
+            timeout: Duration::from_secs(30),
             refusal: None,
         }
     }
@@ -290,6 +308,8 @@ impl Client {
         }
         let cancelled = cancellation.cancelled();
         tokio::pin!(cancelled);
+        let decode_gzip = self.decode_gzip && request.method() != reqwest::Method::HEAD;
+        let started = tokio::time::Instant::now();
         let mut response = tokio::select! {
             biased;
             () = &mut cancelled => return failed(None, UploadState::Unknown, "local cancellation during request"),
@@ -309,7 +329,7 @@ impl Client {
         );
         let limit = admission.body_bytes();
         let mut bytes = Vec::new();
-        let (state, detail) = loop {
+        let (mut state, mut detail) = loop {
             let chunk = tokio::select! {
                 biased;
                 () = &mut cancelled => break (BodyState::Failed, Some("local cancellation during response body")),
@@ -318,12 +338,9 @@ impl Client {
             match chunk {
                 Ok(None) => break (BodyState::Complete, None),
                 Ok(Some(chunk)) => {
-                    let available = limit - bytes.len();
-                    if chunk.len() > available {
-                        bytes.extend_from_slice(&chunk[..available]);
+                    if !append_bounded(&mut bytes, &chunk, limit) {
                         break (BodyState::Truncated, None);
                     }
-                    bytes.extend_from_slice(&chunk);
                 }
                 Err(error) => {
                     break (
@@ -337,10 +354,42 @@ impl Client {
                 }
             }
         };
+        let mut provenance = Provenance::Wire;
+        if decode_gzip
+            && !matches!(status, 204 | 304)
+            && state == BodyState::Complete
+            && header_delivery == HeaderDelivery::Complete
+            && !bytes.is_empty()
+            && let Some(layers) = gzip::layers(&headers)
+        {
+            let remaining = self.timeout.saturating_sub(started.elapsed());
+            let decoded = tokio::select! {
+                biased;
+                () = &mut cancelled => Err("local cancellation during response body"),
+                result = tokio::time::timeout(remaining, gzip::decode(&bytes, layers, limit)) =>
+                    result.map_err(|_| "response body deadline exceeded"),
+            };
+            match decoded {
+                Ok(Some((body, delivery))) => {
+                    bytes = body;
+                    state = delivery;
+                    provenance = if state == BodyState::Complete {
+                        Provenance::Decoded
+                    } else {
+                        Provenance::HostDelivered
+                    };
+                }
+                Ok(None) => {} // Preserve wire evidence when any layer fails to decode.
+                Err(message) => {
+                    state = BodyState::Failed;
+                    detail = Some(message);
+                }
+            }
+        }
         TransportResult {
             response: Some({
                 let mut response =
-                    ResponseInput::new(status, headers, bytes.into(), state, Provenance::Wire);
+                    ResponseInput::new(status, headers, bytes.into(), state, provenance);
                 response.header_fidelity = HeaderFidelity::HostProcessed;
                 response.header_delivery = header_delivery;
                 response
@@ -379,7 +428,7 @@ pub mod advanced {
                 Some(Arc::from("native request profile refused")),
             );
         }
-        let request = match backend_request(prepared) {
+        let request = match backend_request(prepared, client.decode_gzip) {
             Ok(request) => request,
             Err(detail) => {
                 return Outcome::not_dispatched(
@@ -415,6 +464,18 @@ pub mod advanced {
             })
             .await
     }
+}
+
+// Report whether the whole chunk fit. Grow geometrically up to the admitted bound.
+fn append_bounded(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
+    let count = chunk.len().min(limit - bytes.len());
+    let needed = bytes.len() + count;
+    if needed > bytes.capacity() {
+        let capacity = needed.max(bytes.capacity().saturating_mul(2)).min(limit);
+        bytes.reserve_exact(capacity - bytes.len());
+    }
+    bytes.extend_from_slice(&chunk[..count]);
+    count == chunk.len()
 }
 
 // Inspect borrowed lengths before Header::new allocates either name or value.
@@ -453,7 +514,10 @@ fn capabilities() -> HostCapabilities {
     }
 }
 
-fn backend_request(prepared: &PreparedRequest) -> Result<reqwest::Request, &'static str> {
+fn backend_request(
+    prepared: &PreparedRequest,
+    decode_gzip: bool,
+) -> Result<reqwest::Request, &'static str> {
     let url = reqwest::Url::parse(prepared.target()).map_err(|_| "target is not representable")?;
     if url.as_str() != prepared.target()
         || !matches!(url.scheme(), "http" | "https")
@@ -481,7 +545,11 @@ fn backend_request(prepared: &PreparedRequest) -> Result<reqwest::Request, &'sta
     request
         .headers_mut()
         .entry(reqwest::header::ACCEPT_ENCODING)
-        .or_insert(reqwest::header::HeaderValue::from_static("identity"));
+        .or_insert(reqwest::header::HeaderValue::from_static(if decode_gzip {
+            "gzip, identity"
+        } else {
+            "identity"
+        }));
     Ok(request)
 }
 
@@ -626,6 +694,18 @@ mod request_tests {
     }
 
     #[test]
+    fn body_capacity_stops_at_an_uneven_limit() {
+        let limit = 32_769;
+        let mut bytes = Vec::new();
+        assert!(append_bounded(&mut bytes, &[0; 16_384], limit));
+        assert!(append_bounded(&mut bytes, &[0; 16_384], limit));
+        assert!(!append_bounded(&mut bytes, &[1, 2], limit));
+        assert_eq!(bytes.len(), limit);
+        assert_eq!(bytes.last(), Some(&1));
+        assert!(bytes.capacity() <= limit);
+    }
+
+    #[test]
     fn backend_request_defaults_accept_encoding_to_identity() {
         let doc = Document::parse(
             br#"{
@@ -640,7 +720,7 @@ mod request_tests {
         .unwrap();
         let op = doc.operation_id("read").unwrap();
         let prepared = op.request().prepare().unwrap();
-        let request = backend_request(&prepared).unwrap();
+        let request = backend_request(&prepared, false).unwrap();
         assert_eq!(
             request.headers().get(reqwest::header::ACCEPT_ENCODING),
             Some(&reqwest::header::HeaderValue::from_static("identity"))

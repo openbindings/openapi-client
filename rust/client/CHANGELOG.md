@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Add `ClientBuilder::decode_gzip(true)` to the native companion. It advertises
+  gzip when the caller supplies no Accept-Encoding and decodes gzip and x-gzip
+  within the response body limit. The default still delivers wire bytes.
+
 - Identify a connection that closed before the native client received a
   response in `Outcome::host_error_detail()`. Keep `request dispatch failed`
   when hyper canceled the request before sending it.

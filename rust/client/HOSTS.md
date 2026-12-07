@@ -194,7 +194,7 @@ bytes directly: valid JSON with stale gzip or an unknown label can succeed;
 encoded binary fails exact parsing. No sniffing or decompression retry occurs.
 All other admission and outcome guards apply. Exact JSON positions are relative
 to these delivered bytes. Wire, Decoded and Unknown keep their existing semantics;
-the native companion keeps Wire. A successful parse never upgrades provenance.
+the native companion defaults to Wire and can opt into gzip decoding. A successful parse never upgrades provenance.
 
 ## Custom callback example
 
