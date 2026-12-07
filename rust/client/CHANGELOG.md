@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Identify a connection that closed before the native client received a
+  response in `Outcome::host_error_detail()`.
+
 - Preserve a literal `$serde_json::private::RawValue` member in exact JSON
   values, including constructed values and response bodies. With serde_json
   1.0.157, an object beginning with that member could return `InvalidJson`

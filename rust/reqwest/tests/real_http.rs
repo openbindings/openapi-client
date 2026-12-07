@@ -871,6 +871,7 @@ async fn failure_after_request_does_not_replay_on_a_fresh_connection() {
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         capture(&mut stream).await;
+        stream.set_zero_linger().unwrap();
         drop(stream);
         assert!(
             tokio::time::timeout(Duration::from_millis(100), listener.accept())
@@ -886,6 +887,10 @@ async fn failure_after_request_does_not_replay_on_a_fresh_connection() {
     .await;
     assert!(outcome.error().is_some());
     assert!(outcome.status().is_none());
+    assert_eq!(
+        outcome.host_error_detail(),
+        Some("connection closed before a response was received")
+    );
     assert_eq!(outcome.upload(), UploadState::Unknown);
     server.await.unwrap();
 }

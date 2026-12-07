@@ -499,12 +499,29 @@ fn failed(
 
 fn request_error(error: &reqwest::Error) -> &'static str {
     if error.is_connect() {
-        connection_error(error)
-    } else if error.is_timeout() {
-        "request deadline exceeded"
-    } else {
-        "request dispatch failed"
+        return connection_error(error);
     }
+    if error.is_timeout() {
+        return "request deadline exceeded";
+    }
+    for cause in std::iter::successors(error.source(), |&cause| cause.source()) {
+        if cause
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message)
+            || cause.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::UnexpectedEof
+                )
+            })
+        {
+            return "connection closed before a response was received";
+        }
+    }
+    "request dispatch failed"
 }
 
 // Check connection errors first so a connect deadline keeps its own classification.
