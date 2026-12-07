@@ -1,6 +1,6 @@
 # Public caller and ownership sketch
 
-The first representation candidate is a flat source index with owned immutable bytes behind `Arc`, using serde_json RawValue for grammar validation and borrowed child spans. The adapter retains decoded member names, original ordering, source ranges and exact numbers. It rejects duplicate decoded names with both member ranges. Iterative construction and destruction avoid recursive owned trees. A depth precheck protects the reusable parser before grammar validation. This is an ingestion/index adapter, not a new general JSON parser.
+The flat source index owns immutable bytes behind `Arc`. After the depth check, serde_json validates the complete text with Serde's `IgnoredAny`. The index uses serde_json's byte offsets to retain each key and child token in the source. It preserves decoded member names, authored order and exact numeric spelling. It rejects duplicate decoded names with both key ranges. Construction and destruction are iterative.
 
 `Document` owns an immutable exact JSON document and an operation index. `Operation` and `Value` retain their owner independently of the temporary caller buffer or document variable. Values expose original tokens, decoded strings, ordered members, checked numeric conveniences and source locations. Schema inspection returns authored values and context only. A failed parse retains original bytes and a safe located diagnostic, including the explicit lone-surrogate limitation.
 
@@ -17,3 +17,14 @@ Client policies to qualify: reject null/empty-container/nested parameter values;
 Public examples will compile these flows from a fresh local package: document-driven inspection/selection/preparation/invocation; operation handle after document drop; source/schema inspection; native Send and host-local Rc callbacks. The browser/workerd bridge remains qualification glue and owns disposable handles to this same engine.
 
 The qualified layout reserves the exact node/queue capacity after serde_json has validated the complete grammar. A small structural counting pass skips quoted strings and excludes object member names; it does not interpret values or accept grammar. This avoids repeated large vector reallocations. Qualification found that macOS retained those freed allocation blocks despite zero live-byte growth: a 100-cycle stress process peaked around 716 MiB before reservation and 68 MiB in the first corrected measurement. The final report carries repeated timing evidence and the parsing-time tradeoff; the backing-owner representation and public semantics are unchanged.
+
+## Description loading with serde_json 1.0.157
+
+| Description | Bytes | Operations | Median at `1ad3df18` (1.0.151) | Median at `3d6b594e` (1.0.157) |
+| --- | ---: | ---: | ---: | ---: |
+| GitHub REST API 1.1.4 | 15,271,139 | 1,288 | 228.323 ms | 228.455 ms |
+| [Small fixture](qualification/fixtures/normal.json) | 2,011 | 8 | 70.188 µs | 67.955 µs |
+
+Each load timed `ResourceInput::at`, `DocumentBuilder::new`, `add_with_cancellation` and `build_with_cancellation` on input already in memory. Document destruction followed the timer. Both revisions completed discovery with a 32 MiB document limit, a 1,000,000-node limit and default graph limits. The GitHub input had SHA-256 `d2da0df0ced5258503eba99567fa1346734a942e9f96f81cae1a2d835a60dc8f`.
+
+The benchmark used locked release builds on arm64 macOS with Rust 1.99.0. After a warm-up pair per input, 12 measured pairs alternated which revision ran first. Each sample timed one GitHub load or averaged 200 small loads in a fresh process.

@@ -2,11 +2,7 @@ use crate::Diagnostic;
 use crate::diagnostics::{
     Code, DiagnosticReason, LimitKind, Location, NumericReason, NumericTarget,
 };
-use serde::{
-    Deserializer,
-    de::{DeserializeSeed, MapAccess, SeqAccess, Visitor},
-};
-use serde_json::value::RawValue;
+use serde::{Deserialize, de::IgnoredAny};
 mod response_admission;
 #[cfg(test)]
 mod response_tests;
@@ -306,60 +302,32 @@ pub fn live_owners() -> usize {
     LIVE_JSON_OWNERS.load(Ordering::Relaxed)
 }
 
-// This visitor borrows child tokens from serde_json; JSON grammar belongs to the dependency.
-struct Entries<'a>(Vec<(String, &'a RawValue)>);
-struct ObjectSeed(usize);
-impl<'de> DeserializeSeed<'de> for ObjectSeed {
-    type Value = Entries<'de>;
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        struct V(usize);
-        impl<'de> Visitor<'de> for V {
-            type Value = Entries<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("bounded object")
-            }
-            fn visit_map<M: MapAccess<'de>>(self, mut m: M) -> Result<Self::Value, M::Error> {
-                let mut v = Vec::new();
-                while let Some(entry) = m.next_entry::<String, &'de RawValue>()? {
-                    if v.len() >= self.0 {
-                        return Err(serde::de::Error::custom("node limit"));
-                    }
-                    v.push(entry);
-                }
-                Ok(Entries(v))
-            }
-        }
-        d.deserialize_map(V(self.0))
-    }
+// Only used inside a container after serde_json has validated the whole document.
+// Its cursor supplies token ends. The source supplies the original spelling.
+struct ContainerTokens<'a> {
+    remaining: &'a str,
+    end: usize,
 }
-struct ArraySeed(usize);
-impl<'de> DeserializeSeed<'de> for ArraySeed {
-    type Value = Vec<&'de RawValue>;
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        struct V(usize);
-        impl<'de> Visitor<'de> for V {
-            type Value = Vec<&'de RawValue>;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("bounded array")
-            }
-            fn visit_seq<M: SeqAccess<'de>>(self, mut m: M) -> Result<Self::Value, M::Error> {
-                let mut v = Vec::new();
-                while let Some(value) = m.next_element::<&'de RawValue>()? {
-                    if v.len() >= self.0 {
-                        return Err(serde::de::Error::custom("node limit"));
-                    }
-                    v.push(value);
-                }
-                Ok(v)
-            }
+impl<'a> ContainerTokens<'a> {
+    fn new(text: &'a str, span: &Range<usize>) -> Self {
+        let end = span.end - 1;
+        Self {
+            remaining: text[span.start + 1..end].trim_ascii_start(),
+            end,
         }
-        d.deserialize_seq(V(self.0))
+    }
+    fn take<T: Deserialize<'a>>(&mut self) -> serde_json::Result<(T, Range<usize>)> {
+        let start = self.end - self.remaining.len();
+        let mut de = serde_json::Deserializer::from_str(self.remaining);
+        let value = T::deserialize(&mut de)?;
+        let len = de.into_iter::<IgnoredAny>().byte_offset();
+        self.remaining =
+            self.remaining[len..].trim_start_matches([' ', '\t', '\n', '\r', ',', ':']);
+        Ok((value, start..start + len))
     }
 }
 fn parse_error(e: serde_json::Error, offset: usize) -> Diagnostic {
-    let code = if e.to_string().contains("node limit") {
-        Code::Limit
-    } else if e.to_string().contains("surrogate")
+    let code = if e.to_string().contains("surrogate")
         || e.to_string().contains("leading surrogate")
         || e.to_string().contains("end of hex escape")
     {
@@ -471,67 +439,42 @@ fn validated_node_count(text: &str) -> NodeCounts {
     }
     count
 }
-// The canonical breadth-first index builder. `root` is a token slice of `text`
-// already admitted by serde_json's RawValue grammar authority and the limits.
+// Build the breadth-first index after serde_json validation and node admission.
 fn build_index<B: IndexSink>(
     text: &str,
-    root: &str,
+    root: Range<usize>,
     node_count: usize,
-    limits: &Limits,
     cancellation: &crate::Cancellation,
     mut sink: B,
 ) -> Result<B::Output, Diagnostic> {
-    let offset = |value: &str| {
-        let start = value.as_ptr() as usize - text.as_ptr() as usize;
-        start..start + value.len()
-    };
     let mut queue = Vec::with_capacity(node_count);
-    queue.push(offset(root));
+    queue.push(root);
     sink.child(queue[0].clone(), None, Segment::Root);
     let mut cursor = 0;
     while cursor < queue.len() {
         cancellation.check()?;
-        if queue.len() > limits.nodes {
-            return Err(Diagnostic::new(Code::Limit));
-        }
-        let s = &text[queue[cursor].clone()];
+        let container = queue[cursor].clone();
+        let at_container = |e| parse_error(e, container.start);
+        let s = &text[container.clone()];
         match s.as_bytes()[0] {
             b'{' => {
-                let entries: Entries = ObjectSeed(limits.nodes.saturating_sub(queue.len()))
-                    .deserialize(&mut serde_json::Deserializer::from_str(s))
-                    .map_err(|e| parse_error(e, queue[cursor].start))?;
-                if entries.0.len() > limits.nodes.saturating_sub(queue.len()) {
-                    return Err(Diagnostic::new(Code::Limit));
+                let mut tokens = ContainerTokens::new(text, &container);
+                // Decode all keys before reporting duplicate names in this object.
+                let mut entries = Vec::new();
+                while !tokens.remaining.is_empty() {
+                    let (name, key) = tokens.take::<String>().map_err(at_container)?;
+                    let (_, value) = tokens.take::<IgnoredAny>().map_err(at_container)?;
+                    entries.push((name, key, value));
                 }
-                let mut members: Vec<Member> = Vec::with_capacity(entries.0.len());
-                let mut lookup = HashMap::with_capacity(entries.0.len());
-                let mut last = queue[cursor].start + 1;
+                let mut members: Vec<Member> = Vec::with_capacity(entries.len());
+                let mut lookup = HashMap::with_capacity(entries.len());
                 let mut name_bytes = 0;
-                for (name, value) in entries.0 {
-                    let span = offset(value.get());
-                    // Locate the already-validated member key, without interpreting JSON grammar.
-                    let start = last
-                        + text.as_bytes()[last..span.start]
-                            .iter()
-                            .position(|b| *b == b'"')
-                            .unwrap_or(0);
-                    let (mut end, mut escaped) = (start + 1, false);
-                    while end < span.start {
-                        let b = text.as_bytes()[end];
-                        end += 1;
-                        if escaped {
-                            escaped = false;
-                        } else if b == b'\\' {
-                            escaped = true;
-                        } else if b == b'"' {
-                            break;
-                        }
-                    }
+                for (name, key, span) in entries {
                     if let Some(&previous) = lookup.get(name.as_str()) {
                         let old: &Member = &members[previous];
                         let mut error = Diagnostic::new(Code::DuplicateMember).at(Location {
-                            start,
-                            end,
+                            start: key.start,
+                            end: key.end,
                             pointer: String::new(),
                         });
                         error.related.push(Location {
@@ -544,37 +487,29 @@ fn build_index<B: IndexSink>(
                     let name: Arc<str> = name.into();
                     let id = queue.len();
                     sink.child(span.clone(), Some(cursor), Segment::Name(&name));
-                    queue.push(span.clone());
+                    queue.push(span);
                     name_bytes += name.len();
                     lookup.insert(name.clone(), members.len());
                     members.push(Member {
                         name,
                         value: id,
-                        key: start..end,
+                        key,
                     });
-                    last = span.end;
                 }
                 sink.object(cursor, members, lookup, name_bytes)
             }
             b'[' => {
-                let children: Vec<&RawValue> = ArraySeed(limits.nodes.saturating_sub(queue.len()))
-                    .deserialize(&mut serde_json::Deserializer::from_str(s))
-                    .map_err(|e| parse_error(e, queue[cursor].start))?;
-                if children.len() > limits.nodes.saturating_sub(queue.len()) {
-                    return Err(Diagnostic::new(Code::Limit));
-                }
+                let mut tokens = ContainerTokens::new(text, &container);
                 let first = queue.len();
-                for (i, value) in children.into_iter().enumerate() {
-                    let span = offset(value.get());
+                while !tokens.remaining.is_empty() {
+                    let (_, span) = tokens.take::<IgnoredAny>().map_err(at_container)?;
+                    let i = queue.len() - first;
                     sink.child(span.clone(), Some(cursor), Segment::Index(i));
                     queue.push(span);
                 }
                 sink.array(cursor, first..queue.len());
             }
-            b'"' => sink.string(
-                cursor,
-                serde_json::from_str(s).map_err(|e| parse_error(e, queue[cursor].start))?,
-            ),
+            b'"' => sink.string(cursor, serde_json::from_str(s).map_err(at_container)?),
             b't' => sink.scalar(cursor, Kind::Bool(true)),
             b'f' => sink.scalar(cursor, Kind::Bool(false)),
             b'n' => sink.scalar(cursor, Kind::Null),
@@ -720,7 +655,7 @@ impl Value {
                     pointer: String::new(),
                 })
             })?;
-            let root: &RawValue = serde_json::from_str(text).map_err(|e| {
+            serde_json::from_str::<IgnoredAny>(text).map_err(|e| {
                 let offset = text
                     .split_inclusive('\n')
                     .take(e.line().saturating_sub(1))
@@ -729,11 +664,8 @@ impl Value {
                     + e.column().saturating_sub(1);
                 parse_error(e, offset.min(text.len()))
             })?;
-            let offset = |v: &RawValue| {
-                let a = v.get().as_ptr() as usize - text.as_ptr() as usize;
-                a..a + v.get().len()
-            };
-            let counts = validated_node_count(root.get());
+            let root = text.len() - text.trim_ascii_start().len()..text.trim_ascii_end().len();
+            let counts = validated_node_count(&text[root.clone()]);
             let node_count = counts.nodes;
             if node_count > limits.nodes {
                 return Err(Diagnostic::limited(
@@ -747,15 +679,14 @@ impl Value {
             let index = if deferred && node_count > 1 {
                 let admission = build_index(
                     text,
-                    root.get(),
+                    root.clone(),
                     node_count,
-                    &limits,
                     cancellation,
                     response_admission::Builder::new(&counts),
                 )?;
                 Index::Deferred(Box::new(DeferredIndex {
-                    root: offset(root),
-                    kind: root_kind(root.get()),
+                    kind: root_kind(&text[root.clone()]),
+                    root,
                     admitted_bytes: admission.retained_bytes(),
                     admission: Mutex::new(Some(admission)),
                     nodes: OnceLock::new(),
@@ -763,9 +694,8 @@ impl Value {
             } else {
                 Index::Eager(build_index(
                     text,
-                    root.get(),
+                    root,
                     node_count,
-                    &limits,
                     cancellation,
                     EagerIndex(Vec::with_capacity(node_count)),
                 )?)

@@ -43,7 +43,9 @@ pub(crate) fn parse(
             );
             let may_be_yaml = error.code() == Code::InvalidJson
                 || (ambiguous_depth
-                    && serde_json::from_slice::<&serde_json::value::RawValue>(bytes).is_err());
+                    && !std::str::from_utf8(bytes).is_ok_and(|text| {
+                        serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+                    }));
             if !may_be_yaml {
                 return Err(error);
             }
@@ -145,6 +147,39 @@ mod tests {
         );
         assert!(trace.alias_uses.is_empty());
         assert_eq!(failure("{\"x\":1,\"x\":2}").code(), Code::DuplicateMember);
+    }
+    #[test]
+    fn literal_raw_value_member_uses_json_admission_and_depth_limit() {
+        let source = r#" {"$serde_json::private::RawValue":[1.2300]} "#;
+        let owner = load(source);
+        assert_eq!(owner.source_format(), SourceFormat::Json);
+        assert_eq!(
+            owner
+                .pointer("/$serde_json::private::RawValue/0")
+                .unwrap()
+                .raw(),
+            "1.2300"
+        );
+
+        let error = parse(
+            source.as_bytes(),
+            Limits {
+                depth: 1,
+                ..Limits::default()
+            },
+            YamlKeys::Strings,
+            &Cancellation::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Limit {
+                kind: LimitKind::Depth,
+                maximum: 1,
+                actual: 2,
+            })
+        );
+        assert_eq!(error.location().unwrap().start, source.find('[').unwrap());
     }
     #[test]
     fn yaml_numbers_preserve_values_and_lexemes() {

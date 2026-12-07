@@ -1,5 +1,13 @@
 # Unreleased (0.0.0)
 
+- Preserve a literal `$serde_json::private::RawValue` member in exact JSON
+  values, including constructed values and response bodies. With serde_json
+  1.0.157, an object beginning with that member could return `InvalidJson`
+  and cause the description loader to retry as YAML.
+
+- Require `serde_json` 1.0.157 or later in the 1.x line for RUSTSEC-2026-0649
+  and RUSTSEC-2026-0650.
+
 - Ignore undefined Responses Object keys such as `404.0`. Operation
   descriptions list those names in `ignored_response_keys` and requests can
   use the declared responses.
