@@ -1,6 +1,6 @@
 # Public caller and ownership sketch
 
-The first representation candidate is a flat source index with owned immutable bytes behind `Arc`, using serde_json RawValue for grammar validation and borrowed child spans. The adapter retains decoded member names, original ordering, source ranges and exact numbers. It rejects duplicate decoded names with both member ranges. Iterative construction and destruction avoid recursive owned trees. A depth precheck protects the reusable parser before grammar validation. This is an ingestion/index adapter, not a new general JSON parser.
+The flat source index owns immutable bytes behind `Arc`. After the depth check, serde_json validates the complete text with Serde's `IgnoredAny`. The index uses serde_json's byte offsets to retain each key and child token in the source. It preserves decoded member names, authored order and exact numeric spelling. It rejects duplicate decoded names with both key ranges. Construction and destruction are iterative.
 
 `Document` owns an immutable exact JSON document and an operation index. `Operation` and `Value` retain their owner independently of the temporary caller buffer or document variable. Values expose original tokens, decoded strings, ordered members, checked numeric conveniences and source locations. Schema inspection returns authored values and context only. A failed parse retains original bytes and a safe located diagnostic, including the explicit lone-surrogate limitation.
 

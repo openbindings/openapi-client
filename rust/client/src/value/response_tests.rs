@@ -128,7 +128,7 @@ fn response_refusals_preserve_every_canonical_diagnostic_field() {
     let cases: &[(&[u8], Limits)] = &[
         (br#"{"same":1,"same":2}"#, Limits::default()),
         (br#"{"same":1,"sa\u006de":2}"#, Limits::default()),
-        // ObjectSeed decodes every key before checking earlier duplicates.
+        // Object indexing decodes every key before checking earlier duplicates.
         (br#"{"a":1,"a":2,"\ud800":3}"#, Limits::default()),
         // A later shallow duplicate outranks an earlier deep string failure.
         (
@@ -223,6 +223,25 @@ fn response_admission_preserves_exact_numbers_and_literal_private_names() {
     assert_eq!(owner.root().get("escapedkey").unwrap().as_str(), Some("𝄞"));
     assert_eq!(owner.root().members().unwrap().count(), 3);
     assert_eq!(owner.source().as_bytes(), text);
+
+    let text = r#" [ {"inner":{"$serde_json::private::RawValue":"plain text","n":1.2300E+500}} ] "#;
+    for owner in [
+        Value::parse(text, Limits::default()).unwrap(),
+        response(text),
+    ] {
+        let inner = owner.pointer("/0/inner").unwrap();
+        assert_eq!(
+            inner
+                .get("$serde_json::private::RawValue")
+                .unwrap()
+                .as_str(),
+            Some("plain text")
+        );
+        let number = inner.get("n").unwrap();
+        let span = number.location();
+        assert_eq!(&text[span.start..span.end], "1.2300E+500");
+        assert_eq!(number.number().unwrap().token(), "1.2300E+500");
+    }
 }
 
 #[test]
