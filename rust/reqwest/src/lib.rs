@@ -505,19 +505,23 @@ fn request_error(error: &reqwest::Error) -> &'static str {
         return "request deadline exceeded";
     }
     for cause in std::iter::successors(error.source(), |&cause| cause.source()) {
-        if cause
-            .downcast_ref::<hyper::Error>()
-            .is_some_and(hyper::Error::is_incomplete_message)
-            || cause.downcast_ref::<io::Error>().is_some_and(|e| {
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::UnexpectedEof
-                )
-            })
-        {
+        if let Some(error) = cause.downcast_ref::<hyper::Error>() {
+            if error.is_canceled() {
+                break;
+            }
+            if error.is_incomplete_message() {
+                return "connection closed before a response was received";
+            }
+        }
+        if cause.downcast_ref::<io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::UnexpectedEof
+            )
+        }) {
             return "connection closed before a response was received";
         }
     }
@@ -554,6 +558,43 @@ fn connection_error(error: &reqwest::Error) -> &'static str {
 mod request_tests {
     use super::*;
     use dynamic_openapi_client::{Document, Limits};
+
+    #[tokio::test]
+    async fn fresh_connection_reset_before_dispatch() {
+        use tokio::net::TcpListener;
+
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // Reset the accepted socket before giving hyper the new connection.
+        let reset = tower::ServiceBuilder::new().and_then(move |connection| {
+            let listener = listener.clone();
+            async move {
+                let (peer, _) = listener.accept().await.unwrap();
+                peer.set_zero_linger().unwrap();
+                drop(peer);
+                Ok(connection)
+            }
+        });
+        let mut builder = Client::builder();
+        builder.inner = builder.inner.connector_layer(reset);
+        let client = builder.build().unwrap();
+        let doc = Document::parse(
+            r#"{"openapi":"3.1.0","paths":{"/":{"post":{"operationId":"run"}}}}"#,
+            None,
+            Limits::default(),
+        )
+        .unwrap();
+        let outcome = client
+            .send(doc.operation_id("run").unwrap().request().base_url(url))
+            .await;
+        assert_eq!(outcome.host_error_detail(), Some("request dispatch failed"));
+        assert_eq!(
+            outcome.dispatch(),
+            dynamic_openapi_client::transport::DispatchEvidence::Dispatched
+        );
+        assert_eq!(outcome.upload(), UploadState::Unknown);
+        assert_eq!(outcome.status(), None);
+    }
 
     #[tokio::test]
     async fn resolver_failure_has_its_own_detail() {
