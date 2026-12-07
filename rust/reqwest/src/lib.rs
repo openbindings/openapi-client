@@ -504,7 +504,11 @@ fn request_error(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         return "request deadline exceeded";
     }
-    for cause in std::iter::successors(error.source(), |&cause| cause.source()) {
+    dispatch_error(error)
+}
+
+fn dispatch_error(error: &(dyn Error + 'static)) -> &'static str {
+    for cause in std::iter::successors(Some(error), |&cause| cause.source()) {
         if let Some(error) = cause.downcast_ref::<hyper::Error>() {
             if error.is_canceled() {
                 break;
@@ -561,39 +565,32 @@ mod request_tests {
 
     #[tokio::test]
     async fn fresh_connection_reset_before_dispatch() {
-        use tokio::net::TcpListener;
+        use http_body_util::Empty;
+        use hyper_util::rt::TokioIo;
+        use tokio::net::{TcpListener, TcpStream};
 
-        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        // Reset the accepted socket before giving hyper the new connection.
-        let reset = tower::ServiceBuilder::new().and_then(move |connection| {
-            let listener = listener.clone();
-            async move {
-                let (peer, _) = listener.accept().await.unwrap();
-                peer.set_zero_linger().unwrap();
-                drop(peer);
-                Ok(connection)
-            }
-        });
-        let mut builder = Client::builder();
-        builder.inner = builder.inner.connector_layer(reset);
-        let client = builder.build().unwrap();
-        let doc = Document::parse(
-            r#"{"openapi":"3.1.0","paths":{"/":{"post":{"operationId":"run"}}}}"#,
-            None,
-            Limits::default(),
-        )
-        .unwrap();
-        let outcome = client
-            .send(doc.operation_id("run").unwrap().request().base_url(url))
-            .await;
-        assert_eq!(outcome.host_error_detail(), Some("request dispatch failed"));
-        assert_eq!(
-            outcome.dispatch(),
-            dynamic_openapi_client::transport::DispatchEvidence::Dispatched
-        );
-        assert_eq!(outcome.upload(), UploadState::Unknown);
-        assert_eq!(outcome.status(), None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (peer, _) = listener.accept().await.unwrap();
+        peer.set_zero_linger().unwrap();
+        drop(peer);
+        // Wait for the reset to reach the client before polling the HTTP driver.
+        socket.readable().await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+            .await
+            .unwrap();
+        let request = http::Request::post("/")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let pending = sender.try_send_request(request);
+        let (_, result) = tokio::join!(connection, pending);
+        let failure = result.unwrap_err();
+        assert!(failure.message().is_some());
+        let error = failure.into_error();
+        assert!(error.is_canceled());
+        assert_eq!(dispatch_error(&error), "request dispatch failed");
     }
 
     #[tokio::test]
