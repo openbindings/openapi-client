@@ -48,9 +48,32 @@ fn other_yaml_syntax_failures_explain_the_parser_cause() {
     assert!(!error.to_string().contains("unterminated"));
 
     let error = Document::parse("x: @secret", None, Limits::default()).unwrap_err();
-    assert!(error.to_string().contains("unexpected character"));
+    assert!(error.to_string().contains("unexpected character U+0040"));
     assert!(!error.to_string().contains('@'));
     assert!(!error.to_string().contains("secret"));
+}
+
+#[test]
+fn unexpected_yaml_character_points_at_its_source_bytes() {
+    for source in [
+        "info:\n  title: Acc\u{009f}ounts",
+        "info:\n  title: \"all ok \u{009f} here\"",
+        "info:\r\n  title: 多行\r\n    café\u{009f}text",
+    ] {
+        let error = Document::parse(source, None, Limits::default()).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidYaml);
+        let location = error.location().unwrap();
+        let start = source.find('\u{009f}').unwrap();
+        assert_eq!(
+            location.start..location.end,
+            start..start + '\u{009f}'.len_utf8()
+        );
+        assert!(matches!(
+            error.reason(),
+            Some(DiagnosticReason::YamlSyntax { message })
+                if message == "unexpected character U+009F (C1 control character)"
+        ));
+    }
 }
 
 #[test]

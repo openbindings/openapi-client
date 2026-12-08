@@ -424,7 +424,11 @@ async fn malformed_or_incomplete_framing_cannot_contaminate_a_following_response
             assert_eq!(received.body_state().unwrap(), BodyState::Failed);
             assert_eq!(
                 received.host_error_detail(),
-                Some("response body delivery failed")
+                Some(if index < 2 {
+                    "the connection closed before the whole body arrived"
+                } else {
+                    "response body delivery failed"
+                })
             );
             assert!(
                 b"abc".starts_with(received.raw().unwrap())

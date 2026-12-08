@@ -92,6 +92,20 @@ pub(crate) fn parse(
                 .byte_offset()
                 .unwrap_or(source.len())
                 .min(source.len());
+            if let ErrorKind::UnexpectedCharacter { character } = e.kind() {
+                // The scanner can mark the start of a plain scalar containing this character.
+                let span = source[offset..].find(*character).map_or(offset..offset, |i| {
+                    let start = offset + i;
+                    start..start + character.len_utf8()
+                });
+                let class = match character {
+                    '\u{0080}'..='\u{009f}' => " (C1 control character)",
+                    _ => "",
+                };
+                return at(Code::InvalidYaml, &span, context).reasoned(DiagnosticReason::YamlSyntax {
+                    message: format!("unexpected character U+{:04X}{class}", u32::from(*character)),
+                });
+            }
             let span = offset..offset;
             let diagnostic = at(Code::InvalidYaml, &span, context);
             match e.kind() {
@@ -115,11 +129,6 @@ pub(crate) fn parse(
                 // The string parser does not use external input adapters or resolvers.
                 ErrorKind::InputIo { .. } | ErrorKind::InputDecoding { .. } | ErrorKind::Custom(_) => {
                     diagnostic
-                }
-                ErrorKind::UnexpectedCharacter { .. } => {
-                    diagnostic.reasoned(DiagnosticReason::YamlSyntax {
-                        message: "unexpected character".into(),
-                    })
                 }
                 kind => diagnostic.reasoned(DiagnosticReason::YamlSyntax {
                     message: kind.to_string(),
