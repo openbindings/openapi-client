@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Name an unexpected YAML character by its Unicode code point and identify
+  C1 controls. The diagnostic highlights the character, including when the
+  parser reports the start of its plain scalar.
+
 - Report `the connection closed before the whole body arrived` in the native
   client's `Outcome::host_error_detail()` when the response body ends early.
   Previously this reported `response body delivery failed`.
