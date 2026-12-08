@@ -418,9 +418,14 @@ async fn malformed_or_incomplete_framing_cannot_contaminate_a_following_response
         assert_eq!(outcome.upload(), UploadState::Unknown);
         if index == 3 {
             assert!(outcome.status().is_none());
+            assert_eq!(outcome.host_error_detail(), Some("request dispatch failed"));
         } else if outcome.status().is_some() {
             let received = &outcome;
             assert_eq!(received.body_state().unwrap(), BodyState::Failed);
+            assert_eq!(
+                received.host_error_detail(),
+                Some("response body delivery failed")
+            );
             assert!(
                 b"abc".starts_with(received.raw().unwrap())
                     || b"ab".starts_with(received.raw().unwrap())
@@ -832,6 +837,12 @@ async fn started_partial_and_complete_post_are_never_replayed() {
         assert!(outcome.error().is_some());
         assert!(outcome.status().is_none());
         assert_eq!(outcome.upload(), UploadState::Unknown);
+        if !partial {
+            assert_eq!(
+                outcome.host_error_detail(),
+                Some("connection closed before a response was received")
+            );
+        }
         let index = if partial { 1 } else { 2 };
         assert_ne!(
             good_followup(&server, &client, index, "explicit-next").await,

@@ -142,7 +142,7 @@ the native archive driver copies the actual packaged integration tests and
 fixtures into a separate consuming crate. It runs them under default,
 arbitrary_precision, backend-unified and combined features; backend-unified
 enables reqwest HTTP/2 and gzip dependencies while the companion must retain its
-HTTP/1 and no-decoding restrictions. Ordinary example dependencies remain
+HTTP/1 restriction and keep transparent backend decoding disabled. Ordinary example dependencies remain
 unchanged; archived test-only dependencies are development dependencies in that
 consumer. No workspace implementation is substituted for either extracted crate.
 

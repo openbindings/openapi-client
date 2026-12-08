@@ -187,14 +187,15 @@ The executable `response_admission` example demonstrates bounded supplied eviden
 and corrective access without network I/O.
 
 `Provenance::HostDelivered` interprets bytes exactly as exposed by the selected
-host body stream, without claiming wire equality or content decompression. An
-adapter selects it before parsing, consistently for all its delivered bodies.
+host body stream, without claiming wire equality or content decompression.
+Fetch selects it before parsing for every body. The native companion also
+uses it for the bounded prefix of a gzip layer that exceeded the body limit.
 The existing JSON methods retain Content-Encoding as metadata and parse these
 bytes directly: valid JSON with stale gzip or an unknown label can succeed;
 encoded binary fails exact parsing. No sniffing or decompression retry occurs.
 All other admission and outcome guards apply. Exact JSON positions are relative
 to these delivered bytes. Wire, Decoded and Unknown keep their existing semantics;
-the native companion keeps Wire. A successful parse never upgrades provenance.
+the native companion defaults to Wire and can opt into gzip decoding. A successful parse never upgrades provenance.
 
 ## Custom callback example
 

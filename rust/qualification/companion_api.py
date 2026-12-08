@@ -40,6 +40,7 @@ if kind == 'native':
     let _: Result<Client, dynamic_openapi_client::Diagnostic> = Client::builder().build();
     let _: Option<dynamic_openapi_client_reqwest::tls::Certificate> = None;
     let _: dynamic_openapi_client_reqwest::ClientBuilder = Client::builder()
+        .decode_gzip(true)
         .user_agent("host/1.0")
         .user_agent(b"host/1.0".as_slice())
         .proxy(dynamic_openapi_client_reqwest::proxy::Proxy::custom(|_| None::<&str>))

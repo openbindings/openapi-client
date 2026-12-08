@@ -1,5 +1,13 @@
 # Unreleased (0.0.0)
 
+- Add `ClientBuilder::decode_gzip(true)` to the native companion. It advertises
+  gzip when the caller supplies no Accept-Encoding and decodes gzip and x-gzip
+  within the response body limit. The default still delivers wire bytes.
+
+- Identify a connection that closed before the native client received a
+  response in `Outcome::host_error_detail()`. Keep `request dispatch failed`
+  when hyper canceled the request before sending it.
+
 - Preserve a literal `$serde_json::private::RawValue` member in exact JSON
   values, including constructed values and response bodies. With serde_json
   1.0.157, an object beginning with that member could return `InvalidJson`

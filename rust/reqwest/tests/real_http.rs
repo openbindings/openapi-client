@@ -187,13 +187,16 @@ async fn request_framing_covers_empty_and_absent_content() {
 }
 
 #[tokio::test]
-async fn accept_encoding_defaults_to_identity_only_when_absent() {
-    let client = Client::new().unwrap();
-    for (supplied, expected) in [
-        (None, "identity"),
-        (Some("gzip, br"), "gzip, br"),
-        (Some(""), ""),
+async fn accept_encoding_defaults_only_when_absent() {
+    for (enabled, supplied, expected) in [
+        (false, None, "identity"),
+        (true, None, "gzip, identity"),
+        (false, Some("gzip, br"), "gzip, br"),
+        (true, Some("br"), "br"),
+        (false, Some(""), ""),
+        (true, Some(""), ""),
     ] {
+        let client = Client::builder().decode_gzip(enabled).build().unwrap();
         let (origin, server) = one_reply(response("200 OK", "", b"{}")).await;
         let doc = document(&origin, 4096, false);
         let op = doc.operation_id("run").unwrap();
@@ -860,6 +863,241 @@ async fn encoded_representation_is_not_silently_decoded() {
     server.await.unwrap();
 }
 
+fn gzip(body: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(body).unwrap();
+    encoder.finish().unwrap()
+}
+
+async fn gzip_response(
+    status: &str,
+    headers: &str,
+    body: &[u8],
+    limit: usize,
+) -> dynamic_openapi_client::Outcome {
+    let (origin, server) = one_reply(response(status, headers, body)).await;
+    let outcome = execute(
+        &Client::builder().decode_gzip(true).build().unwrap(),
+        &prepared(&document(&origin, limit, false)),
+        Cancellation::default(),
+    )
+    .await;
+    server.await.unwrap();
+    outcome
+}
+
+#[tokio::test]
+async fn gzip_decodes_all_layers_and_members_and_preserves_response_fields() {
+    let json = br#"{"decoded":true}"#;
+    let member = gzip(json);
+    for (fields, body) in [
+        ("Content-Encoding: gzip\r\n", member.clone()),
+        ("Content-Encoding: X-GziP\r\n", member.clone()),
+        ("Content-Encoding: gzip, gzip\r\n", gzip(&member)),
+        (
+            "Content-Encoding: gzip\r\nContent-Encoding: x-gzip\r\n",
+            gzip(&member),
+        ),
+        (
+            "Content-Encoding: gzip\r\n",
+            [gzip(&json[..4]), gzip(&json[4..])].concat(),
+        ),
+    ] {
+        let outcome = gzip_response("200 OK", fields, &body, 4096).await;
+        assert_eq!(outcome.provenance(), Some(Provenance::Decoded));
+        assert_eq!(outcome.raw(), Some(json.as_slice()));
+        assert_eq!(
+            outcome.header("Content-Length"),
+            Some(body.len().to_string().as_bytes())
+        );
+        assert!(outcome.header("Content-Encoding").is_some());
+        assert_eq!(
+            outcome.received_2xx_json_exact().unwrap().raw().as_bytes(),
+            json
+        );
+    }
+}
+
+#[tokio::test]
+async fn unhandled_codings_deliver_the_entire_wire_representation() {
+    let wire = gzip(b"{}");
+    for coding in ["br", "gzip, br", "br, gzip"] {
+        let outcome = gzip_response(
+            "200 OK",
+            &format!("Content-Encoding: {coding}\r\n"),
+            &wire,
+            4096,
+        )
+        .await;
+        assert_eq!(outcome.provenance(), Some(Provenance::Wire));
+        assert_eq!(outcome.raw(), Some(wire.as_slice()));
+        assert_eq!(
+            outcome.body_json().unwrap_err().code(),
+            Code::UnsupportedCoding
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_gzip_preserves_status_and_refuses_json() {
+    let wire = gzip(br#"{"ok":true}"#);
+    let mut corrupt = wire.clone();
+    let crc = corrupt.len() - 8;
+    corrupt[crc] ^= 1;
+    let short = &wire[..wire.len() - 1];
+    for (status, reason) in [(200, "200 OK"), (401, "401 Unauthorized")] {
+        for (label, body) in [
+            ("gzip", corrupt.clone()),
+            ("gzip", short.to_vec()),
+            ("gzip", [wire.as_slice(), b"junk"].concat()),
+            ("gzip, gzip", gzip(short)),
+        ] {
+            let outcome = gzip_response(
+                reason,
+                &format!("Content-Encoding: {label}\r\n"),
+                &body,
+                4096,
+            )
+            .await;
+            assert_eq!(outcome.status(), Some(status));
+            assert!(outcome.error().is_none());
+            assert!(outcome.host_error_detail().is_none());
+            assert_eq!(outcome.body_state(), Some(BodyState::Complete));
+            assert_eq!(outcome.raw(), Some(body.as_slice()));
+            assert_eq!(outcome.provenance(), Some(Provenance::Wire));
+            assert_eq!(
+                outcome.body_json().unwrap_err().code(),
+                Code::UnsupportedCoding
+            );
+            if status == 401 {
+                assert_eq!(outcome.received_2xx().unwrap_err().code(), Code::HttpStatus);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn empty_wire_and_responses_without_content_skip_gzip() {
+    for (status, reason) in [
+        (200, "200 OK"),
+        (401, "401 Unauthorized"),
+        (302, "302 Found"),
+        (204, "204 No Content"),
+        (304, "304 Not Modified"),
+    ] {
+        let outcome = gzip_response(reason, "Content-Encoding: gzip\r\n", b"", 4096).await;
+        assert_eq!(outcome.status(), Some(status));
+        assert_eq!(outcome.body_state(), Some(BodyState::Complete));
+        assert_eq!(outcome.raw(), Some(b"".as_slice()));
+        assert_eq!(outcome.provenance(), Some(Provenance::Wire));
+        assert_eq!(outcome.body_json().unwrap_err().code(), Code::EmptyBody);
+    }
+
+    let (origin, server) = one_reply(
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 64\r\n\r\n".to_vec(),
+    )
+    .await;
+    let doc = Document::parse(
+        r#"{"openapi":"3.1.0","paths":{"/":{"head":{"operationId":"head"}}}}"#,
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let outcome = Client::builder()
+        .decode_gzip(true)
+        .build()
+        .unwrap()
+        .send(doc.operation_id("head").unwrap().request().base_url(origin))
+        .await;
+    assert_eq!(outcome.header("Content-Length"), Some(b"64".as_slice()));
+    assert_eq!(outcome.raw(), Some(b"".as_slice()));
+    assert_eq!(outcome.provenance(), Some(Provenance::Wire));
+    assert_eq!(outcome.body_state(), Some(BodyState::Complete));
+    assert!(server.await.unwrap().head.starts_with("HEAD / "));
+}
+
+#[tokio::test]
+async fn gzip_redirect_preserves_location_and_decodes_body() {
+    let outcome = gzip_response(
+        "302 Found",
+        "Content-Encoding: gzip\r\nLocation: /next\r\n",
+        &gzip(b"{}"),
+        4096,
+    )
+    .await;
+    assert_eq!(outcome.status(), Some(302));
+    assert_eq!(outcome.header("Location"), Some(b"/next".as_slice()));
+    assert_eq!(outcome.provenance(), Some(Provenance::Decoded));
+    assert_eq!(outcome.body_json().unwrap().raw(), "{}");
+}
+
+#[tokio::test]
+async fn gzip_applies_body_admission_to_wire_and_each_decoded_layer() {
+    let body = vec![b'a'; 65537];
+    let wire = gzip(&body);
+    for (limit, expected, provenance, state) in [
+        (
+            wire.len() - 1,
+            &wire[..wire.len() - 1],
+            Provenance::Wire,
+            BodyState::Truncated,
+        ),
+        (
+            body.len() - 1,
+            &body[..body.len() - 1],
+            Provenance::HostDelivered,
+            BodyState::Truncated,
+        ),
+        (
+            body.len(),
+            body.as_slice(),
+            Provenance::Decoded,
+            BodyState::Complete,
+        ),
+    ] {
+        let outcome = gzip_response("200 OK", "Content-Encoding: gzip\r\n", &wire, limit).await;
+        assert!(outcome.error().is_none());
+        assert_eq!(outcome.body_state(), Some(state));
+        assert_eq!(outcome.provenance(), Some(provenance));
+        assert_eq!(outcome.raw(), Some(expected));
+        if state == BodyState::Truncated {
+            let error = outcome.body_json().unwrap_err();
+            assert_eq!(error.code(), Code::IncompleteBody);
+            assert_eq!(
+                error.reason(),
+                Some(&DiagnosticReason::Limit {
+                    kind: LimitKind::BodyBytes,
+                    maximum: limit,
+                    actual: limit + 1,
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn gzip_stops_at_an_oversized_intermediate_layer() {
+    use std::io::Write;
+    let mut member = flate2::GzBuilder::new()
+        .comment(vec![b'x'; 4096])
+        .write(Vec::new(), flate2::Compression::fast());
+    member.write_all(b"{}").unwrap();
+    let inner = member.finish().unwrap();
+    let outer = gzip(&inner);
+    let limit = 2049;
+    assert!(outer.len() < limit && inner.len() > limit);
+    let outcome = gzip_response("200 OK", "Content-Encoding: gzip, gzip\r\n", &outer, limit).await;
+    assert!(outcome.error().is_none());
+    assert_eq!(outcome.raw(), Some(&inner[..limit]));
+    assert_eq!(outcome.provenance(), Some(Provenance::HostDelivered));
+    assert_eq!(outcome.body_state(), Some(BodyState::Truncated));
+    assert_eq!(
+        outcome.body_json().unwrap_err().code(),
+        Code::IncompleteBody
+    );
+}
+
 #[tokio::test]
 async fn failure_after_request_does_not_replay_on_a_fresh_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -871,6 +1109,7 @@ async fn failure_after_request_does_not_replay_on_a_fresh_connection() {
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         capture(&mut stream).await;
+        stream.set_zero_linger().unwrap();
         drop(stream);
         assert!(
             tokio::time::timeout(Duration::from_millis(100), listener.accept())
@@ -886,6 +1125,10 @@ async fn failure_after_request_does_not_replay_on_a_fresh_connection() {
     .await;
     assert!(outcome.error().is_some());
     assert!(outcome.status().is_none());
+    assert_eq!(
+        outcome.host_error_detail(),
+        Some("connection closed before a response was received")
+    );
     assert_eq!(outcome.upload(), UploadState::Unknown);
     server.await.unwrap();
 }
