@@ -62,6 +62,16 @@ can be prepared. A security alternative naming a scheme the document does not de
 lists that name in `undefined_schemes` and cannot be elected; the operation and
 its other alternatives stay usable. See [graphs](GRAPH.md) and [schemas](SCHEMAS.md).
 
+In OpenAPI 3.0, 3.1 and 3.2, an optional parameter that declares neither
+`schema` nor `content` appears in the effective parameter list.
+`Parameter::unsupported_reason()` returns
+`Some(&DiagnosticReason::MissingParameterValueDescription)` for it. Omit the
+parameter to prepare the request. Supplying any value, including null, returns
+`Code::UnsupportedParameter` with that reason. `display_with_location()` names
+the parameter. A `type` beside `name` supplies no value description in these
+editions. A required parameter missing both fields, or any effective parameter
+declaring both, makes the operation return `Code::InvalidDeclaration`.
+
 ## 3. Build and send natively
 
 [`send`](../reqwest/examples/send.rs) selects `document.operation_id("create")?`

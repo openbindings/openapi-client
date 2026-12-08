@@ -218,6 +218,8 @@ pub enum DiagnosticReason {
     Form(crate::form::FormReason),
     /// The declared style/type/explode combination has no supported defined serialization.
     UnsupportedStyleCombination,
+    /// An optional OpenAPI 3.x parameter declares neither `schema` nor `content`.
+    MissingParameterValueDescription,
     /// A nested value, a null member or a value the style cannot carry, such as a
     /// scalar for `deepObject`, requires a separately selected serialization convention.
     UnsupportedStyleValue,
@@ -852,6 +854,10 @@ impl fmt::Display for Diagnostic {
                 Code::UnsupportedValue,
                 Some(DiagnosticReason::Form(crate::form::FormReason::EmptyMultipart)),
             ) => "the multipart/form-data body has no parts",
+            (
+                Code::UnsupportedParameter,
+                Some(DiagnosticReason::MissingParameterValueDescription),
+            ) => "the parameter declares neither schema nor content to describe its value",
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"
             }
