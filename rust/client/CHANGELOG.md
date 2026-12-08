@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- List optional OpenAPI 3.x parameters that declare neither `schema` nor
+  `content` and allow requests that omit them. Previously they blocked the
+  operation with `InvalidDeclaration`. Supplying a value now returns
+  `UnsupportedParameter` with `MissingParameterValueDescription`.
+  `Parameter::unsupported_reason()` exposes the reason before preparation.
+
 - Add `ClientBuilder::decode_gzip(true)` to the native companion. It advertises
   gzip when the caller supplies no Accept-Encoding and decodes gzip and x-gzip
   within the response body limit. The default still delivers wire bytes.

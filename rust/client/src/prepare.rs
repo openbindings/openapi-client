@@ -172,7 +172,7 @@ pub struct Parameter {
     explode: bool,
     style: crate::style::Style,
     reserved: bool,
-    unsupported: bool,
+    unsupported: Option<&'static DiagnosticReason>,
     content: Option<crate::style::ContentCodec>,
     collection: Option<String>,
     schema_context: Option<SchemaDeclaration>,
@@ -197,6 +197,11 @@ impl Parameter {
     /// Effective required flag after declaration checks.
     pub fn required(&self) -> bool {
         self.required
+    }
+    /// Why this declaration cannot send any value. A supported declaration can
+    /// still refuse a particular value during preparation.
+    pub fn unsupported_reason(&self) -> Option<&DiagnosticReason> {
+        self.unsupported
     }
     /// Authored declaration/reference at its use site.
     pub fn authored(&self) -> Value {
@@ -1852,13 +1857,15 @@ impl Operation {
                     false,
                     crate::style::Style::Form,
                     false,
-                    false,
+                    None,
                     collection,
                     Some(self.schema_description(p.clone(), work)?),
                     None,
                 )
-            } else if p.get("schema").is_none() && p.get("content").is_some() {
-                let content = p.get("content").unwrap();
+            } else if let Some(content) = p.get("content") {
+                if p.get("schema").is_some() {
+                    return Err(p.error(Code::InvalidDeclaration));
+                }
                 if content.members().is_none_or(|members| members.len() != 1) {
                     return Err(content.error(Code::InvalidDeclaration));
                 }
@@ -1884,14 +1891,15 @@ impl Operation {
                     false,
                     crate::style::Style::Simple,
                     false,
-                    codec.is_none()
+                    (codec.is_none()
                         || location == ParameterLocation::Header
-                            && name.eq_ignore_ascii_case("cookie"),
+                            && name.eq_ignore_ascii_case("cookie"))
+                    .then_some(&DiagnosticReason::UnsupportedStyleCombination),
                     None,
                     None, // schema() describes the parameter schema, never content schemas.
                     codec,
                 )
-            } else {
+            } else if let Some(schema) = p.get("schema") {
                 let style = work.optional(&p, "style")?.map_or_else(
                     || {
                         work.text(&p, {
@@ -1907,9 +1915,6 @@ impl Operation {
                     },
                     Ok,
                 )?;
-                if p.get("schema").is_none() == p.get("content").is_none() {
-                    return Err(p.error(Code::InvalidDeclaration));
-                }
                 let style_kind = match (style.as_str(), location) {
                     ("simple", ParameterLocation::Path | ParameterLocation::Header) => {
                         Some(crate::style::Style::Simple)
@@ -1936,7 +1941,6 @@ impl Operation {
                 let explode = bool_field(&p, "explode", style == "form")?;
                 if edition == Edition::OpenApi32
                     && location == ParameterLocation::Cookie
-                    && p.get("schema").is_some()
                     && matches!(style.as_str(), "form" | "cookie")
                     && let Some(authored) = p.get("explode")
                     && authored.as_bool() == Some(false)
@@ -1959,11 +1963,22 @@ impl Operation {
                                     location,
                                     ParameterLocation::Path | ParameterLocation::Cookie
                                 )),
-                    unsupported,
+                    unsupported.then_some(&DiagnosticReason::UnsupportedStyleCombination),
                     None,
-                    p.get("schema")
-                        .map(|v| self.schema_description(v, work))
-                        .transpose()?,
+                    Some(self.schema_description(schema, work)?),
+                    None,
+                )
+            } else {
+                if required {
+                    return Err(p.error(Code::InvalidDeclaration));
+                }
+                (
+                    false,
+                    crate::style::Style::Form,
+                    false,
+                    Some(&DiagnosticReason::MissingParameterValueDescription),
+                    None,
+                    None,
                     None,
                 )
             };
@@ -2148,11 +2163,12 @@ impl Operation {
                 continue;
             };
             used.insert(index);
-            if p.unsupported {
+            if let Some(reason) = p.unsupported_reason() {
                 return Err(p
                     .node
                     .error(Code::UnsupportedParameter)
-                    .reasoned(DiagnosticReason::UnsupportedStyleCombination));
+                    .reasoned(reason.clone())
+                    .contextual(parameter_context(index, value)));
             }
             // RFC 6570 §2.3: null, an empty array and an empty object are undefined,
             // and an expansion leaves an undefined variable out (§3.2.1), as OAS 3.1.2

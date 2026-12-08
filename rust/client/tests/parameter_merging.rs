@@ -153,6 +153,148 @@ fn resolved_overrides_retain_the_operation_use_site_and_target() {
 }
 
 #[test]
+fn optional_parameters_without_value_descriptions_can_only_be_omitted() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let doc = Document::parse(
+            json!({
+                "openapi": version,
+                "servers": [{"url": "https://api.example"}],
+                "components": {"parameters": {"session": {"name": "session", "in": "cookie"}}},
+                "paths": {"/": {
+                    "parameters": [
+                        {"name": "q", "in": "query", "required": true, "schema": {}},
+                        {"name": "X-Filter", "in": "header"},
+                        {"name": "limit", "in": "query"}
+                    ],
+                    "get": {
+                        "operationId": "read",
+                        "parameters": [
+                            {"name": "q", "in": "query", "type": "string", "required": false},
+                            {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+                            {"$ref": "#/components/parameters/session"},
+                            {"name": "other", "in": "query", "schema": {}, "style": "matrix"}
+                        ],
+                        "responses": {"200": {"description": "OK"}}
+                    }
+                }}
+            })
+            .to_string(),
+            None,
+            Limits::default(),
+        )
+        .unwrap();
+        let op = doc.operation_id("read").unwrap();
+        let missing = DiagnosticReason::MissingParameterValueDescription;
+        for parameters in [op.parameters().unwrap(), op.describe().unwrap().parameters] {
+            let reasons: Vec<_> = parameters
+                .iter()
+                .map(|p| (p.name(), p.unsupported_reason()))
+                .collect();
+            assert_eq!(
+                reasons,
+                [
+                    ("q", Some(&missing)),
+                    ("X-Filter", Some(&missing)),
+                    ("limit", None),
+                    ("session", Some(&missing)),
+                    (
+                        "other",
+                        Some(&DiagnosticReason::UnsupportedStyleCombination)
+                    ),
+                ]
+            );
+            assert!(!parameters[0].required());
+            assert!(parameters[0].schema_description().is_none());
+        }
+        let prepared = op
+            .request()
+            .parameter(ParameterLocation::Query, "limit", &7)
+            .prepare()
+            .unwrap();
+        assert_eq!(prepared.target(), "https://api.example/?limit=7");
+        assert!(
+            prepared
+                .headers()
+                .iter()
+                .all(|header| !header.name().eq_ignore_ascii_case("X-Filter")
+                    && !header.name().eq_ignore_ascii_case("Cookie"))
+        );
+
+        for (location, name, declaration) in [
+            (ParameterLocation::Query, "q", "/paths/~1/get/parameters/0"),
+            (
+                ParameterLocation::Header,
+                "X-Filter",
+                "/paths/~1/parameters/1",
+            ),
+            (
+                ParameterLocation::Cookie,
+                "session",
+                "/components/parameters/session",
+            ),
+        ] {
+            for value in [json!("value"), json!(null), json!([]), json!({})] {
+                let error = op
+                    .request()
+                    .parameter(location, name, &value)
+                    .prepare()
+                    .unwrap_err();
+                assert_eq!(error.code(), Code::UnsupportedParameter);
+                assert_eq!(error.reason(), Some(&missing));
+                assert_eq!(error.location().unwrap().pointer, declaration);
+                assert_eq!(
+                    error.context(),
+                    Some(&DiagnosticContext::Parameter {
+                        index: 0,
+                        location,
+                        name: name.to_owned(),
+                    })
+                );
+                let message = error.display_with_location().to_string();
+                assert!(message.contains("declares neither schema nor content"));
+                assert!(message.contains(&format!("parameter \"{name}\"")));
+            }
+        }
+    }
+}
+
+#[test]
+fn required_parameters_without_a_value_description_and_parameters_with_both_are_invalid() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        for parameter in [
+            json!({"name": "q", "in": "query", "required": true}),
+            json!({"name": "id", "in": "path", "required": true}),
+            json!({"name": "id", "in": "path"}),
+            json!({"name": "q", "in": "query", "schema": {}, "content": {"text/plain": {}}}),
+        ] {
+            let path = if parameter["in"] == "path" {
+                "/{id}"
+            } else {
+                "/"
+            };
+            let doc = Document::parse(
+                json!({"openapi": version, "servers": [{"url": "https://api.example"}],
+                    "paths": {path: {"get": {"operationId": "read", "parameters": [parameter],
+                        "responses": {"200": {"description": "OK"}}}}}
+                })
+                .to_string(),
+                None,
+                Limits::default(),
+            )
+            .unwrap();
+            let op = doc.operation_id("read").unwrap();
+            for error in [
+                op.parameters().unwrap_err(),
+                op.describe().unwrap_err(),
+                op.request().prepare().unwrap_err(),
+            ] {
+                assert_eq!(error.code(), Code::InvalidDeclaration);
+            }
+        }
+    }
+}
+
+#[test]
 fn parameter_map_and_declaration_visits_are_budgeted() {
     for maximum in [1, 2] {
         let doc = document(
