@@ -72,6 +72,8 @@ Redirect following, proxies from the environment or system settings, automatic c
 
 If the connection closes before the client receives complete response headers, `Outcome::host_error_detail()` reports `connection closed before a response was received` when the backend identifies the closure. If hyper canceled the request before it started, the detail is `request dispatch failed`. Upload state remains `Unknown`.
 
+If the headers arrived and the backend reports an incomplete message or unexpected end of the body, the detail is `the connection closed before the whole body arrived`. The outcome retains the status and any body bytes received.
+
 For a direct connection to the exact host `localhost`, the client uses only `127.0.0.1` and `::1` without consulting the system resolver. It connects on the URL's port or the scheme's default port. Other names, including subdomains of `localhost`, use normal resolution. See [RFC 6761 §6.3](https://www.rfc-editor.org/rfc/rfc6761#section-6.3).
 
 `ClientBuilder::user_agent(value)` sets a `User-Agent` sent only on requests whose prepared fields carry none: a declared `User-Agent` header parameter or an explicit header of that name, in any case, is sent instead. The client also sends it on a CONNECT request to a proxy. By default no `User-Agent` is sent. The value must be an HTTP field value ([RFC9110 §5.5](https://www.rfc-editor.org/rfc/rfc9110#section-5.5)): no control character other than horizontal tab and no leading or trailing space or tab, the rule the core applies to every request field. Otherwise `build` refuses with `InvalidHeader`, even if a later call supplies a valid value. Obsolete non-ASCII text is a field value and is admitted; the `User-Agent` product grammar is not checked.

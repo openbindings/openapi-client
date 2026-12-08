@@ -666,6 +666,10 @@ async fn late_disconnect_preserves_received_prefix() {
     let received = &outcome;
     assert_eq!(received.raw().unwrap(), br#"{"partial":"#);
     assert_eq!(received.body_state().unwrap(), BodyState::Failed);
+    assert_eq!(
+        received.host_error_detail(),
+        Some("the connection closed before the whole body arrived")
+    );
     assert!(received.body_json().is_err());
     server.await.unwrap();
 }
@@ -761,6 +765,10 @@ async fn deadline_interrupts_body_and_keeps_metadata() {
     assert_eq!(received.status().unwrap(), 503);
     assert_eq!(received.raw().unwrap(), b"abc");
     assert_eq!(received.body_state().unwrap(), BodyState::Failed);
+    assert_eq!(
+        received.host_error_detail(),
+        Some("response body deadline exceeded")
+    );
     server.abort();
 }
 

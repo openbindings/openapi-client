@@ -342,16 +342,7 @@ impl Client {
                         break (BodyState::Truncated, None);
                     }
                 }
-                Err(error) => {
-                    break (
-                        BodyState::Failed,
-                        Some(if error.is_timeout() {
-                            "response body deadline exceeded"
-                        } else {
-                            "response body delivery failed"
-                        }),
-                    );
-                }
+                Err(error) => break (BodyState::Failed, Some(body_error(&error))),
             }
         };
         let mut provenance = Provenance::Wire;
@@ -575,25 +566,43 @@ fn request_error(error: &reqwest::Error) -> &'static str {
     dispatch_error(error)
 }
 
+fn incomplete_message(cause: &(dyn Error + 'static)) -> bool {
+    cause
+        .downcast_ref::<hyper::Error>()
+        .is_some_and(hyper::Error::is_incomplete_message)
+        || cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::UnexpectedEof)
+}
+
+fn body_error(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "response body deadline exceeded";
+    }
+    if std::iter::successors(error.source(), |&cause| cause.source()).any(incomplete_message) {
+        return "the connection closed before the whole body arrived";
+    }
+    "response body delivery failed"
+}
+
 fn dispatch_error(error: &(dyn Error + 'static)) -> &'static str {
     for cause in std::iter::successors(Some(error), |&cause| cause.source()) {
-        if let Some(error) = cause.downcast_ref::<hyper::Error>() {
-            if error.is_canceled() {
-                break;
-            }
-            if error.is_incomplete_message() {
-                return "connection closed before a response was received";
-            }
+        if cause
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_canceled)
+        {
+            break;
         }
-        if cause.downcast_ref::<io::Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::UnexpectedEof
-            )
-        }) {
+        if incomplete_message(cause)
+            || cause.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                )
+            })
+        {
             return "connection closed before a response was received";
         }
     }
