@@ -4,7 +4,9 @@ use dynamic_openapi_client::transport::{BodyState, DispatchEvidence, Provenance,
 use dynamic_openapi_client::{
     Cancellation, Credential, Document, Header, Limits, ParameterLocation,
 };
-use dynamic_openapi_client_reqwest::{Client, advanced, tls::Certificate};
+use dynamic_openapi_client_reqwest::{
+    Client, SendProgress, advanced, proxy::Proxy, tls::Certificate,
+};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -787,6 +789,122 @@ async fn refused_connection_has_its_own_detail() {
     assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
     assert_eq!(outcome.host_error_detail(), Some("connection refused"));
     assert_eq!(outcome.status(), None);
+}
+
+// Keep the peer open while an outer deadline drops the actual send future.
+async fn expire_at_peer<T>(
+    call: impl Future<Output = dynamic_openapi_client::Outcome>,
+    peer: impl Future<Output = T>,
+) {
+    let mut call = Box::pin(call);
+    let _peer = tokio::select! {
+        result = &mut call => panic!("unexpected outcome before the deadline: {result:?}"),
+        peer = tokio::time::timeout(Duration::from_secs(5), peer) => peer.unwrap(),
+    };
+    assert!(tokio::time::timeout(Duration::ZERO, call).await.is_err());
+}
+
+async fn client_hello(listener: TcpListener) -> tokio::net::TcpStream {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut prefix = [0; 6];
+    stream.read_exact(&mut prefix).await.unwrap();
+    assert_eq!(prefix[0], 22); // TLS handshake record
+    assert_eq!(prefix[5], 1); // ClientHello
+    stream
+}
+
+#[tokio::test]
+async fn caller_deadline_before_and_after_tls() {
+    let client = Client::builder()
+        .add_root_certificate(Certificate::from_pem(include_bytes!("fixtures/ca.pem")).unwrap())
+        .build()
+        .unwrap();
+    for ready in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let doc = document(&origin, 4096, false);
+        let request = doc.operation_id("run").unwrap().request().parameter(
+            ParameterLocation::Path,
+            "id",
+            &"a",
+        );
+        let mut progress = SendProgress::default();
+        let call = client.send_tracked(request, &mut progress);
+        if ready {
+            expire_at_peer(call, async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut tls = tls_acceptor().accept(stream).await.unwrap();
+                // Stall the HTTP reader. The final handshake read may already
+                // have buffered app data. Otherwise wait for bytes without consuming them.
+                let (tcp, session) = tls.get_mut();
+                if session
+                    .process_new_packets()
+                    .unwrap()
+                    .plaintext_bytes_to_read()
+                    == 0
+                {
+                    assert_eq!(tcp.peek(&mut [0]).await.unwrap(), 1);
+                }
+                tls
+            })
+            .await;
+        } else {
+            expire_at_peer(call, client_hello(listener)).await;
+        }
+        assert_eq!(progress.may_have_been_sent(), ready);
+    }
+}
+
+#[tokio::test]
+async fn caller_deadline_during_proxy_connect() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::builder()
+        .proxy(Proxy::https(proxy).unwrap())
+        .build()
+        .unwrap();
+    let request = prepared(&document("https://127.0.0.1:4433", 4096, false));
+    let mut progress = SendProgress::default();
+    expire_at_peer(
+        advanced::execute_tracked(&client, &request, Cancellation::default(), &mut progress),
+        async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(
+                capture(&mut stream)
+                    .await
+                    .head
+                    .starts_with("CONNECT 127.0.0.1:4433 ")
+            );
+            stream
+        },
+    )
+    .await;
+    assert!(!progress.may_have_been_sent());
+}
+
+#[tokio::test]
+async fn caller_deadline_during_redirect_target_tls_keeps_first_send() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("https://{}/next", listener.local_addr().unwrap());
+    let (origin, server) = one_reply(response(
+        "307 Temporary Redirect",
+        &format!("Location: {target}\r\n"),
+        b"",
+    ))
+    .await;
+    let client = Client::new().unwrap();
+    let request = prepared(&document(&origin, 4096, false));
+    let mut progress = SendProgress::default();
+    let outcome =
+        advanced::execute_tracked(&client, &request, Cancellation::default(), &mut progress).await;
+    assert!(server.await.unwrap().head.starts_with("POST "));
+    let next = request.follow_redirect(&outcome).unwrap().unwrap();
+    expire_at_peer(
+        advanced::execute_tracked(&client, &next, Cancellation::default(), &mut progress),
+        client_hello(listener),
+    )
+    .await;
+    assert!(progress.may_have_been_sent());
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use dynamic_openapi_client::transport::{
 use dynamic_openapi_client::{
     Cancellation, Credential, Document, Limits, Outcome, ParameterLocation, RequestBuilder,
 };
-use dynamic_openapi_client_reqwest::{Client, tls::Certificate};
+use dynamic_openapi_client_reqwest::{Client, SendProgress, tls::Certificate};
 use std::time::Duration;
 use support::{Observation, PoolEvents, ReadMode, Server, bounded};
 use tokio::task::JoinHandle;
@@ -97,6 +97,39 @@ async fn good_followup(server: &Server, client: &Client, index: usize, id: &str)
         .await;
     complete(done(task).await, br#"{"clean":true}"#);
     capture.connection
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_send_on_a_pooled_connection_may_have_been_sent() {
+    let events = PoolEvents::new();
+    let _trace = tracing::subscriber::set_default(events.clone());
+    let server = Server::start(false).await;
+    let client = Client::new().unwrap();
+    let connection = good_followup(&server, &client, 0, "warm").await;
+    events.wait(IDLE, 1).await;
+    let token = Cancellation::default();
+    let request = request(
+        &client,
+        &server.origin,
+        "reuse",
+        "{}",
+        Limits::default(),
+        false,
+    )
+    .cancellation(token.clone());
+    let mut progress = SendProgress::default();
+    let mut call = Box::pin(client.send_tracked(request, &mut progress));
+    tokio::select! {
+        received = server.request(1) => {
+            assert_eq!(received.connection, connection);
+            assert_eq!(received.body, b"{}");
+        },
+        result = &mut call => panic!("unexpected outcome before cancellation: {result:?}"),
+    }
+    token.cancel();
+    assert!(bounded(call).await.cancelled());
+    assert!(progress.may_have_been_sent());
+    server.finish().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

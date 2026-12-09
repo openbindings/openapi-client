@@ -24,6 +24,9 @@ match outcome.received_2xx_json_exact() {
 `send` requires a replay policy on every call. `RequireNoReplay` makes ordinary Fetch refuse before its callback. The builder supplies cancellation through preparation and host I/O; prepared execution uses `advanced::execute(&client, &prepared, cancellation, replay)` with both elections explicit.
 Explicit AllowHostManaged authorizes the host's repetition behavior. The library
 calls Fetch once; this is not a bound on network attempts. Upload remains Unknown.
+Browser and Worker Fetch expose no connection readiness signal. After Fetch starts,
+a caller that cancels or drops the future must allow that the request may have been
+sent, including over HTTP/2.
 The separate received-response policy accepts a complete response without inventing
 complete upload. There is no automatic library retry or redirect-follow loop.
 To follow a redirect, derive the next request with `PreparedRequest::follow_redirect`

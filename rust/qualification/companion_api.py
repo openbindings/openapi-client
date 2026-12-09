@@ -33,8 +33,12 @@ cases = {
     'deleted-companion-handoff': ('fn witness(r: RequestBuilder) { dynamic_openapi_client::companion::prepare(r); }', 'E0433'),
 }
 if kind == 'native':
-    cases['positive'] = ('''fn witness(c: &Client, r: RequestBuilder, p: &PreparedRequest) {
+    cases['positive'] = ('''fn witness(c: &Client, r: RequestBuilder, tracked: RequestBuilder, p: &PreparedRequest) {
     send(c.send(r));
+    let mut progress = dynamic_openapi_client_reqwest::SendProgress::default();
+    send(c.send_tracked(tracked, &mut progress));
+    send(advanced::execute_tracked(c, p, Cancellation::default(), &mut progress));
+    let _: bool = progress.may_have_been_sent();
     send(advanced::execute(c, p, Cancellation::default()));
     let _: Result<Client, dynamic_openapi_client::Diagnostic> = Client::new();
     let _: Result<Client, dynamic_openapi_client::Diagnostic> = Client::builder().build();

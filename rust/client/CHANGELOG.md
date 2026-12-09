@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Add native `SendProgress`, `Client::send_tracked` and `advanced::execute_tracked`.
+  After a caller's deadline drops the future, `may_have_been_sent()` distinguishes
+  an unsent request from a possible send, including across explicit redirect steps.
+
 - Require Serde 1.0.230. Serde, serde_core and serde_derive 1.0.229 were
   yanked; the lock now resolves 1.0.230.
 
