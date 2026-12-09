@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Require Serde 1.0.230. Serde, serde_core and serde_derive 1.0.229 were
+  yanked; the lock now resolves 1.0.230.
+
 - Name an unexpected YAML character by its Unicode code point and identify
   C1 controls. The diagnostic highlights the character, including when the
   parser reports the start of its plain scalar.
