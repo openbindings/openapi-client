@@ -6,8 +6,8 @@ its clones, retaining up to eight idle connections per scheme/authority with a
 caller-controlled. Idle timeout is not a promise that physical socket closure
 occurs at exactly ninety seconds.
 
-Public Rust signatures remain unchanged. The explicit contract revision permits
-recovery only when the backend proves the original request was never serialized.
+The native client permits recovery only when the backend proves the original
+request was never serialized.
 It forbids automatic replay after serialization began or may have begun. The
 core invokes its callback once; the companion has no retry loop and retains
 `reqwest::retry::never()`. Upload completion remains unknown after backend
@@ -47,6 +47,26 @@ the qualified workspace lock's backend versions, compares the selected backend
 versions and checksums with that lock, retaining every matching version, and
 checks reqwest's actual hyper/hyper-util dependency edges. Caller source
 patches/overrides are outside the registry-source qualification.
+
+## Cancellation before a write
+
+For a tracked call, reqwest's `Body::wrap` carries the progress handle with the
+original request, including one with no content. The wrapper delegates its
+length and frames. In hyper 1.12.0, the HTTP/1 dispatcher (`src/proto/h1/dispatch.rs`,
+`poll_write`) calls `body.is_end_stream()` after taking the message and before
+`write_head`, even for an empty body. That call records a possible send. The
+connection task alone can write the head, after hyper-util selected a ready
+connection. This covers fresh connections, pool checkout and a forwarded proxy
+request. CONNECT and TLS setup use the connector's own messages. Hyper's HTTP/2
+dispatcher also checks the body before submitting headers to h2, although the
+companion selects HTTP/1.1 under HTTP/2 feature unification.
+
+Dropping the send while establishing the connection releases the original body.
+If a connection task still owns a queued body, it could write *after* the drop.
+`SendProgress` therefore requires both sole ownership and a clear framing flag
+to report certainly unsent. A later explicit hop cannot clear the flag.
+Middleware can inspect a size hint before connecting, and headers can precede
+the first payload frame.
 
 ## Complementary test layers
 

@@ -4,6 +4,9 @@
 #![warn(missing_docs)]
 
 mod gzip;
+mod progress;
+
+pub use progress::SendProgress;
 
 use dynamic_openapi_client::diagnostics::Code;
 use dynamic_openapi_client::transport::{
@@ -277,7 +280,28 @@ impl Client {
     /// election overrides the default server. Preparation and I/O share the builder's
     /// cancellation token. Preparation failure returns a non-dispatched Outcome with
     /// the actual corrective diagnostic.
-    pub async fn send(&self, mut request: RequestBuilder) -> Outcome {
+    pub async fn send(&self, request: RequestBuilder) -> Outcome {
+        self.send_inner(request, None).await
+    }
+
+    /// As [`send`](Self::send), recording whether the request could have been
+    /// written. Inspect `progress` after the future completes or is dropped.
+    /// Cancellation during connection setup can return an outcome with
+    /// `Dispatched` and an `Unknown` upload. Use
+    /// [`SendProgress::may_have_been_sent`] to tell whether a write was possible.
+    pub async fn send_tracked(
+        &self,
+        request: RequestBuilder,
+        progress: &mut SendProgress,
+    ) -> Outcome {
+        self.send_inner(request, Some(progress)).await
+    }
+
+    async fn send_inner(
+        &self,
+        mut request: RequestBuilder,
+        progress: Option<&mut SendProgress>,
+    ) -> Outcome {
         for (scheme, credential) in self.credentials.iter() {
             request = request.credential(scheme.as_str(), credential.clone());
         }
@@ -288,7 +312,7 @@ impl Client {
         };
         let (prepared, cancellation) = dynamic_openapi_client::advanced::prepare(request);
         match prepared {
-            Ok(prepared) => advanced::execute(self, &prepared, cancellation).await,
+            Ok(prepared) => advanced::execute_inner(self, &prepared, cancellation, progress).await,
             Err(error) => Outcome::not_dispatched(error, cancellation.is_cancelled(), None),
         }
     }
@@ -408,6 +432,26 @@ pub mod advanced {
         prepared: &PreparedRequest,
         cancellation: Cancellation,
     ) -> Outcome {
+        execute_inner(client, prepared, cancellation, None).await
+    }
+
+    /// As [`execute`], recording whether the request could have been written.
+    /// Pass the same progress handle to each step of an explicit redirect.
+    pub async fn execute_tracked(
+        client: &Client,
+        prepared: &PreparedRequest,
+        cancellation: Cancellation,
+        progress: &mut SendProgress,
+    ) -> Outcome {
+        execute_inner(client, prepared, cancellation, Some(progress)).await
+    }
+
+    pub(super) async fn execute_inner(
+        client: &Client,
+        prepared: &PreparedRequest,
+        cancellation: Cancellation,
+        progress: Option<&mut SendProgress>,
+    ) -> Outcome {
         if let Err(error) = cancellation.check() {
             return Outcome::not_dispatched(error, true, None);
         }
@@ -450,6 +494,10 @@ pub mod advanced {
                 }
                 if let Some(body) = body {
                     *request.body_mut() = Some(bytes::Bytes::from_owner(body.clone()).into());
+                }
+                if let Some(progress) = progress {
+                    let body = request.body_mut().take().unwrap_or_default();
+                    *request.body_mut() = Some(progress.observe(body));
                 }
                 client.exchange(request, admission, cancellation)
             })

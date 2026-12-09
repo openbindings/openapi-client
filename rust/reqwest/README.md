@@ -64,6 +64,25 @@ Request setters check and serialize eagerly, before `send` applies configured cr
 
 For deliberate execution after inspection, use `advanced::execute(&client, &prepared, cancellation)`. It applies no client credential or server defaults; supply them before preparation.
 
+If the caller sets its own deadline, use a fresh `SendProgress` and pass the send future by value to the timeout. Once the timeout drops the future, the handle can still answer whether the request could have been written.
+
+```rust
+# use dynamic_openapi_client::{Outcome, RequestBuilder};
+# use dynamic_openapi_client_reqwest::{Client, SendProgress};
+# use std::time::Duration;
+# async fn example(client: &Client, request: RequestBuilder, remaining: Duration) -> Result<Outcome, bool> {
+let mut progress = SendProgress::default();
+let send = client.send_tracked(request, &mut progress);
+tokio::time::timeout(remaining, send)
+    .await
+    .map_err(|_| progress.may_have_been_sent())
+# }
+```
+
+The same check works after cooperative cancellation. A deadline during DNS, TCP, a proxy tunnel or TLS setup can leave the request certainly unsent. Setup traffic such as CONNECT or a TLS ClientHello is separate from the request to the service. A ready or reused connection can carry the request immediately. A true result leaves receipt and execution unknown.
+
+For an explicit redirect chain, pass the same handle to `advanced::execute_tracked(&client, &prepared, cancellation, &mut progress)` on every hop. An earlier request that could have been written counts even if the next TLS handshake stalls. Use a fresh handle for each independent call.
+
 The client reuses eligible HTTP/1.1 connections, configuration and TLS state. Clones share the pool; independently built clients have separate pools and trust settings. Each origin retains at most eight idle connections, with a 90-second idle timeout. This does not cap active concurrency, the number of origins, or total connections across origins. Completing an application call does not promise that its connection is already idle; the backend can race pool checkout with connection establishment.
 
 The backend may recover an original request that it proves was never serialized when an idle connection is unusable. It never automatically repeats a request after serialization began or may have begun. Proven-unsent recovery can involve more than one connection or internal dispatch attempt within the existing total deadline. It does not authorize retries of status responses, partial writes, body failures, deadline failures after start or ambiguous outcomes. The outer reqwest retry policy remains disabled. Exact reqwest, hyper and hyper-util dependency constraints keep the qualified request-ownership behavior in ordinary consumer resolution; backend upgrades require renewed source and socket qualification.
