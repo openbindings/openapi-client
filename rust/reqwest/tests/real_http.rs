@@ -18,17 +18,19 @@ struct Captured {
     head: String,
     body: Vec<u8>,
 }
-async fn capture(stream: &mut (impl AsyncRead + Unpin)) -> Captured {
+async fn capture_head(stream: &mut (impl AsyncRead + Unpin)) -> String {
     let mut data = Vec::new();
-    let end = loop {
+    loop {
         let byte = stream.read_u8().await.unwrap();
         data.push(byte);
         assert!(data.len() < 32_768);
         if data.ends_with(b"\r\n\r\n") {
-            break data.len();
+            return String::from_utf8(data).unwrap();
         }
-    };
-    let head = String::from_utf8(data).unwrap();
+    }
+}
+async fn capture(stream: &mut (impl AsyncRead + Unpin)) -> Captured {
+    let head = capture_head(stream).await;
     let length = head
         .lines()
         .find_map(|line| {
@@ -40,7 +42,6 @@ async fn capture(stream: &mut (impl AsyncRead + Unpin)) -> Captured {
     assert!(length < 2_000_000);
     let mut body = vec![0; length];
     stream.read_exact(&mut body).await.unwrap();
-    assert_eq!(end, head.len());
     Captured { head, body }
 }
 fn response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
@@ -853,6 +854,77 @@ async fn caller_deadline_before_and_after_tls() {
         }
         assert_eq!(progress.may_have_been_sent(), ready);
     }
+}
+
+#[tokio::test]
+async fn caller_deadline_after_a_plain_http_proxy_reads_the_request() {
+    let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", destination.local_addr().unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::builder()
+        .proxy(Proxy::http(proxy).unwrap())
+        .build()
+        .unwrap();
+    let request = prepared(&document(&origin, 4096, false));
+    let mut progress = SendProgress::default();
+    expire_at_peer(
+        advanced::execute_tracked(&client, &request, Cancellation::default(), &mut progress),
+        async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(
+                capture(&mut stream)
+                    .await
+                    .head
+                    .starts_with(&format!("POST {origin}/items/alpha HTTP/1.1\r\n"))
+            );
+            stream
+        },
+    )
+    .await;
+    assert!(progress.may_have_been_sent());
+}
+
+#[tokio::test]
+async fn caller_deadline_during_a_partial_upload() {
+    const LENGTH: usize = 32 * 1024 * 1024;
+    // Set the receive window before the handshake, then stop reading after
+    // the first body byte so the large request is still in flight at drop.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(8192).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let doc = Document::parse(
+        r#"{"openapi":"3.1.0","info":{"title":"upload","version":"1"},
+        "paths":{"/upload":{"put":{"operationId":"upload","requestBody":{
+        "content":{"application/octet-stream":{}}},"responses":{"200":{"description":"ok"}}}}}}"#,
+        None,
+        Limits {
+            body_bytes: LENGTH,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let request = doc
+        .operation_id("upload")
+        .unwrap()
+        .request()
+        .base_url(&origin)
+        .raw_body(vec![0xab; LENGTH]);
+    let client = Client::new().unwrap();
+    let mut progress = SendProgress::default();
+    expire_at_peer(client.send_tracked(request, &mut progress), async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let head = capture_head(&mut stream).await;
+        assert!(head.starts_with("PUT /upload HTTP/1.1\r\n"));
+        let length = format!("content-length: {LENGTH}");
+        assert!(head.lines().any(|line| line.eq_ignore_ascii_case(&length)));
+        assert_eq!(stream.read_u8().await.unwrap(), 0xab);
+        stream
+    })
+    .await;
+    assert!(progress.may_have_been_sent());
 }
 
 #[tokio::test]

@@ -286,6 +286,9 @@ impl Client {
 
     /// As [`send`](Self::send), recording whether the request could have been
     /// written. Inspect `progress` after the future completes or is dropped.
+    /// Cancellation during connection setup can return an outcome with
+    /// `Dispatched` and an `Unknown` upload. Use
+    /// [`SendProgress::may_have_been_sent`] to tell whether a write was possible.
     pub async fn send_tracked(
         &self,
         request: RequestBuilder,

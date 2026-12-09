@@ -1,6 +1,7 @@
 //! Evidence from the pinned HTTP writer. See qualification/connection-reuse.md.
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use std::{
+    fmt,
     pin::Pin,
     sync::{
         Arc,
@@ -12,15 +13,26 @@ use std::{
 /// Evidence retained when a native send future is dropped or completes.
 /// Start with `SendProgress::default()` for each independent call. Reuse it
 /// across explicit redirect steps to include every request in the chain.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SendProgress {
     framing_started: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for SendProgress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendProgress").finish_non_exhaustive()
+    }
 }
 
 impl SendProgress {
     /// Whether any tracked request could have been written. False means no
     /// HTTP request bytes were sent. DNS, TCP, CONNECT and TLS setup can still
     /// have taken place. True gives no assurance of receipt or completion.
+    ///
+    /// True can become false if the connection discards a queued request
+    /// before writing it. Once false, the answer stays false unless you
+    /// start another send with this handle. The mutable borrow ensures that
+    /// any send future using the handle has completed or been dropped.
     pub fn may_have_been_sent(&mut self) -> bool {
         // The connection task can still own a queued request when its caller
         // drops the future. Only sole ownership rules out a later write.
@@ -63,6 +75,9 @@ impl Body for ObservedBody {
 }
 
 #[cfg(test)]
+mod recovery;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -72,6 +87,7 @@ mod tests {
         let body = progress.observe(reqwest::Body::default());
         assert_eq!(body.size_hint().exact(), Some(0));
         assert!(progress.may_have_been_sent());
+        assert_eq!(format!("{progress:?}"), "SendProgress { .. }");
         drop(body);
         assert!(!progress.may_have_been_sent());
 
