@@ -216,6 +216,11 @@ pub enum DiagnosticReason {
     Schema(crate::schema::SchemaReason),
     /// Why a finite named form could not be represented.
     Form(crate::form::FormReason),
+    /// Competing declarations give a form member different wire representations.
+    FormBranchConflict {
+        /// Original branch positions and the media or coding each would use.
+        branches: Vec<crate::form::FormBranch>,
+    },
     /// The declared style/type/explode combination has no supported defined serialization.
     UnsupportedStyleCombination,
     /// An optional OpenAPI 3.x parameter declares neither `schema` nor `content`.
@@ -227,6 +232,11 @@ pub enum DiagnosticReason {
     AmbiguousStyleDelimiter,
     /// A named YAML syntax or profile refusal.
     Yaml(crate::diagnostics::YamlReason),
+    /// The JSON parser's syntax reason, without source positions or input data.
+    JsonSyntax {
+        /// A description of the syntax failure.
+        message: String,
+    },
     /// A YAML parser syntax message with input values omitted.
     YamlSyntax {
         /// A description of the syntax failure.
@@ -252,6 +262,8 @@ pub enum DiagnosticReason {
         /// Intentional numerical policy that refused the input.
         reason: NumericReason,
     },
+    /// OpenAPI 3.x ignores header parameter declarations for Accept, Content-Type and Authorization.
+    IgnoredHeaderParameter,
     /// No declared parameter matches this caller entry.
     UnknownParameter,
     /// A security requirement names a scheme absent from the edition's definitions.
@@ -858,6 +870,12 @@ impl fmt::Display for Diagnostic {
                 Code::UnsupportedParameter,
                 Some(DiagnosticReason::MissingParameterValueDescription),
             ) => "the parameter declares neither schema nor content to describe its value",
+            (Code::UnsupportedParameter, Some(DiagnosticReason::IgnoredHeaderParameter)) => {
+                "this header parameter declaration is ignored by OpenAPI"
+            }
+            (Code::AmbiguousSelection, Some(DiagnosticReason::FormBranchConflict { .. })) => {
+                "supply a body that satisfies one of the listed branches without also satisfying a branch with a different representation"
+            }
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"
             }
@@ -883,7 +901,12 @@ impl Diagnostic {
     pub(crate) fn fmt_structured(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.code)?;
         match self.reason() {
-            Some(DiagnosticReason::YamlSyntax { message }) => write!(f, ": {message}")?,
+            Some(
+                DiagnosticReason::JsonSyntax { message } | DiagnosticReason::YamlSyntax { message },
+            ) => write!(f, ": {message}")?,
+            Some(DiagnosticReason::FormBranchConflict { .. }) => {
+                f.write_str(": form branches disagree on the member representation")?
+            }
             Some(reason) => write!(f, ": {reason:?}")?,
             None => {}
         }
@@ -914,6 +937,19 @@ impl fmt::Display for LocatedDisplay<'_> {
         if let Some(location) = self.0.location() {
             f.write_str("; JSON pointer ")?;
             display_name(f, &location.pointer)?;
+        }
+        if let Some(DiagnosticReason::FormBranchConflict { branches }) = self.0.reason() {
+            for branch in branches {
+                f.write_str("; ")?;
+                for (i, site) in branch.sources.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(" and ")?;
+                    }
+                    display_name(f, &site.location().pointer)?;
+                }
+                f.write_str(" would use ")?;
+                display_name(f, &branch.representation)?;
+            }
         }
         match self.0.context() {
             Some(DiagnosticContext::FormField { name, index, item }) => {

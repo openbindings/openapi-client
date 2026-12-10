@@ -436,3 +436,38 @@ fn query_and_cookie_pairs_follow_effective_parameters_then_api_keys_by_scheme_na
         assert_eq!(cookie.value(), b"x=4; y=5; w=6; c2=B; c1=Y", "{version}");
     }
 }
+
+#[test]
+fn ignored_header_declarations_remain_inspectable_and_refuse_supplied_values() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let names = ["aCCePt", "Content-TYPE", "authorization"];
+        let doc = document(version, vec![], names.iter().map(|name|
+            json!({"name":name,"in":"header","required":true,"schema":"ignored","explode":"ignored"})
+        ).collect(), Limits::default());
+        let op = doc.operation_id("read").unwrap();
+        for parameters in [op.parameters().unwrap(), op.describe().unwrap().parameters] {
+            assert_eq!(parameters.len(), names.len());
+            for (index, p) in parameters.iter().enumerate() {
+                assert_eq!(p.name(), names[index]);
+                assert_eq!(p.location(), ParameterLocation::Header);
+                assert!(!p.required());
+                let pointer = format!("/paths/~1/get/parameters/{index}");
+                assert_eq!(p.authored().location().pointer, pointer);
+                let error = op
+                    .request()
+                    .parameter(
+                        ParameterLocation::Header,
+                        names[index].to_uppercase(),
+                        "value",
+                    )
+                    .prepare()
+                    .unwrap_err();
+                assert_eq!(error.code(), Code::UnsupportedParameter);
+                assert_eq!(error.reason(), p.unsupported_reason());
+                assert!(error.to_string().contains("ignored by OpenAPI"));
+                assert_eq!(error.location().unwrap().pointer, pointer);
+            }
+        }
+        assert!(op.request().prepare().unwrap().headers().is_empty());
+    }
+}

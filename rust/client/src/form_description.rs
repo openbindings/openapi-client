@@ -144,13 +144,23 @@ pub(crate) fn fact(
     work: &mut FactWork<'_>,
     source: &Value,
 ) -> Result<(Option<FactValue>, Vec<NodeKey>), Diagnostic> {
-    fact_result(
-        graph,
-        schema_facts::query(graph, selection, query, work)?,
-        source,
-    )
+    let result = schema_facts::query(graph, selection, query, work)?;
+    if !matches!(query, FactQuery::Property(_))
+        && matches!(
+            result,
+            Fact::Indeterminate {
+                reason: crate::schema::SchemaReason::Composition,
+                ..
+            }
+        )
+        && let schema_facts::composition::Reading::Nodes(nodes) =
+            schema_facts::composition::read(graph, selection, Some(&[]), work)?
+    {
+        return schema_facts::composition::local(graph, &nodes, query, work, source);
+    }
+    fact_result(graph, result, source)
 }
-fn fact_result(
+pub(crate) fn fact_result(
     graph: &Graph,
     result: Fact<FactValue>,
     source: &Value,
@@ -593,7 +603,15 @@ impl Operation {
         let selection = if styled {
             SchemaSelection(vec![])
         } else {
-            selected_property(&self.store.graph, &roots, name, &mut facts, &media.authored)?
+            crate::form::composition::property(
+                &self.store.graph,
+                &roots,
+                name,
+                &mut facts,
+                &media.authored,
+                encoding.as_ref(),
+                None,
+            )?
         };
         let authored = legacy
             .map(|f| f.authored.clone())

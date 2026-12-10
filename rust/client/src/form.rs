@@ -1,4 +1,5 @@
 //! Finite logical named forms. Encoding is internal to shared request preparation.
+pub(crate) mod composition;
 use crate::diagnostics::{Code, DiagnosticContext, DiagnosticReason, LimitKind};
 use crate::exact::{Value, ValueKind};
 use crate::inspect::{Edition, FieldRequirement};
@@ -7,6 +8,22 @@ use crate::schema_facts::{FactWork, SchemaSelection};
 use crate::{Cancellation, Diagnostic, Limits};
 use std::{borrow::Cow, fmt, sync::Arc};
 
+/// One possible representation in a form branch conflict.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FormBranch {
+    /// The original schema branches contributing this representation.
+    pub sources: Vec<crate::source::SourcePosition>,
+    /// The media types and any content encoding these declarations would use.
+    pub representation: String,
+}
+impl fmt::Debug for FormBranch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FormBranch")
+            .field("sources", &self.sources)
+            .finish_non_exhaustive()
+    }
+}
 /// Corrective reason for a named-form refusal. It contains no supplied values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -407,6 +424,21 @@ enum Payload<'a> {
     Value(Value),
     Bytes(AdmittedBytes<'a>),
 }
+fn value_media(kind: ValueKind) -> Option<&'static str> {
+    match kind {
+        ValueKind::Null => None,
+        ValueKind::Object | ValueKind::Array => Some("application/json"),
+        _ => Some("text/plain"),
+    }
+}
+impl Payload<'_> {
+    fn default_media(&self) -> Option<&'static str> {
+        match self {
+            Self::Value(v) => value_media(v.kind()),
+            Self::Bytes(_) => Some("application/octet-stream"),
+        }
+    }
+}
 #[derive(Clone)]
 pub(crate) struct ReadyField<'a> {
     pub(crate) name: Cow<'a, str>,
@@ -754,12 +786,14 @@ pub(crate) fn encode<'a>(
                 .or_else(|| media.encoding.as_ref().and_then(|e| e.get(&field.name)));
             let styled = style(encoding.as_ref(), edition, multipart)?.is_some();
             let selection = if edition != Edition::Swagger20 && !styled {
-                Some(crate::form_description::selected_property(
+                Some(composition::property(
                     graph,
                     &crate::form_description::root_selection(media),
                     &field.name,
                     &mut work.facts,
                     &media.authored,
+                    encoding.as_ref(),
+                    Some((field, fields)),
                 )?)
             } else {
                 None
@@ -1350,15 +1384,10 @@ fn choose_part_media(
                 .0;
         // No declared type decides, so the value's JSON type takes OAS's row;
         // bytes have none and keep application/octet-stream.
-        default = match (types, payload) {
-            (Some(media), _) => media,
-            (None, Payload::Bytes(_)) => "application/octet-stream",
-            (None, Payload::Value(v)) => match v.kind() {
-                ValueKind::Null => return Ok(None),
-                ValueKind::Object | ValueKind::Array => "application/json",
-                _ => "text/plain",
-            },
+        let Some(media) = types.or_else(|| payload.default_media()) else {
+            return Ok(None);
         };
+        default = media;
         default
     } else {
         let s = schema;
@@ -1411,6 +1440,12 @@ fn choose_part_media(
                 work.limits.form_metadata_bytes,
                 text.len(),
             )));
+    }
+    // Every inferred default is a single concrete media type. Only a
+    // declaration or a caller election needs media-list and range matching.
+    if declared.is_none() && elected.is_none() {
+        work.visit()?;
+        return work.text(text).map(Some);
     }
     // Split a media list only outside quoted parameters; a comma inside quotes is data.
     let mut entries = Vec::new();

@@ -1744,6 +1744,10 @@ fn serialize_legacy(
 }
 impl Operation {
     /// Inspect effective parameters without compiling body/media/security requirements.
+    ///
+    /// The list can include header declarations OpenAPI ignores. Check
+    /// [Parameter::unsupported_reason] before offering or supplying a value.
+    ///
     /// Unsupported editions and invalid parameter declarations refuse; raw inspection remains.
     /// The owned sequence preserves effective order and each parameter's source owners.
     pub fn parameters(&self) -> Result<Vec<Parameter>, Diagnostic> {
@@ -1790,15 +1794,12 @@ impl Operation {
             let name = work.required(&p, "name")?;
             let location = ParameterLocation::parse(&work.required(&p, "in")?)
                 .ok_or_else(|| p.error(Code::UnsupportedParameter))?;
-            if edition != Edition::Swagger20
+            let ignored = edition != Edition::Swagger20
                 && location == ParameterLocation::Header
                 && ["accept", "content-type", "authorization"]
                     .iter()
-                    .any(|n| name.eq_ignore_ascii_case(n))
-            {
-                continue;
-            }
-            let required = bool_field(&p, "required", false)?;
+                    .any(|n| name.eq_ignore_ascii_case(n));
+            let required = !ignored && bool_field(&p, "required", false)?;
             if location == ParameterLocation::Path {
                 if !required {
                     return Err(p.error(Code::InvalidDeclaration));
@@ -1826,7 +1827,17 @@ impl Operation {
                 collection,
                 schema_context,
                 content_codec,
-            ) = if edition == Edition::Swagger20 {
+            ) = if ignored {
+                (
+                    false,
+                    crate::style::Style::Simple,
+                    false,
+                    Some(&DiagnosticReason::IgnoredHeaderParameter),
+                    None,
+                    None,
+                    None,
+                )
+            } else if edition == Edition::Swagger20 {
                 if location == ParameterLocation::Cookie {
                     return Err(p.error(Code::InvalidDeclaration));
                 }

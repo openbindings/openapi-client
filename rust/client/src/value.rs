@@ -316,30 +316,64 @@ impl<'a> ContainerTokens<'a> {
             end,
         }
     }
-    fn take<T: Deserialize<'a>>(&mut self) -> serde_json::Result<(T, Range<usize>)> {
+    fn take<T: Deserialize<'a>>(&mut self) -> Result<(T, Range<usize>), Diagnostic> {
         let start = self.end - self.remaining.len();
         let mut de = serde_json::Deserializer::from_str(self.remaining);
-        let value = T::deserialize(&mut de)?;
+        let value = T::deserialize(&mut de).map_err(|e| parse_error(e, self.remaining, start))?;
         let len = de.into_iter::<IgnoredAny>().byte_offset();
         self.remaining =
             self.remaining[len..].trim_start_matches([' ', '\t', '\n', '\r', ',', ':']);
         Ok((value, start..start + len))
     }
 }
-fn parse_error(e: serde_json::Error, offset: usize) -> Diagnostic {
-    let code = if e.to_string().contains("surrogate")
-        || e.to_string().contains("leading surrogate")
-        || e.to_string().contains("end of hex escape")
-    {
+fn parse_error(e: serde_json::Error, text: &str, base: usize) -> Diagnostic {
+    let rendered = e.to_string();
+    let message = rendered
+        .rsplit_once(" at line ")
+        .map_or(rendered.as_str(), |(m, _)| m);
+    let code = if message.contains("surrogate") || message.contains("end of hex escape") {
         Code::UnsupportedString
     } else {
         Code::InvalidJson
     };
-    Diagnostic::new(code).at(Location {
-        start: offset,
-        end: offset,
-        pointer: String::new(),
-    })
+    let offset = if e.is_eof() {
+        text.len()
+    } else {
+        let line = text
+            .split_inclusive('\n')
+            .take(e.line().saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>();
+        // serde_json stops before consuming a raw control byte in a string.
+        let column = if message.starts_with("control character") {
+            e.column()
+        } else {
+            e.column().saturating_sub(1)
+        };
+        (line + column).min(text.len())
+    };
+    let tail = &text.as_bytes()[offset..];
+    let message = if tail.starts_with(b"//") || tail.starts_with(b"/*") {
+        format!("{message} (comments are not allowed in JSON)")
+    } else if matches!(tail.first(), Some(b'}' | b']'))
+        && matches!(message, "key must be a string" | "expected value")
+        && text.as_bytes()[..offset]
+            .iter()
+            .rev()
+            .find(|b| !b.is_ascii_whitespace())
+            == Some(&b',')
+    {
+        format!("{message} after a trailing comma")
+    } else {
+        message.to_owned()
+    };
+    Diagnostic::new(code)
+        .at(Location {
+            start: base + offset,
+            end: base + offset,
+            pointer: String::new(),
+        })
+        .reasoned(DiagnosticReason::JsonSyntax { message })
 }
 fn depth_guard(
     bytes: &[u8],
@@ -454,7 +488,6 @@ fn build_index<B: IndexSink>(
     while cursor < queue.len() {
         cancellation.check()?;
         let container = queue[cursor].clone();
-        let at_container = |e| parse_error(e, container.start);
         let s = &text[container.clone()];
         match s.as_bytes()[0] {
             b'{' => {
@@ -462,8 +495,8 @@ fn build_index<B: IndexSink>(
                 // Decode all keys before reporting duplicate names in this object.
                 let mut entries = Vec::new();
                 while !tokens.remaining.is_empty() {
-                    let (name, key) = tokens.take::<String>().map_err(at_container)?;
-                    let (_, value) = tokens.take::<IgnoredAny>().map_err(at_container)?;
+                    let (name, key) = tokens.take::<String>()?;
+                    let (_, value) = tokens.take::<IgnoredAny>()?;
                     entries.push((name, key, value));
                 }
                 let mut members: Vec<Member> = Vec::with_capacity(entries.len());
@@ -502,14 +535,17 @@ fn build_index<B: IndexSink>(
                 let mut tokens = ContainerTokens::new(text, &container);
                 let first = queue.len();
                 while !tokens.remaining.is_empty() {
-                    let (_, span) = tokens.take::<IgnoredAny>().map_err(at_container)?;
+                    let (_, span) = tokens.take::<IgnoredAny>()?;
                     let i = queue.len() - first;
                     sink.child(span.clone(), Some(cursor), Segment::Index(i));
                     queue.push(span);
                 }
                 sink.array(cursor, first..queue.len());
             }
-            b'"' => sink.string(cursor, serde_json::from_str(s).map_err(at_container)?),
+            b'"' => sink.string(
+                cursor,
+                serde_json::from_str(s).map_err(|e| parse_error(e, s, container.start))?,
+            ),
             b't' => sink.scalar(cursor, Kind::Bool(true)),
             b'f' => sink.scalar(cursor, Kind::Bool(false)),
             b'n' => sink.scalar(cursor, Kind::Null),
@@ -655,15 +691,7 @@ impl Value {
                     pointer: String::new(),
                 })
             })?;
-            serde_json::from_str::<IgnoredAny>(text).map_err(|e| {
-                let offset = text
-                    .split_inclusive('\n')
-                    .take(e.line().saturating_sub(1))
-                    .map(str::len)
-                    .sum::<usize>()
-                    + e.column().saturating_sub(1);
-                parse_error(e, offset.min(text.len()))
-            })?;
+            serde_json::from_str::<IgnoredAny>(text).map_err(|e| parse_error(e, text, 0))?;
             let root = text.len() - text.trim_ascii_start().len()..text.trim_ascii_end().len();
             let counts = validated_node_count(&text[root.clone()]);
             let node_count = counts.nodes;
