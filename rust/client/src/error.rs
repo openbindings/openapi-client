@@ -206,6 +206,13 @@ pub enum DiagnosticReason {
         /// Earlier claimant, in authored source when available.
         previous: crate::source::SourcePosition,
     },
+    /// The selected path template expands to an authored concrete path on the same server.
+    ConcretePath {
+        /// Selected path key as declared, before expansion.
+        template: String,
+        /// Concrete path key as declared.
+        concrete: String,
+    },
     /// A controlled host capability or replay policy refusal.
     Host(HostRefusal),
     /// A controlled refusal of the redirect step.

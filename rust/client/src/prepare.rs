@@ -2939,7 +2939,12 @@ impl Operation {
                         index,
                     };
                     if op.method() == self.method() && op.has_server_at(&target, &input.selection) {
-                        return Err(Diagnostic::new(Code::InvalidDestination));
+                        return Err(Diagnostic::new(Code::InvalidDestination).reasoned(
+                            DiagnosticReason::ConcretePath {
+                                template: self.path().to_owned(),
+                                concrete: op.path().to_owned(),
+                            },
+                        ));
                     }
                 }
             }

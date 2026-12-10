@@ -73,3 +73,5 @@ so they stay `=` pinned and change only with renewed qualification.
 `qualification/dependency_policy.py` enforces this for the library crates.
 Unpublished qualification crates may pin a tool's version, as the bridge does
 for the `wasm-bindgen` CLI.
+
+When a path template expands to a concrete path for the same method and server, request preparation returns `InvalidDestination`. Its `ConcretePath` reason identifies both declared Paths keys.
