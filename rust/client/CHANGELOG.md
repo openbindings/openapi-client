@@ -1,5 +1,17 @@
 # Unreleased (0.0.0)
 
+- Choose brackets, indices, repeat or comma for a nested query parameter or
+  named form field. Inspect the declared shapes before offering a choice.
+  OpenAPI 3.2 whole-query forms accept the same field values and choices.
+- Use the exact Paths key for lookup, send its literal query pairs first and
+  omit its fragment. Inspection identifies parameters that a literal pair supplies.
+- Inspect malformed content keys and complete a sole malformed request key
+  with an explicit media type. Requests negotiate the declared response ranges.
+- Send declared multipart transfer codings and select a URL-encoded field's
+  representation from its Encoding Object's list or range.
+- Supply one credential for security schemes that use the same credential
+  form and field. Conflicting values identify both scheme names.
+
 - Send named multipart and URL-encoded fields declared through root `allOf`,
   `anyOf` and `oneOf`, and read compatible representation facts through a
   member's own `allOf`. Use an agreed wire form among matching combinations.
