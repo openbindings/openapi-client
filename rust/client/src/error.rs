@@ -212,6 +212,13 @@ pub enum DiagnosticReason {
     Redirect(RedirectRefusal),
     /// Why the supplied credential cannot be applied.
     Credential(CredentialReason),
+    /// Two scheme names supplied different values for the same field.
+    ConflictingCredentials {
+        /// First supplied scheme.
+        first: String,
+        /// Other supplied scheme.
+        second: String,
+    },
     /// Selected schema interpretation or bounded fact refusal.
     Schema(crate::schema::SchemaReason),
     /// Why a finite named form could not be represented.

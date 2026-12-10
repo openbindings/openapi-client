@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Parameter namespace, independent from its name.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[allow(missing_docs)]
 pub enum ParameterLocation {
     Path,
@@ -92,7 +92,7 @@ pub(crate) struct Selection {
     pub security: Option<usize>,
 }
 /// Supplied credential material. Debug is deliberately opaque.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub(crate) enum CredentialValue {
     Basic { username: String, password: String },
@@ -433,6 +433,48 @@ pub struct SecurityAlternative {
     /// Other alternatives are unaffected.
     pub undefined_schemes: Vec<String>,
 }
+impl SecurityAlternative {
+    /// Scheme names satisfied by one credential, in wire order. Unsupported
+    /// mechanisms and mutual TLS do not consume a caller credential.
+    pub fn credential_groups(&self) -> Vec<Vec<&str>> {
+        let mut groups: Vec<Vec<&str>> = Vec::new();
+        let mut indices = HashMap::new();
+        let mut requirements: Vec<_> = self.requirements.iter().collect();
+        requirements.sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
+        for requirement in requirements {
+            let (form, location, name) = match &requirement.scheme {
+                SecurityScheme::Basic => ("basic", ParameterLocation::Header, "Authorization"),
+                SecurityScheme::Bearer { .. }
+                | SecurityScheme::OAuth2 { .. }
+                | SecurityScheme::OpenIdConnect { .. } => {
+                    ("bearer", ParameterLocation::Header, "Authorization")
+                }
+                SecurityScheme::ApiKey { name, location } => ("key", *location, name.as_str()),
+                _ => continue,
+            };
+            let index = *indices
+                .entry((form, field_identity(location, name)))
+                .or_insert_with(|| {
+                    groups.push(Vec::new());
+                    groups.len() - 1
+                });
+            groups[index].push(&requirement.name);
+        }
+        groups
+    }
+}
+
+fn field_identity(location: ParameterLocation, name: &str) -> (ParameterLocation, String) {
+    (
+        location,
+        if location == ParameterLocation::Header {
+            name.to_ascii_lowercase()
+        } else {
+            name.to_owned()
+        },
+    )
+}
+
 /// Common effective declarations for an explorer or dynamic caller.
 #[derive(Clone, Debug)]
 pub struct EffectiveOperationDescription {
@@ -3431,10 +3473,12 @@ fn apply_security(
     // meaning. Apply schemes in ascending name order; the request then does not
     // depend on how the document was serialized.
     let mut entries: Vec<_> = entries.collect();
-    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    entries.sort_unstable_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
     let mut work = DescriptorWork::new(limits);
     let origin = uri::origin(target)?;
     let mut applied = Vec::with_capacity(entries.len());
+    let mut groups = Vec::with_capacity(entries.len());
+    let mut indices = HashMap::new();
     for (scheme_name, scopes) in entries {
         if scopes.kind() != ValueKind::Array {
             return Err(scopes.error(Code::InvalidDeclaration));
@@ -3459,9 +3503,35 @@ fn apply_security(
         if scopes.elements().unwrap().any(|v| v.as_str().is_none()) {
             return Err(scopes.error(Code::InvalidDeclaration));
         }
-        let credential = input
-            .credentials
-            .get(scheme_name)
+        let (location, name, form) = match kind {
+            SecurityMechanism::ApiKey => (
+                ParameterLocation::parse(string_value(&scheme, "in")?.as_str().unwrap()).unwrap(),
+                required_string(&scheme, "name")?,
+                "key",
+            ),
+            SecurityMechanism::Basic => {
+                (ParameterLocation::Header, "Authorization".into(), "basic")
+            }
+            _ => (ParameterLocation::Header, "Authorization".into(), "bearer"),
+        };
+        let index = *indices
+            .entry(field_identity(location, &name))
+            .or_insert_with(|| {
+                groups.push((scheme.clone(), location, name, form, Vec::new()));
+                groups.len() - 1
+            });
+        let group = &mut groups[index];
+        if group.3 != form {
+            return Err(scheme.error(Code::CredentialCollision));
+        }
+        group.4.push(scheme_name);
+    }
+    for (scheme, location, name, mechanism, aliases) in groups {
+        let mut supplied = aliases
+            .iter()
+            .filter_map(|&name| input.credentials.get(name).map(|c| (name, c)));
+        let (scheme_name, credential) = supplied
+            .next()
             .ok_or_else(|| scheme.error(Code::MissingCredential))?;
         // A supplied credential that cannot be sent is not a missing one; name its scheme.
         let invalid = |reason| {
@@ -3472,21 +3542,32 @@ fn apply_security(
                     scheme: scheme_name.to_owned(),
                 })
         };
-        let origins: Vec<String> = credential
+        let mut origins: Vec<String> = credential
             .origins
             .iter()
             .filter_map(|s| uri::origin(s).ok())
             .collect();
+        for (other, candidate) in supplied {
+            if credential.value != candidate.value {
+                return Err(scheme.error(Code::CredentialCollision).reasoned(
+                    DiagnosticReason::ConflictingCredentials {
+                        first: scheme_name.to_owned(),
+                        second: other.to_owned(),
+                    },
+                ));
+            }
+            let grants: HashSet<_> = candidate
+                .origins
+                .iter()
+                .filter_map(|s| uri::origin(s).ok())
+                .collect();
+            origins.retain(|origin| grants.contains(origin));
+        }
         if !origins.contains(&origin) {
             return Err(scheme.error(Code::CredentialOrigin));
         }
-        let (location, name, value) = if !matches!(kind, SecurityMechanism::ApiKey) {
-            let mechanism = if matches!(kind, SecurityMechanism::Basic) {
-                "basic"
-            } else {
-                "bearer"
-            };
-            let value = match (mechanism, &credential.value) {
+        let value = if mechanism != "key" {
+            match (mechanism, &credential.value) {
                 ("basic", CredentialValue::Basic { username, password }) => {
                     if username.contains(':')
                         || username
@@ -3515,17 +3596,12 @@ fn apply_security(
                 }
                 ("basic" | "bearer", _) => return Err(invalid(CredentialReason::WrongKind)),
                 _ => return Err(scheme.error(Code::UnsupportedSecurity)),
-            };
-            (ParameterLocation::Header, "Authorization".to_owned(), value)
+            }
         } else {
-            let name = required_string(&scheme, "name")?;
-            let location = ParameterLocation::parse(&required_string(&scheme, "in")?)
-                .filter(|l| *l != ParameterLocation::Path)
-                .ok_or_else(|| scheme.error(Code::InvalidDeclaration))?;
             let CredentialValue::ApiKey(value) = &credential.value else {
                 return Err(invalid(CredentialReason::WrongKind));
             };
-            (location, name, value.clone())
+            value.clone()
         };
         let carrier = match location {
             ParameterLocation::Header => {
