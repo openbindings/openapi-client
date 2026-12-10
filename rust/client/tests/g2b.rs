@@ -279,8 +279,12 @@ fn required_hints_and_partial_inventory_are_not_validation() {
     assert_eq!(fields[0].name, "p");
     assert_eq!(fields[0].requirement, FieldRequirement::UnknownHint);
     assert_eq!(
-        op.describe_form_field(URL, "p").unwrap_err().reason(),
-        Some(&DiagnosticReason::Schema(SchemaReason::Composition))
+        op.describe_form_field(URL, "p")
+            .unwrap()
+            .representation
+            .unwrap()
+            .media_types,
+        ["text/plain"]
     );
 }
 #[test]

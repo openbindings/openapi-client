@@ -66,8 +66,13 @@ Sources: [Swagger parameters](https://spec.openapis.org/oas/v2.0.html#parameter-
 The tuple percent-encoding spelling is the client's policy P11.
 
 Schema evaluation is separate. The client reads only facts needed for an
-unambiguous wire representation and never applies defaults, selects schema
-branches, coerces values or projects objects. The original schema/encoding Values
+unambiguous wire representation. A root `allOf` contributes all its member
+declarations. For `anyOf` and `oneOf`, declarations that agree on the wire form
+supply that form. When they differ, required names, closed objects, member and
+item types, and simple literal values can distinguish one branch for the
+supplied body. Otherwise the located refusal names the competing branches and
+representations. A composed form refuses if encoding would omit a supplied
+member or array item. The original schema/encoding Values
 remain available. An inline field with explicit JSON media can retain an opaque
 field schema while copying its exact JSON value. This does not resolve schema
 references speculatively. Supported static references, anchors and compatible

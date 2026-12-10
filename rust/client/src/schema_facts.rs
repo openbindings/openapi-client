@@ -1,6 +1,7 @@
 //! Owner-free, demand-driven declaration facts for selected forms and inspection.
 //! No instance validation, branches, defaults, coercion, acquisition or Store cache.
 #![allow(dead_code)] // Unconsumed facts remain private for subsequent finite coding work.
+pub(crate) mod composition;
 use crate::diagnostics::{Code, DiagnosticReason, LimitKind};
 use crate::exact::Value;
 use crate::graph::{Graph, NeedFact, NodeKey, bound, key};
@@ -10,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SchemaSelection(pub Vec<NodeKey>);
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FactQuery<'a> {
     Types,
     ContentEncoding,
@@ -302,32 +303,11 @@ fn query_inner(
         {
             return Ok(indeterminate(SchemaReason::Composition, key(&applicator)));
         }
-        match local_fact(&value, profile, &query, work)? {
-            Fact::Known {
-                value: next,
-                provenance,
-            } => {
-                result.sites(provenance, true, work, &value)?;
-                if let Some(reason) = result.merge(next, work, &value)? {
-                    return Ok(Fact::Indeterminate {
-                        reason,
-                        sites: result.provenance,
-                    });
-                }
-            }
-            Fact::Absent { provenance } => result.sites(provenance, false, work, &value)?,
-            other => return Ok(other),
+        if let Some(stop) = result.add_local(&value, profile, &query, work)? {
+            return Ok(stop);
         }
     }
-    Ok(match result.value {
-        Some(value) => Fact::Known {
-            value,
-            provenance: result.provenance,
-        },
-        None => Fact::Absent {
-            provenance: result.provenance,
-        },
-    })
+    Ok(result.finish())
 }
 // A failing memo hit needs the first refused edge/node, not the deepest leaf.
 // Successful subgraphs are pruned by their suffix bound. At most two immediate
@@ -679,6 +659,43 @@ struct Accumulator {
     known_selections: HashSet<NodeKey>,
 }
 impl Accumulator {
+    fn add_local(
+        &mut self,
+        value: &Value,
+        profile: &SchemaProfile,
+        query: &FactQuery<'_>,
+        work: &mut FactWork<'_>,
+    ) -> Result<Option<Fact<FactValue>>, Diagnostic> {
+        match local_fact(value, profile, query, work)? {
+            Fact::Known {
+                value: next,
+                provenance,
+            } => {
+                self.sites(provenance, true, work, value)?;
+                if let Some(reason) = self.merge(next, work, value)? {
+                    return Ok(Some(Fact::Indeterminate {
+                        reason,
+                        sites: std::mem::take(&mut self.provenance),
+                    }));
+                }
+            }
+            Fact::Absent { provenance } => self.sites(provenance, false, work, value)?,
+            other => return Ok(Some(other)),
+        }
+        Ok(None)
+    }
+    fn finish(self) -> Fact<FactValue> {
+        match self.value {
+            Some(value) => Fact::Known {
+                value,
+                provenance: self.provenance,
+            },
+            None => Fact::Absent {
+                provenance: self.provenance,
+            },
+        }
+    }
+
     fn sites(
         &mut self,
         sites: Vec<NodeKey>,

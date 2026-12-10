@@ -216,6 +216,11 @@ pub enum DiagnosticReason {
     Schema(crate::schema::SchemaReason),
     /// Why a finite named form could not be represented.
     Form(crate::form::FormReason),
+    /// Competing declarations give a form member different wire representations.
+    FormBranchConflict {
+        /// Original branch positions and the media or coding each would use.
+        branches: Vec<crate::form::FormBranch>,
+    },
     /// The declared style/type/explode combination has no supported defined serialization.
     UnsupportedStyleCombination,
     /// An optional OpenAPI 3.x parameter declares neither `schema` nor `content`.
@@ -868,6 +873,10 @@ impl fmt::Display for Diagnostic {
             (Code::UnsupportedParameter, Some(DiagnosticReason::IgnoredHeaderParameter)) => {
                 "this header parameter declaration is ignored by OpenAPI"
             }
+            (
+                Code::UnsupportedValue,
+                Some(DiagnosticReason::Form(crate::form::FormReason::OmittedValue)),
+            ) => "the form representation would omit a supplied member or item",
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"
             }
@@ -896,6 +905,9 @@ impl Diagnostic {
             Some(
                 DiagnosticReason::JsonSyntax { message } | DiagnosticReason::YamlSyntax { message },
             ) => write!(f, ": {message}")?,
+            Some(DiagnosticReason::FormBranchConflict { .. }) => {
+                f.write_str(": form branches disagree on the member representation")?
+            }
             Some(reason) => write!(f, ": {reason:?}")?,
             None => {}
         }
@@ -926,6 +938,19 @@ impl fmt::Display for LocatedDisplay<'_> {
         if let Some(location) = self.0.location() {
             f.write_str("; JSON pointer ")?;
             display_name(f, &location.pointer)?;
+        }
+        if let Some(DiagnosticReason::FormBranchConflict { branches }) = self.0.reason() {
+            for branch in branches {
+                f.write_str("; ")?;
+                for (i, site) in branch.sources.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(" and ")?;
+                    }
+                    display_name(f, &site.location().pointer)?;
+                }
+                f.write_str(" would use ")?;
+                display_name(f, &branch.representation)?;
+            }
         }
         match self.0.context() {
             Some(DiagnosticContext::FormField { name, index, item }) => {

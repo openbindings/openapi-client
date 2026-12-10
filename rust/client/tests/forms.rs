@@ -2,7 +2,7 @@
 mod request_case;
 use dynamic_openapi_client::*;
 use dynamic_openapi_client::{
-    diagnostics::*, exact::*, form::*, inspect::*, schema::*, source::*, transport::*,
+    diagnostics::*, exact::*, form::*, inspect::*, source::*, transport::*,
 };
 use request_case::*;
 use serde_json::json;
@@ -299,14 +299,10 @@ fn explicit_json_cannot_erase_unknown_coding_but_keeps_partial_inventory() {
         .form_fields([FormField::exact("metadata", exact.clone())])
         .prepare()
         .unwrap_err();
-    assert_eq!(error.code(), Code::UnsupportedSchema);
-    assert_eq!(
-        error.reason(),
-        Some(&DiagnosticReason::Schema(SchemaReason::Composition))
-    );
+    assert_eq!(error.code(), Code::MissingReference);
     assert_eq!(
         error.location().unwrap().pointer,
-        "/paths/~1/post/requestBody/content/multipart~1form-data/schema/allOf"
+        "/paths/~1/post/requestBody/content/multipart~1form-data/schema/allOf/0/$ref"
     );
     assert!(error.context().is_some());
 }
@@ -1021,4 +1017,170 @@ fn a_members_value_decides_its_media_when_no_declared_type_does() {
             "{version} {properties}"
         );
     }
+}
+
+fn composed_form(schema: serde_json::Value, media: &str, edition: &str) -> Document {
+    let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+        "components":{"schemas":{"Root":schema}},
+        "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{media:{"schema":{"$ref":"#/components/schemas/Root"}}}}}}}});
+    Document::parse(spec.to_string(), None, Limits::default()).unwrap()
+}
+
+#[test]
+fn composed_forms_use_all_contributing_declarations() {
+    let doc = composed_form(
+        json!({"properties":{"file":{"type":"string"}},
+        "allOf":[{"allOf":[{"properties":{"file":{"format":"binary"}}}]},
+                 {"$ref":"#/components/schemas/Root"}]}),
+        "multipart/form-data",
+        "3.0.4",
+    );
+    let bytes = multipart_body(&doc, vec![FormField::part("file", Part::bytes(b"abc"))]);
+    assert!(bytes.contains("Content-Type: application/octet-stream\r\n\r\nabc"));
+    for operator in ["anyOf", "oneOf"] {
+        let doc = composed_form(
+            json!({operator:[
+                {"properties":{"p":{"type":"array","items":{"type":"object"}}}},
+                {"properties":{"p":{"type":"array","items":{"type":"object"}}}},
+                {"properties":{"other":{"contentEncoding":"base64"}}}
+            ]}),
+            "application/x-www-form-urlencoded",
+            "3.1.2",
+        );
+        let value = Value::parse(r#"[{"x":42}]"#, Limits::default()).unwrap();
+        let request = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::exact("p", value)])
+            .prepare()
+            .unwrap();
+        assert_eq!(request.body().unwrap().as_ref(), b"p=%7B%22x%22%3A42%7D");
+    }
+}
+
+#[test]
+fn composed_forms_disclose_conflicts_and_use_the_whole_body_to_select() {
+    for operator in ["oneOf", "anyOf"] {
+        let doc = composed_form(
+            json!({operator:[
+                {"required":["plain"],"properties":{"p":{"type":"string"}}},
+                {"required":["file"],"properties":{"p":{"type":"string","format":"binary"}}}
+            ]}),
+            "multipart/form-data",
+            "3.0.4",
+        );
+        let p = || FormField::part("p", Part::bytes(b"data"));
+        let flag = |n| FormField::value(n, &true, Limits::default()).unwrap();
+        let wire = multipart_body(&doc, vec![p(), flag("file")]);
+        assert!(wire.contains("Content-Type: application/octet-stream\r\n\r\ndata"));
+        let wire = multipart_body(&doc, vec![p(), flag("plain")]);
+        assert!(wire.contains("Content-Type: text/plain\r\n\r\ndata"));
+        for fields in [vec![p()], vec![p(), flag("plain"), flag("file")]] {
+            let error = doc
+                .operation_id("send")
+                .unwrap()
+                .request()
+                .form_fields(fields)
+                .prepare()
+                .unwrap_err();
+            let message = error.display_with_location().to_string();
+            for expected in [
+                format!("{operator}/0"),
+                format!("{operator}/1"),
+                "application/octet-stream".into(),
+                "text/plain".into(),
+                r#"form field 0 "p""#.into(),
+            ] {
+                assert!(message.contains(&expected), "{message}");
+            }
+        }
+        let wire = multipart_body(&doc, vec![flag("unrelated")]);
+        assert!(wire.contains("\r\ntrue\r\n"));
+    }
+}
+
+#[test]
+fn composed_forms_compare_codings_item_types_and_edition_media() {
+    let text = json!({"properties":{"mode":{"type":"array","items":{"type":"integer"}},"data":{"type":"string","contentMediaType":"image/png"}}});
+    let coded = json!({"properties":{"mode":{"type":"array","items":{"type":"string"}},"data":{"type":"string","contentEncoding":"base64"}}});
+    for edition in ["3.1.2", "3.2.1"] {
+        let doc = composed_form(
+            json!({"anyOf":[text,coded]}),
+            "multipart/form-data",
+            edition,
+        );
+        let fields = |items: &str| {
+            vec![
+                FormField::exact("mode", Value::parse(items, Limits::default()).unwrap()),
+                FormField::value("data", "original", Limits::default()).unwrap(),
+            ]
+        };
+        assert!(
+            multipart_body(&doc, fields("[1e2]"))
+                .contains("Content-Type: text/plain\r\n\r\noriginal")
+        );
+        let op = doc.operation_id("send").unwrap();
+        let error = op
+            .request()
+            .form_fields(fields(r#"["a"]"#))
+            .prepare()
+            .unwrap_err();
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Form(FormReason::UnsupportedCoding))
+        );
+        let error = op
+            .request()
+            .form_fields(fields("[0.25]"))
+            .prepare()
+            .unwrap_err();
+        assert!(error.display_with_location().to_string().contains("base64"));
+    }
+}
+
+#[test]
+fn composed_forms_refuse_before_omitting_a_supplied_value() {
+    let doc = composed_form(
+        json!({"allOf":[{"properties":{"p":{}}}]}),
+        "application/x-www-form-urlencoded",
+        "3.1.2",
+    );
+    for raw in ["null", "[]", r#"["keep",null]"#] {
+        let error = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([
+                FormField::value("other", "data", Limits::default()).unwrap(),
+                FormField::exact("p", Value::parse(raw, Limits::default()).unwrap()),
+            ])
+            .prepare()
+            .unwrap_err();
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Form(FormReason::OmittedValue))
+        );
+    }
+}
+
+#[test]
+fn unrelated_alternatives_do_not_multiply_form_choices() {
+    let mut branches = vec![json!({"oneOf":[
+        {"required":["url"],"properties":{"p":{"type":"string"}}},
+        {"required":["upload"],"properties":{"p":{"type":"string","format":"binary"}}}
+    ]})];
+    for i in 0..25 {
+        branches
+            .push(json!({"anyOf":[{},{"properties":{format!("unused{i}"):{"type":"string"}}}]}));
+    }
+    let doc = composed_form(json!({"allOf":branches}), "multipart/form-data", "3.0.4");
+    let body = multipart_body(
+        &doc,
+        vec![
+            FormField::part("p", Part::bytes(b"abc")),
+            FormField::value("upload", &true, Limits::default()).unwrap(),
+        ],
+    );
+    assert!(body.contains("Content-Type: application/octet-stream\r\n\r\nabc"));
 }

@@ -1,0 +1,458 @@
+//! Resolve only the representations of supplied members of a composed form.
+use super::*;
+use crate::form_description::{default_media, effective_coding, selected_items};
+use crate::graph::{Graph, NodeKey, key};
+use crate::schema_facts::{
+    FactQuery, FactValue, SchemaType,
+    composition::{self, Reading},
+};
+
+struct Candidate {
+    property: SchemaSelection,
+    nodes: Vec<NodeKey>,
+    branches: Vec<NodeKey>,
+}
+
+pub(crate) fn property(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    name: &str,
+    facts: &mut FactWork<'_>,
+    source: &Value,
+    encoding: Option<&Value>,
+    input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
+) -> Result<(SchemaSelection, bool), Diagnostic> {
+    match crate::form_description::selected_property(graph, roots, name, facts, source) {
+        Err(e)
+            if e.reason()
+                == Some(&DiagnosticReason::Schema(
+                    crate::schema::SchemaReason::Composition,
+                )) => {}
+        other => return other.map(|s| (s, false)),
+    }
+    composed_property(graph, roots, name, facts, source, encoding, input).map(|s| (s, true))
+}
+
+fn composed_property(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    name: &str,
+    facts: &mut FactWork<'_>,
+    source: &Value,
+    encoding: Option<&Value>,
+    input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
+) -> Result<SchemaSelection, Diagnostic> {
+    // Most fields have at most one declaration across the entire schema. This
+    // pass also keeps unrelated alternatives from multiplying the work.
+    let Reading::Nodes(all) = composition::read(graph, roots, None, facts)? else {
+        unreachable!()
+    };
+    let Some(FactValue::Selection(union)) =
+        composition::local(graph, &all, FactQuery::Property(name), facts, source)?.0
+    else {
+        return Ok(SchemaSelection(Vec::new()));
+    };
+    if union.0.len() == 1 {
+        return Ok(union);
+    }
+    let mut pending = vec![Vec::new()];
+    let mut candidates = Vec::new();
+    while let Some(choices) = pending.pop() {
+        match composition::read(graph, roots, Some(&choices), facts)? {
+            Reading::Choose(site) => {
+                // Choices elsewhere in an allOf cannot distinguish this member
+                // when they contribute no representation and every guard fits.
+                let children = site.elements().expect("checked");
+                facts.charge(children.len(), &site)?;
+                let branches = SchemaSelection(children.map(|v| key(&v)).collect());
+                let Reading::Nodes(local) = composition::read(graph, &branches, None, facts)?
+                else {
+                    unreachable!()
+                };
+                if composition::local(graph, &local, FactQuery::Property(name), facts, source)?
+                    .0
+                    .is_none()
+                    && match input {
+                        Some((_, fields)) => matches_body(graph, &local, fields, facts)?,
+                        None => true,
+                    }
+                {
+                    let mut next = choices;
+                    next.push((key(&site), None));
+                    pending.push(next);
+                    continue;
+                }
+                for child in site.elements().expect("checked") {
+                    facts.charge(choices.len() + 1, &child)?;
+                    let mut next = choices.clone();
+                    next.push((key(&site), Some(key(&child))));
+                    pending.push(next);
+                }
+            }
+            Reading::Nodes(nodes) => {
+                let (value, _) =
+                    composition::local(graph, &nodes, FactQuery::Property(name), facts, source)?;
+                let property = match value {
+                    Some(FactValue::Selection(s)) => s,
+                    _ => SchemaSelection(Vec::new()),
+                };
+                let branches = if choices.is_empty() {
+                    roots.0.clone()
+                } else {
+                    choices.into_iter().filter_map(|(_, n)| n).collect()
+                };
+                candidates.push(Candidate {
+                    property,
+                    nodes,
+                    branches,
+                });
+            }
+        }
+    }
+    let field = input.map(|(f, _)| f);
+    let fixed_media = encoding.and_then(|e| e.get("contentType"));
+    let signature = |s: &SchemaSelection, facts: &mut FactWork<'_>| {
+        wire(graph, s, facts, source, fixed_media.as_ref(), field)
+    };
+    // An allOf can split a type and a format across two declarations. Merge
+    // them first. If the type intersection is empty, compare the wire forms.
+    let mut evidence = Vec::new();
+    for (i, c) in candidates
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, c)| !c.property.0.is_empty())
+    {
+        let mut result = signature(&c.property, facts);
+        if c.property.0.len() > 1
+            && result.as_ref().is_err_and(|e| {
+                e.reason()
+                    == Some(&DiagnosticReason::Schema(
+                        crate::schema::SchemaReason::ConflictingFacts,
+                    ))
+            })
+        {
+            let mut parts = Vec::new();
+            for &n in &c.property.0 {
+                parts.push((vec![n], signature(&SchemaSelection(vec![n]), facts)?));
+            }
+            if parts.iter().all(|(_, w)| *w == parts[0].1) {
+                c.property.0.truncate(1);
+                result = Ok(parts.swap_remove(0).1);
+            } else {
+                result = Err(conflict(graph, source, parts));
+            }
+        }
+        if let Err(e) = &result
+            && matches!(e.code(), Code::Cancelled | Code::Limit)
+        {
+            return Err(e.clone());
+        }
+        evidence.push((i, result));
+    }
+    let (first, wire) = &evidence[0];
+    if wire.is_ok() && evidence.iter().all(|(_, w)| w == wire) {
+        return Ok(candidates[*first].property.clone());
+    }
+    if evidence.len() > 1
+        && let Some((_, fields)) = input
+    {
+        let mut only = None;
+        for (i, c) in candidates.iter().enumerate() {
+            if matches_body(graph, &c.nodes, fields, facts)? {
+                if only.is_some() {
+                    only = None;
+                    break;
+                }
+                only = Some(i);
+            }
+        }
+        if let Some(i) = only {
+            if let Some((_, Err(e))) = evidence.iter().find(|(index, _)| *index == i) {
+                return Err(e.clone());
+            }
+            return Ok(candidates[i].property.clone());
+        }
+    }
+    let mut branches = Vec::new();
+    for (i, wire) in evidence {
+        branches.push((std::mem::take(&mut candidates[i].branches), wire?));
+    }
+    Err(conflict(graph, source, branches))
+}
+
+#[derive(PartialEq, Eq)]
+struct Wire {
+    media: Vec<String>,
+    coding: Option<String>,
+}
+fn conflict(graph: &Graph, source: &Value, alternatives: Vec<(Vec<NodeKey>, Wire)>) -> Diagnostic {
+    let branches = alternatives
+        .into_iter()
+        .map(|(nodes, wire)| {
+            let mut description = wire.media.join(", ");
+            if let Some(coding) = wire.coding {
+                description.push_str(&format!(" with content encoding {coding}"));
+            }
+            FormBranch {
+                sources: nodes
+                    .into_iter()
+                    .map(|n| graph.value(n).diagnostic_position())
+                    .collect(),
+                representation: description,
+            }
+        })
+        .collect();
+    source
+        .error(Code::AmbiguousSelection)
+        .reasoned(DiagnosticReason::FormBranchConflict { branches })
+}
+fn wire(
+    graph: &Graph,
+    s: &SchemaSelection,
+    facts: &mut FactWork<'_>,
+    source: &Value,
+    fixed: Option<&Value>,
+    field: Option<&ReadyField<'_>>,
+) -> Result<Wire, Diagnostic> {
+    let field = field.map(|f| &f.content);
+    let array = matches!(field, Some(ReadyValue::Many(_)))
+        || matches!(field, Some(ReadyValue::One(p)) if matches!(&p.payload, Payload::Value(v) if v.kind() == ValueKind::Array));
+    let items;
+    let s = if array {
+        items = selected_items(graph, s, facts, source)?;
+        &items
+    } else {
+        s
+    };
+    let coding = effective_coding(graph, s, facts, source)?.0;
+    let declared = match fixed {
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| v.error(Code::InvalidDeclaration))?,
+        ),
+        None => default_media(graph, s, facts, source)?.0,
+    };
+    let mut media = Vec::new();
+    let mut record = |fallback: &str| -> Result<(), Diagnostic> {
+        let text = declared.unwrap_or(fallback);
+        facts.charge(text.len() + 1, source)?;
+        if media.last().is_none_or(|prev| prev != text) {
+            media.push(text.to_owned());
+        }
+        Ok(())
+    };
+    match field {
+        None => record("media determined by the supplied value")?,
+        Some(ReadyValue::One(p)) => {
+            if let Payload::Value(v) = &p.payload
+                && let Some(items) = v.elements()
+            {
+                for item in items {
+                    record(value_media(item.kind()).unwrap_or("no part"))?;
+                }
+            } else {
+                record(p.payload.default_media().unwrap_or("no part"))?;
+            }
+        }
+        Some(ReadyValue::Many(parts)) => {
+            for part in parts {
+                record(part.payload.default_media().unwrap_or("no part"))?;
+            }
+        }
+    }
+    Ok(Wire { media, coding })
+}
+
+fn matches_body(
+    graph: &Graph,
+    nodes: &[NodeKey],
+    fields: &[ReadyField<'_>],
+    facts: &mut FactWork<'_>,
+) -> Result<bool, Diagnostic> {
+    for &node in nodes {
+        let schema = graph.value(node);
+        if schema.as_bool() == Some(false) {
+            return Ok(false);
+        }
+        if let (Some(FactValue::Types(types)), _) =
+            composition::local(graph, &[node], FactQuery::Types, facts, &schema)?
+            && !types.contains(&SchemaType::Object)
+        {
+            return Ok(false);
+        }
+        if let Some(required) = schema.get("required") {
+            for name in required
+                .elements()
+                .ok_or_else(|| required.error(Code::InvalidDeclaration))?
+            {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| name.error(Code::InvalidDeclaration))?;
+                facts.charge(fields.len() + 1, &schema)?;
+                if !fields.iter().any(|f| f.name == name) {
+                    return Ok(false);
+                }
+            }
+        }
+        let properties = schema.get("properties");
+        for field in fields {
+            facts.charge(field.name.len() + 1, &schema)?;
+            let Some(member) = properties.as_ref().and_then(|p| p.get(&field.name)) else {
+                if schema.get("additionalProperties").and_then(|a| a.as_bool()) == Some(false) {
+                    return Ok(false);
+                }
+                continue;
+            };
+            let matches = match &field.content {
+                ReadyValue::One(part) => matches_part(graph, &member, &part.payload, facts)?,
+                ReadyValue::Many(parts) => {
+                    let items = member_items(graph, &member, ValueKind::Array, None, facts)?;
+                    match items {
+                        None => false,
+                        Some(items) => {
+                            for item in items {
+                                for part in parts {
+                                    if !matches_part(graph, &item, &part.payload, facts)? {
+                                        return Ok(false);
+                                    }
+                                }
+                            }
+                            true
+                        }
+                    }
+                }
+            };
+            if !matches {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+fn matches_part(
+    graph: &Graph,
+    schema: &Value,
+    payload: &Payload<'_>,
+    facts: &mut FactWork<'_>,
+) -> Result<bool, Diagnostic> {
+    match payload {
+        Payload::Bytes(_) => {
+            Ok(member_items(graph, schema, ValueKind::String, None, facts)?.is_some())
+        }
+        Payload::Value(v) => {
+            let mut pending = vec![(schema.clone(), v.clone())];
+            while let Some((schema, v)) = pending.pop() {
+                let Some(items) = member_items(graph, &schema, v.kind(), Some(&v), facts)? else {
+                    return Ok(false);
+                };
+                for item in items {
+                    if let Some(values) = v.elements() {
+                        facts.charge(values.len(), &schema)?;
+                        pending.extend(values.map(|v| (item.clone(), v)));
+                    }
+                }
+            }
+            Ok(true)
+        }
+    }
+}
+// None rules the member out. Otherwise return any homogeneous item constraints.
+fn member_items(
+    graph: &Graph,
+    member: &Value,
+    kind: ValueKind,
+    value: Option<&Value>,
+    facts: &mut FactWork<'_>,
+) -> Result<Option<Vec<Value>>, Diagnostic> {
+    let Reading::Nodes(sites) =
+        composition::read(graph, &SchemaSelection(vec![key(member)]), Some(&[]), facts)?
+    else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut items = Vec::new();
+    for site in sites {
+        let schema = graph.value(site);
+        if schema.as_bool() == Some(false) {
+            return Ok(None);
+        }
+        let (types, _) = composition::local(graph, &[site], FactQuery::Types, facts, member)?;
+        if let Some(v) = value
+            && kind == ValueKind::Number
+        {
+            facts.charge(v.raw().len(), member)?;
+        }
+        if let Some(FactValue::Types(types)) = types
+            && !types.iter().any(|t| match t {
+                SchemaType::Null => kind == ValueKind::Null,
+                SchemaType::String => kind == ValueKind::String,
+                SchemaType::Object => kind == ValueKind::Object,
+                SchemaType::Array => kind == ValueKind::Array,
+                SchemaType::Boolean => kind == ValueKind::Boolean,
+                SchemaType::Number => kind == ValueKind::Number,
+                SchemaType::Integer => {
+                    kind == ValueKind::Number && value.is_none_or(|v| integer(v.raw()))
+                }
+            })
+        {
+            return Ok(None);
+        }
+        if let Some(v) = value {
+            if graph.schemas.scope(site).expect("checked").profile.modern()
+                && let Some(c) = schema.get("const")
+                && !may_equal(v, &c, facts)?
+            {
+                return Ok(None);
+            }
+            if let Some(enumeration) = schema.get("enum") {
+                let mut found = false;
+                for item in enumeration
+                    .elements()
+                    .ok_or_else(|| enumeration.error(Code::InvalidDeclaration))?
+                {
+                    found |= may_equal(v, &item, facts)?;
+                }
+                if !found {
+                    return Ok(None);
+                }
+            }
+        }
+        if kind == ValueKind::Array
+            && let Some(item) = schema.get("items")
+            && schema.get("prefixItems").is_none()
+        {
+            items.push(item);
+        }
+    }
+    Ok(Some(items))
+}
+fn integer(number: &str) -> bool {
+    let (coefficient, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let fraction = coefficient.split_once('.').map_or(0, |(_, f)| f.len());
+    let zeros = coefficient
+        .bytes()
+        .rev()
+        .filter(|b| *b != b'.')
+        .take_while(|b| *b == b'0')
+        .count();
+    coefficient.bytes().all(|b| matches!(b, b'-' | b'0' | b'.'))
+        || exponent.parse::<i64>().map_or_else(
+            |_| !exponent.starts_with('-'),
+            |e| e >= fraction as i64 - zeros as i64,
+        )
+}
+fn may_equal(v: &Value, c: &Value, facts: &mut FactWork<'_>) -> Result<bool, Diagnostic> {
+    facts.charge(v.raw().len().min(c.raw().len()) + 1, c)?;
+    Ok(v.kind() == c.kind()
+        && match v.kind() {
+            ValueKind::String => v.as_str() == c.as_str(),
+            ValueKind::Boolean => v.as_bool() == c.as_bool(),
+            ValueKind::Number
+                if !v.raw().contains(['.', 'e', 'E']) && !c.raw().contains(['.', 'e', 'E']) =>
+            {
+                v.raw().trim_start_matches('-') == "0" && c.raw().trim_start_matches('-') == "0"
+                    || v.raw() == c.raw()
+            }
+            // Other equivalent JSON spellings cannot rule this branch out.
+            _ => true,
+        })
+}

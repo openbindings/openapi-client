@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Send named multipart and URL-encoded fields declared through root `allOf`,
+  `anyOf` and `oneOf`. A located refusal identifies conflicting wire forms
+  when the supplied body cannot distinguish them.
+
 - List OpenAPI 3.x header parameters named Accept, Content-Type or Authorization
   with the reason `IgnoredHeaderParameter`. A supplied parameter value reports that reason.
 

@@ -404,7 +404,7 @@ fn joined_selection_and_item_contributions_are_unique_and_keep_their_family() {
     let token = Cancellation::default();
     for query_kind in [FactQuery::Property("x"), FactQuery::Items] {
         let mut work = FactWork::new(&doc.0.limits, &token);
-        let result = query(&doc.0.graph, &selected, query_kind.clone(), &mut work).unwrap();
+        let result = query(&doc.0.graph, &selected, query_kind, &mut work).unwrap();
         assert!(unique_provenance(&result));
         match (query_kind, result) {
             (
