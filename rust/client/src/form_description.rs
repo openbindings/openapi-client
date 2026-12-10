@@ -120,6 +120,8 @@ pub struct RequestBodyDescription {
     pub required: bool,
     /// Effective representations.
     pub media: Vec<MediaDescription>,
+    /// Malformed content keys and the reason each was ignored.
+    pub ignored_media: Vec<(String, Code)>,
     /// No representation constraint was authored.
     pub media_unrestricted: bool,
 }
@@ -300,6 +302,7 @@ impl Operation {
         facts: &mut FactWork<'_>,
     ) -> Result<RequestBodyDescription, Diagnostic> {
         Ok(RequestBodyDescription {
+            ignored_media: crate::prepare::ignored_media(&body.declaration.target, work)?,
             declaration: body.declaration,
             required: body.required,
             media: body
@@ -560,9 +563,11 @@ impl Operation {
         ) {
             return Err(self.value().error(Code::UnsupportedMedia));
         }
+        let completed = self.complete_media(&body, media_type, &mut work)?;
         let mut matching = body
             .media
             .iter()
+            .chain(completed.as_ref())
             .filter_map(|m| {
                 crate::prepare::parse_media(&m.media_type, true)
                     .ok()

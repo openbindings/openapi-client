@@ -341,6 +341,8 @@ pub struct ResponseDescription {
     /// Effective response representations. Malformed media keys are excluded;
     /// their original values remain accessible through `declaration`.
     pub media: Vec<crate::inspect::MediaDescription>,
+    /// Malformed content keys and the reason each was ignored.
+    pub ignored_media: Vec<(String, Code)>,
 }
 /// One effective target choice, from `Operation::servers`. Swagger components become a
 /// URL template without source rewriting.
@@ -505,6 +507,7 @@ pub(crate) struct Compiled {
 struct RequestDeclarations {
     body: Option<BodyDeclaration>,
     responses: Vec<(String, Value)>,
+    accept: Option<Header>,
 }
 /// Immutable request plan. Preparing or cloning it does not authorize a retry.
 /// A host retaining this request also retains its operation, compiled declarations
@@ -899,32 +902,63 @@ impl Operation {
             // Only syntactically valid media keys govern a representation. Exclude
             // other entries before inspecting their value; raw declarations retain them.
             .filter(|(key, _)| parse_media(key, true).is_ok())
-            .map(|(key, value)| {
-                let resolved = self.resolve_media(&value, work)?;
-                let fields = FieldDeclarations::NotApplicable;
-                Ok(MediaDeclaration {
-                    fields,
-                    prefix_encoding: (self.store.edition == Ok(Edition::OpenApi32))
-                        .then(|| resolved.get("prefixEncoding"))
-                        .flatten(),
-                    item_encoding: (self.store.edition == Ok(Edition::OpenApi32))
-                        .then(|| resolved.get("itemEncoding"))
-                        .flatten(),
-                    media_type: work.text(&value, key)?,
-                    authored: value,
-                    schema: resolved
-                        .get("schema")
-                        .map(|v| self.schema_description(v, work))
-                        .transpose()?,
-                    encoding: resolved.get("encoding"),
-                    item_schema: (self.store.edition == Ok(Edition::OpenApi32))
-                        .then(|| resolved.get("itemSchema"))
-                        .flatten()
-                        .map(|v| self.schema_description(v, work))
-                        .transpose()?,
-                })
-            })
+            .map(|(key, value)| self.media_declaration(key, value, work))
             .collect()
+    }
+    fn media_declaration(
+        &self,
+        key: &str,
+        value: Value,
+        work: &mut DescriptorWork<'_>,
+    ) -> Result<MediaDeclaration, Diagnostic> {
+        let resolved = self.resolve_media(&value, work)?;
+        let fields = FieldDeclarations::NotApplicable;
+        Ok(MediaDeclaration {
+            fields,
+            prefix_encoding: (self.store.edition == Ok(Edition::OpenApi32))
+                .then(|| resolved.get("prefixEncoding"))
+                .flatten(),
+            item_encoding: (self.store.edition == Ok(Edition::OpenApi32))
+                .then(|| resolved.get("itemEncoding"))
+                .flatten(),
+            media_type: work.text(&value, key)?,
+            authored: value,
+            schema: resolved
+                .get("schema")
+                .map(|v| self.schema_description(v, work))
+                .transpose()?,
+            encoding: resolved.get("encoding"),
+            item_schema: (self.store.edition == Ok(Edition::OpenApi32))
+                .then(|| resolved.get("itemSchema"))
+                .flatten()
+                .map(|v| self.schema_description(v, work))
+                .transpose()?,
+        })
+    }
+    pub(crate) fn complete_media(
+        &self,
+        body: &BodyDeclaration,
+        selected: &str,
+        work: &mut DescriptorWork<'_>,
+    ) -> Result<Option<MediaDeclaration>, Diagnostic> {
+        if !body.media.is_empty() {
+            return Ok(None);
+        }
+        let Some(content) = body.declaration.target.get("content") else {
+            return Ok(None);
+        };
+        let Some(mut entries) = content.members() else {
+            return Ok(None);
+        };
+        if entries.len() != 1 {
+            return Ok(None);
+        }
+        let (key, value) = entries.next().unwrap();
+        if parse_media(key, true).is_ok() {
+            return Ok(None);
+        }
+        parse_media(selected, false)?;
+        self.media_declaration(selected, value, work).map(Some)
     }
     // The protocol target is shared by body descriptions and content parameters.
     // Resolving this object does not inspect or interpret its payload schema.
@@ -1368,6 +1402,7 @@ impl Operation {
             work.entry(&declaration.target)?;
             responses.push(ResponseDescription {
                 status,
+                ignored_media: ignored_media(&declaration.target, &mut work)?,
                 declaration,
                 media: media
                     .into_iter()
@@ -2109,7 +2144,12 @@ impl Operation {
                     responses.push((key, value.target));
                 }
                 work.checkpoint()?;
-                Ok(RequestDeclarations { body, responses })
+                let accept = accept_header(&responses, None, &[], &self.store.limits)?;
+                Ok(RequestDeclarations {
+                    body,
+                    responses,
+                    accept,
+                })
             })();
             cancellation.check()?;
             if let Err(e) = &result
@@ -2125,6 +2165,23 @@ impl Operation {
             .expect("published request declarations")
             .as_ref()
             .map_err(Clone::clone)
+    }
+    /// Build the Accept field for a concrete success media type and the status
+    /// codes whose error representations the caller wants to negotiate.
+    pub fn accept(
+        &self,
+        media: Option<&str>,
+        failure_statuses: &[u16],
+    ) -> Result<Option<Header>, Diagnostic> {
+        let cancel = crate::Cancellation::default();
+        let compiled = self.compiled(&cancel)?;
+        let declarations = self.request_declarations(&compiled, &cancel)?;
+        accept_header(
+            &declarations.responses,
+            media,
+            failure_statuses,
+            &self.store.limits,
+        )
     }
     /// Prepare supported parameters, body and scoped credentials into a finite immutable request.
     /// Inspection remains usable when preparation returns a located refusal.
@@ -2186,6 +2243,13 @@ impl Operation {
             .contextual(DiagnosticContext::PreparedRequest));
         }
         let mut headers = input.headers.clone();
+        if let Some(accept) = &declarations.accept
+            && !headers
+                .iter()
+                .any(|h| h.name().eq_ignore_ascii_case("accept"))
+        {
+            headers.push(accept.clone());
+        }
         let mut query: Vec<(String, String)> = vec![];
         let mut cookies: Vec<(String, String)> = vec![];
         let mut used = HashSet::new();
@@ -2345,7 +2409,7 @@ impl Operation {
             }
         }
         let (body, body_kind, media) = prepare_body(
-            &self.store.graph,
+            self,
             declarations.body.as_ref(),
             input,
             body,
@@ -3202,6 +3266,138 @@ pub(crate) fn parse_media(s: &str, ranges: bool) -> Result<Media, Diagnostic> {
         json,
     })
 }
+pub(crate) fn ignored_media(
+    node: &Value,
+    work: &mut DescriptorWork<'_>,
+) -> Result<Vec<(String, Code)>, Diagnostic> {
+    let mut ignored = Vec::new();
+    if let Some(content) = node.get("content")
+        && let Some(entries) = content.members()
+    {
+        for (key, v) in entries {
+            if let Err(e) = parse_media(key, true) {
+                work.entry(&v)?;
+                ignored.push((work.text(&v, key)?, e.code()));
+            }
+        }
+    }
+    Ok(ignored)
+}
+fn accept_header(
+    responses: &[(String, Value)],
+    selected: Option<&str>,
+    failures: &[u16],
+    limits: &Limits,
+) -> Result<Option<Header>, Diagnostic> {
+    use std::collections::BTreeSet;
+    let selected = selected.map(|s| parse_media(s, false)).transpose()?;
+    let mut ranges = BTreeSet::new();
+    let mut matched = false;
+    let mut success_keys = false;
+    let mut success_range = false;
+    let mut bytes = 0usize;
+    let status_key = |status: u16| {
+        let exact = status.to_string();
+        let range = format!("{}XX", status / 100);
+        [exact.as_str(), range.as_str(), "default"]
+            .into_iter()
+            .find_map(|k| {
+                responses
+                    .iter()
+                    .find(|(s, _)| s == k)
+                    .map(|(s, _)| s.as_str())
+            })
+    };
+    for (status, response) in responses {
+        let Some(content) = response.get("content") else {
+            continue;
+        };
+        let success = status.starts_with('2');
+        let covers_success = success
+            || selected.is_some()
+                && status == "default"
+                && (200..300).any(|n| status_key(n) == Some("default"));
+        let include = selected.is_none()
+            || failures
+                .iter()
+                .any(|n| status_key(*n) == Some(status.as_str()));
+        for (name, _) in content
+            .members()
+            .ok_or_else(|| content.error(Code::InvalidDeclaration))?
+        {
+            success_keys |= success;
+            let Ok(mut range) = parse_media(name, true) else {
+                continue;
+            };
+            success_range |= success;
+            if range.parameters.contains_key("q") {
+                return Err(content.error(Code::InvalidMedia));
+            }
+            if covers_success && let Some(media) = &selected {
+                let params = std::mem::take(&mut range.parameters);
+                matched |= media_matches(&range, media).is_some()
+                    && params.iter().all(|(k, v)| {
+                        media.parameters.get(k).is_none_or(|s| {
+                            if k == "charset" {
+                                v.eq_ignore_ascii_case(s)
+                            } else {
+                                s == v
+                            }
+                        })
+                    });
+                range.parameters = params;
+            }
+            if include && ranges.insert(range.canonical()) {
+                bytes = bytes.saturating_add(name.len() + 2);
+                if bytes > limits.document_bytes {
+                    return Err(content.locate(Diagnostic::limited(
+                        LimitKind::InputBytes,
+                        limits.document_bytes,
+                        bytes,
+                    )));
+                }
+            }
+        }
+    }
+    if let Some(media) = selected {
+        if !matched || media.parameters.contains_key("q") {
+            return Err(Diagnostic::new(Code::InvalidMedia));
+        }
+        ranges.insert(media.canonical());
+    } else if success_keys && !success_range {
+        return Ok(None);
+    }
+    Ok((!ranges.is_empty())
+        .then(|| Header::new("Accept", ranges.into_iter().collect::<Vec<_>>().join(", "))))
+}
+impl Media {
+    fn canonical(&self) -> String {
+        let mut text = self.essence.clone();
+        for (name, value) in &self.parameters {
+            text.push_str("; ");
+            text.push_str(name);
+            text.push('=');
+            let value = if name == "charset" {
+                value.to_ascii_lowercase()
+            } else {
+                value.clone()
+            };
+            if !value.is_empty() && value.bytes().all(token) {
+                text.push_str(&value)
+            } else {
+                text.push('"');
+                for c in value.chars() {
+                    if matches!(c, '"' | '\\') {
+                        text.push('\\');
+                    }
+                    text.push(c);
+                }
+                text.push('"');
+            }
+        }
+        text
+    }
+}
 pub(crate) fn media_type(s: &str) -> Result<(String, bool), Diagnostic> {
     let m = parse_media(s, false)?;
     Ok((m.essence, m.json))
@@ -3253,7 +3449,7 @@ fn cookie_value(value: &[u8]) -> bool {
 }
 type BodyEncoding = (Option<Arc<[u8]>>, &'static str, Option<String>);
 fn prepare_body(
-    graph: &crate::graph::Graph,
+    operation: &Operation,
     decl: Option<&BodyDeclaration>,
     input: &Input,
     body: AdmittedBody<'_>,
@@ -3284,6 +3480,24 @@ fn prepare_body(
                 representation.authored.clone(),
             ));
         }
+    }
+    let completed = if media.is_empty()
+        && let Some(selected) = input.selection.media.as_deref()
+    {
+        operation.complete_media(
+            decl,
+            selected,
+            &mut DescriptorWork::with_cancellation(limits, cancellation),
+        )?
+    } else {
+        None
+    };
+    if let Some(m) = &completed {
+        media.push((
+            m.media_type.clone(),
+            parse_media(&m.media_type, false)?,
+            m.authored.clone(),
+        ));
     }
     let content = source;
     let selected = if decl.media_unrestricted {
@@ -3355,6 +3569,7 @@ fn prepare_body(
         let representation = decl
             .media
             .iter()
+            .chain(completed.as_ref())
             .filter_map(|m| {
                 parse_media(&m.media_type, true)
                     .ok()
@@ -3364,7 +3579,7 @@ fn prepare_body(
             .map(|(_, m)| m)
             .ok_or_else(|| source.error(Code::UnsupportedMedia))?;
         let (bytes, media) = crate::form::encode(
-            graph,
+            &operation.store.graph,
             form,
             representation,
             &selected,
