@@ -75,3 +75,5 @@ Unpublished qualification crates may pin a tool's version, as the bridge does
 for the `wasm-bindgen` CLI.
 
 When a path template expands to a concrete path for the same method and server, request preparation returns `InvalidDestination`. Its `ConcretePath` reason identifies both declared Paths keys.
+
+Two embedded schemas can claim the same normalized identifier. Resolving that identifier or a fragment under it returns `IdentityCollision` with both declaration positions. Other schema references in the document remain usable.

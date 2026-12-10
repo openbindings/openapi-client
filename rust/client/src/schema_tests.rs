@@ -593,9 +593,16 @@ fn anonymous_schema_names_are_scoped_to_the_owning_resource() {
 #[test]
 fn colliding_private_ids_report_the_two_authored_pointers() {
     let doc = json!({"openapi": "3.1.2", "paths": {}, "components": {"schemas": {
-        "A": {"$id": "nested/../tile.json"}, "B": {"$id": "tile.json"}
+        "A": {"$id": "nested/../tile.json"}, "B": {"$id": "tile.json"}, "C": {"$ref":"tile.json"}, "D":{"type":"integer"}
     }}});
-    let error = Document::parse(doc.to_string(), None, Limits::default()).unwrap_err();
+    let doc = Document::parse(doc.to_string(), None, Limits::default()).unwrap();
+    assert_eq!(
+        run_fact(&doc, &selected(&doc, "/components/schemas/D"), "Types")["value"],
+        json!(["integer"])
+    );
+    let error = schema_edge(&selected(&doc, "/components/schemas/C"))
+        .resolve_static()
+        .unwrap_err();
     assert_eq!(error.code(), Code::IdentityCollision);
     assert_eq!(error.location().unwrap().pointer, "/components/schemas/B");
     let Some(DiagnosticReason::IdentityCollision { previous }) = error.reason() else {
@@ -1379,7 +1386,9 @@ fn cancellation_inside_indexing_and_fact_work_never_publishes_partial_state() {
 }
 #[test]
 fn conflicting_schema_identities_refuse_without_modifying_previous_snapshot() {
-    let first = schema_doc(json!({"$id":"https://schemas.example/conflict","type":"string"}));
+    let first = schema_doc(
+        json!({"$id":"https://schemas.example/conflict","type":"string","$defs":{"use":{"$ref":"https://schemas.example/conflict"}}}),
+    );
     let mut builder = DocumentBuilder::from_document(&first);
     builder
         .add(ResourceInput::anonymous(Arc::<[u8]>::from(
@@ -1389,7 +1398,10 @@ fn conflicting_schema_identities_refuse_without_modifying_previous_snapshot() {
             .unwrap(),
         )))
         .unwrap();
-    let error = builder.build(first.entry_resource().id()).unwrap_err();
+    let combined = builder.build(first.entry_resource().id()).unwrap();
+    let error = schema_edge(&selected(&combined, "/$defs/use"))
+        .resolve_static()
+        .unwrap_err();
     assert_eq!(error.code(), Code::IdentityCollision);
     assert_eq!(
         run_fact(&first, &selected(&first, ""), "Types")["value"],

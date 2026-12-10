@@ -1682,12 +1682,16 @@ impl Graph {
         let uri = resolve_scoped(reference, base).map_err(|e| source.locate(e))?;
         let fragment = decode_fragment(uri.text.split_once('#').map_or("", |(_, f)| f), source)?;
         let normalized = identity_key(&uri.text)?;
-        let exact = self.indexed_identity(uri.private, &normalized);
+        let lookup = |id: &str| -> Result<_, Diagnostic> {
+            self.schemas.check_identity(self, uri.private, id)?;
+            Ok(self.indexed_identity(uri.private, id))
+        };
+        let exact = lookup(&normalized)?;
         // Normalization preserves delimiters and does not decode `%23`. Reuse
         // its fragment-free prefix; empty query and fragment remain distinct.
         let root = match normalized.split_once('#') {
             None => exact,
-            Some((root_key, _)) => self.indexed_identity(uri.private, root_key),
+            Some((root_key, _)) => lookup(root_key)?,
         };
         Ok(Address {
             root,

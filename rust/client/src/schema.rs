@@ -374,11 +374,15 @@ struct Node {
 pub(crate) struct SchemaIndex {
     state: Option<Box<SchemaState>>,
 }
+struct IdentityClaim {
+    first: NodeKey,
+    other: Option<NodeKey>,
+}
 #[derive(Default)]
 struct SchemaState {
     nodes: HashMap<NodeKey, Node>,
     scopes: Vec<Scope>,
-    identities: HashMap<Option<ResourceId>, HashMap<String, NodeKey>>,
+    identities: HashMap<Option<ResourceId>, HashMap<String, IdentityClaim>>,
     anchors: HashMap<NodeKey, HashMap<String, (NodeKey, bool)>>,
     roots: HashSet<NodeKey>,
     inferred: HashMap<NodeKey, (Arc<SchemaProfile>, NodeKey)>,
@@ -402,12 +406,29 @@ impl SchemaIndex {
         private: Option<ResourceId>,
         normalized: &str,
     ) -> Option<NodeKey> {
+        self.claim(private, normalized).map(|claim| claim.first)
+    }
+    fn claim(&self, private: Option<ResourceId>, normalized: &str) -> Option<&IdentityClaim> {
         self.state
             .as_ref()?
             .identities
             .get(&private)?
             .get(normalized)
-            .copied()
+    }
+    pub(crate) fn check_identity(
+        &self,
+        graph: &Graph,
+        private: Option<ResourceId>,
+        normalized: &str,
+    ) -> Result<(), Diagnostic> {
+        if let Some(claim) = self.claim(private, normalized)
+            && let Some(other) = claim.other
+        {
+            return Err(graph
+                .value(other)
+                .locate(Diagnostic::identity_collision(&graph.value(claim.first))));
+        }
+        Ok(())
     }
     #[cfg(test)]
     pub(crate) fn identity_keys(&self) -> impl Iterator<Item = &String> {
@@ -478,6 +499,18 @@ impl SchemaIndex {
     }
     fn identity(graph: &mut Graph, uri: ScopedUri<&str>, value: &Value) -> Result<(), Diagnostic> {
         let identity = identity_key(uri.text).map_err(|e| value.locate(e))?;
+        if let Some(claim) = graph
+            .schemas
+            .state
+            .as_mut()
+            .and_then(|state| state.identities.get_mut(&uri.private))
+            .and_then(|claims| claims.get_mut(&identity))
+        {
+            if claim.first != key(value) {
+                claim.other.get_or_insert(key(value));
+            }
+            return Ok(());
+        }
         let previous = graph.indexed_identity(uri.private, &identity);
         if let Some(previous) = previous {
             if previous != key(value) {
@@ -492,7 +525,13 @@ impl SchemaIndex {
             .identities
             .entry(uri.private)
             .or_default()
-            .insert(identity, key(value));
+            .insert(
+                identity,
+                IdentityClaim {
+                    first: key(value),
+                    other: None,
+                },
+            );
         Ok(())
     }
     pub(crate) fn build(
