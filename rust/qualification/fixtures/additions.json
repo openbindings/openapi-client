@@ -759,9 +759,9 @@
       "group": "P06",
       "action": "prepare",
       "document": "{\"openapi\":\"3.1.2\",\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"requestBody\":{\"content\":{\"text/plain\":{},\"application/xml\":{}}}}}}}",
-      "authority": "OpenAPI 3.1.2 Request Body Object and client content selection policy CP27",
+      "authority": "OpenAPI 3.1.2 Request Body Object and client body-compatible election policy P05",
       "expected": {
-        "error": "AmbiguousSelection"
+        "error": "UnsupportedMedia"
       },
       "body": {
         "json": "{}"
@@ -772,15 +772,9 @@
       "group": "P06",
       "action": "prepare",
       "document": "{\"openapi\":\"3.1.2\",\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"requestBody\":{\"content\":{\"application/json\":{},\"text/plain\":{}}}}}}}",
-      "authority": "OpenAPI 3.1.2 Request Body Object and client content selection policy CP27",
+      "authority": "OpenAPI 3.1.2 Request Body Object and client body-compatible election policy P05",
       "expected": {
-        "body_hex": "7b7d",
-        "headers": [
-          [
-            "Content-Type",
-            "application/json"
-          ]
-        ]
+        "error": "AmbiguousSelection"
       },
       "body": {
         "raw_hex": "7b7d"

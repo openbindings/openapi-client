@@ -274,3 +274,40 @@ fn a_concrete_part_type_can_add_a_charset() {
             .contains("text/plain; charset=utf-8")
     );
 }
+
+#[test]
+fn an_unreadable_shape_leaves_the_format_open() {
+    let op = operation(
+        "/",
+        json!({"parameters":[{"name":"q","in":"query","schema":{"type":"object","properties":false}}]}),
+    );
+    assert_eq!(
+        op.parameters().unwrap()[0].array_formats.need,
+        dynamic_openapi_client::ArrayFormatNeed::Optional
+    );
+    assert_eq!(
+        op.request()
+            .parameter(Query, "q", &"ok")
+            .prepare()
+            .unwrap()
+            .target(),
+        "https://api.example/?q=ok"
+    );
+}
+
+#[test]
+fn generated_accept_skips_weighted_ranges() {
+    let op = operation(
+        "/",
+        json!({"responses":{"200":{"description":"ok","content":{"application/xml;q=0.5":{}, "text/plain":{}}}}}),
+    );
+    let p = op.request().prepare().unwrap();
+    assert_eq!(
+        p.headers()
+            .iter()
+            .find(|h| h.name() == "Accept")
+            .unwrap()
+            .value(),
+        b"text/plain"
+    );
+}

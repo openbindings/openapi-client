@@ -493,6 +493,10 @@ impl SecurityAlternative {
     }
 }
 
+pub(crate) fn sort_names(names: &mut [String]) {
+    names.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+}
+
 fn field_identity(location: ParameterLocation, name: &str) -> (ParameterLocation, String) {
     (
         location,
@@ -2271,9 +2275,10 @@ impl Operation {
             && let Some(security) = self.inspect().security
         {
             let root = self.store.json.root();
-            let mut fields: HashMap<_, _> = parameters
-                .iter_mut()
-                .filter(|p| {
+            let fields: FieldIndex = parameters
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
                     p.unsupported.is_none()
                         && matches!(
                             p.location,
@@ -2282,7 +2287,7 @@ impl Operation {
                                 | ParameterLocation::Header
                         )
                 })
-                .map(|p| (field_identity(p.location, &p.name), p))
+                .map(|(i, p)| (field_identity(p.location, &p.name), i))
                 .collect();
             let mut seen = HashSet::new();
             for choice in security.elements().into_iter().flatten() {
@@ -2320,15 +2325,14 @@ impl Operation {
                         && let Some(key) = scheme.get("name")
                         && let Some(key) = key.as_str()
                         && cookie_name(key)
-                        && let Some(p) = fields.get_mut(&field_identity(location, key))
+                        && let Some(&i) = fields.get(&field_identity(location, key))
                     {
-                        p.api_keys.push(work.text(&scheme, name)?);
+                        parameters[i].api_keys.push(work.text(&scheme, name)?);
                     }
                 }
             }
-            for p in fields.into_values() {
-                p.api_keys
-                    .sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            for p in &mut parameters {
+                sort_names(&mut p.api_keys);
             }
         }
         Ok(parameters)
@@ -2498,7 +2502,16 @@ impl Operation {
             |e: Diagnostic| e.election(SelectionKind::Security, input.selection.security, None);
         let election = elect_security(&root, desc.security.as_ref(), input.selection.security);
         let alternative = election.as_ref().ok().and_then(Option::as_ref);
-        let mut shared = SharedKeys::new();
+        let mut shared = FieldIndex::new();
+        let mut keys = Vec::new();
+        let mut record = |p: &Parameter, scheme: &str, origins, carrier| {
+            shared.insert(field_identity(p.location, &p.name), keys.len());
+            keys.push(AppliedCredential {
+                scheme: scheme.into(),
+                origins,
+                carrier,
+            });
+        };
         let mut origin = None;
         let mut path = compiled.path.clone();
         if path.len() > limits.target_bytes {
@@ -2585,13 +2598,11 @@ impl Operation {
                     return Err(p.node.error(Code::InvalidSelection));
                 }
                 if let Some(name) = key_name {
-                    shared.insert(
-                        field_identity(p.location, &p.name),
-                        AppliedCredential {
-                            scheme: name.clone(),
-                            origins: vec![key_origin.into()],
-                            carrier: Carrier::Query { pairs: Vec::new() },
-                        },
+                    record(
+                        p,
+                        name,
+                        vec![key_origin.into()],
+                        Carrier::Query { pairs: Vec::new() },
                     );
                 }
                 continue;
@@ -2753,14 +2764,7 @@ impl Operation {
                 if let Some(carrier) = carrier {
                     let (scheme, origins) =
                         grant.unwrap_or_else(|| (name, vec![key_origin.into()]));
-                    shared.insert(
-                        field_identity(p.location, &p.name),
-                        AppliedCredential {
-                            scheme: scheme.into(),
-                            origins,
-                            carrier,
-                        },
-                    );
+                    record(p, scheme, origins, carrier);
                 }
             }
             let in_query = !compiled.query.is_empty()
@@ -2851,8 +2855,8 @@ impl Operation {
                 |i, pair| {
                     let p = &compiled.parameters[i];
                     if !p.api_keys.is_empty()
-                        && let Some(key) = shared.get_mut(&field_identity(p.location, &p.name))
-                        && let Carrier::Query { pairs } = &mut key.carrier
+                        && let Some(&index) = shared.get(&field_identity(p.location, &p.name))
+                        && let Carrier::Query { pairs } = &mut keys[index].carrier
                     {
                         pairs.push(pair.clone());
                     }
@@ -2865,8 +2869,8 @@ impl Operation {
             } {
                 if let Some(name) = decode_query(n)
                     && compiled.fixed_names.contains(&name)
-                    && let Some(key) = shared.get_mut(&(ParameterLocation::Query, name.clone()))
-                    && let Carrier::Query { pairs } = &mut key.carrier
+                    && let Some(&index) = shared.get(&(ParameterLocation::Query, name))
+                    && let Carrier::Query { pairs } = &mut keys[index].carrier
                 {
                     pairs.push((n.clone(), v.clone()));
                 }
@@ -2996,10 +3000,7 @@ impl Operation {
             &limits,
         )
         .map_err(security)?;
-        if !shared.is_empty() {
-            applied.extend(shared.into_values());
-            applied.sort_unstable_by(|a, b| a.scheme.encode_utf16().cmp(b.scheme.encode_utf16()));
-        }
+        applied.append(&mut keys);
         if !cookies.is_empty() {
             if headers
                 .iter()
@@ -3102,7 +3103,8 @@ impl Operation {
             h.validate()?;
         }
         // Each applied credential is in the request: its field or pair was written above.
-        let credential_schemes = applied.iter().map(|c| c.scheme.clone()).collect();
+        let mut credential_schemes: Vec<_> = applied.iter().map(|c| c.scheme.clone()).collect();
+        sort_names(&mut credential_schemes);
         Ok(PreparedRequest {
             operation: self.clone(),
             compiled,
@@ -4174,7 +4176,7 @@ fn prepare_body(
     Ok((Some(bytes), kind, Some(selected)))
 }
 type FieldIdentity = (ParameterLocation, String);
-type SharedKeys = HashMap<FieldIdentity, AppliedCredential>;
+type FieldIndex = HashMap<FieldIdentity, usize>;
 
 type HeldCredential<'a> = (&'a str, &'a Credential, Vec<String>);
 fn held_credential<'a>(
@@ -4212,7 +4214,7 @@ fn held_credential<'a>(
     Ok(Some((name, credential, origins)))
 }
 struct SecurityFields<'a> {
-    shared: &'a SharedKeys,
+    shared: &'a FieldIndex,
     whole_query: bool,
     headers: &'a mut Vec<Header>,
     query: &'a mut Vec<(String, String)>,
