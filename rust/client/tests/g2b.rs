@@ -191,7 +191,7 @@ fn literal_selected_fact_refusals_are_precise() {
         (
             "composition",
             Code::UnsupportedSchema,
-            SchemaReason::Composition,
+            SchemaReason::ConflictingFacts,
         ),
         (
             "dynamic",
@@ -235,14 +235,16 @@ fn literal_selected_fact_refusals_are_precise() {
             .content_encoding
             .is_some()
     );
-    assert!(matches!(
+    assert_eq!(
         op.request()
-            .form_fields([FormField::value("p", &"x", Limits::default()).unwrap()])
+            .form_fields([FormField::value("p", "x", Limits::default()).unwrap()])
             .prepare()
-            .unwrap_err()
-            .reason(),
-        Some(DiagnosticReason::Form(FormReason::UnsupportedCoding))
-    ));
+            .unwrap()
+            .body()
+            .unwrap()
+            .as_ref(),
+        b"p=x"
+    );
 }
 #[test]
 fn required_hints_and_partial_inventory_are_not_validation() {

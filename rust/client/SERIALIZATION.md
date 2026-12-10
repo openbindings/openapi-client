@@ -12,13 +12,19 @@ The implemented style profile is:
 | --- | --- |
 | Path | `simple`, `label`, `matrix`: scalars, scalar arrays and flat objects |
 | Header | `simple`: scalars, scalar arrays and flat objects |
-| Query | `form`, flat `deepObject`, and `spaceDelimited`/`pipeDelimited` arrays or flat objects |
+| Query | `form`, `deepObject`, and `spaceDelimited`/`pipeDelimited` arrays or flat objects |
 | Cookie | `form` with the edition's applicable flag rules; names unchanged |
-| Named forms | `form`, flat `deepObject`, and `spaceDelimited`/`pipeDelimited`, subject to edition applicability |
+| Named forms | `form`, `deepObject`, and `spaceDelimited`/`pipeDelimited`, subject to edition applicability |
 
-Flat `deepObject` requires scalar members. It requires `explode: true` under the
-3.0/3.1 clarification profiles; 3.2 ignores that flag. Space/pipe styles require
-`explode: false` (the default); scalar inputs and nested members refuse.
+`deepObject` always expands its members. A scalar uses the parameter name.
+For nested query or form data, `RequestBuilder::array_format` (immediately after the query input) and
+`FormField::array_format` accept `ArrayFormat::{Brackets, Indices, Repeat, Comma}`.
+Brackets and indices preserve nested records. Repeat and comma require scalar items.
+The field name follows the selected style, then each nested object member adds
+`[key]`. Object members are ordered by UTF-16 code units. Styled numbers use
+plain decimal notation. A nested null or empty collection with no representation refuses.
+OpenAPI 3.0 and 3.1 preserve repeated emitted names in order. OpenAPI 3.2 refuses
+a query, cookie or form name emitted by different fields.
 
 A style parameter value that is null, an empty array or an empty object is
 undefined ([RFC6570 §2.3](https://www.rfc-editor.org/rfc/rfc6570#section-2.3)),
@@ -31,10 +37,12 @@ refuses, since its member has no expansion. Empty form collections emit nothing.
 Completed path segments equal to `.` or `..` still refuse before dispatch. A content
 parameter's value is its representation, so JSON `null`, `[]` and `{}` are sent.
 
-Nested style values, 3.2 `cookie`/`querystring` styles and custom
-serialization conventions remain explicit unsupported capabilities. The pinned
-Stripe metadata objects are defined; its array-valued `expand` convention still
-needs a custom serialization policy.
+Read `Parameter::array_formats`, `BodyFieldDescription::array_formats` or
+`Operation::querystring_array_formats` to offer choices for the declared shapes.
+A fixed style refuses a choice. Otherwise a flat value uses its own style even
+when the caller selected a format for a nested value of the same field.
+`RequestBuilder::querystring_fields` supplies a complete OpenAPI 3.2 whole query.
+See [the serialization policies](../../docs/policies.md#cp27).
 
 ```rust
 use dynamic_openapi_client::*;
@@ -85,8 +93,7 @@ or the request refuses with `InvalidHeader`.
 `allowReserved` applies to query in 3.0/3.1 and additionally path and form-style
 cookies in 3.2. Our component-safe expansion preserves applicable reserved data
 and valid `%HH` triples, including hex case. Invalid percent signs become `%25`.
-It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and an active
-collection comma or matrix framing. Query and form names always remain logical
+It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and matrix framing. A comma that the active style would join as data and delimiter refuses. Query and form names always remain logical
 names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`. A
 generated name such as `meta[x]`
 participates in the same credential collision check as an authored name.

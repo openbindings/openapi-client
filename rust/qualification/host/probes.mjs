@@ -31,7 +31,7 @@ servers: [{url: '${base}'}]
 }
 export async function runHost(api,base,host,runId){
  const cases=[];const record=(name,facts,passed)=>cases.push({id:`${host}-${name}`,group:'P09',executed:true,passed,facts});
- const doc=(path='/echo')=>`{"openapi":"3.1.2","info":{"title":"host fixture","version":"1"},"servers":[{"url":"${base}"}],"paths":{"${path}":{"post":{"operationId":"echo","requestBody":{"content":{"application/json":{}}},"responses":{"200":{"description":"ok"}}}}},"x":9007199254740993}`;
+ const doc=(path='/echo',server=base)=>`{"openapi":"3.1.2","info":{"title":"host fixture","version":"1"},"servers":[{"url":"${server}"}],"paths":{"${path}":{"post":{"operationId":"echo","requestBody":{"content":{"application/json":{}}},"responses":{"200":{"description":"ok"}}}}},"x":9007199254740993}`;
  const payload='{"large":9007199254740993,"negative":-0,"fraction":0.12345678901234567890123456789}';
  let calls=0;
  const dispatch=async s=>{calls++;const q=JSON.parse(s);if(new URL(q.target).href!==q.target)throw Error('host target mismatch');const body=q.body_hex===null?undefined:Uint8Array.from(q.body_hex.match(/../g)||[],x=>parseInt(x,16));const r=await fetch(q.target,{method:q.method,headers:q.headers,body,credentials:'omit',redirect:'manual'});const opaque=r.type==='opaqueredirect'||r.status>=300&&r.status<400;const bytes=new Uint8Array(await r.arrayBuffer());if(bytes.length>q.response_limit)throw Error('fixture bound');return JSON.stringify({status:r.status,headers:[...r.headers],body_hex:[...bytes].map(b=>b.toString(16).padStart(2,'0')).join(''),opaque_redirect:opaque,provenance:'decoded',upload:'unknown'});};
@@ -41,7 +41,7 @@ export async function runHost(api,base,host,runId){
  record('exact-values-bytes',{exact,request_hex:req.body_hex,response_hex:out.raw_hex},exact==='9007199254740993'&&out.json_raw===payload&&req.body_hex===out.raw_hex);p.free();
  for(let i=0;i<100;i++){const d=new api.HostDocument(doc());const o=d.operation('echo');d.free();const r=o.prepare('{}');o.free();if(JSON.parse(r.inspect()).target!==base+'/echo')throw Error('owner lost');r.free();}
  record('retained-owner-dispose',{cycles:100,before,after:api.live_owners()},api.live_owners()===before);
- for(const [name,path,headers] of [['forbidden-header','/echo',[['Host','other.example']]],['encoded-dot-refusal','/%2e/echo',[]]]){const d=new api.HostDocument(doc(path));const o=d.operation('echo');const p=o.prepare(JSON.stringify({headers}));let n=0;const out=JSON.parse(await p.invoke(()=>{n++;throw Error('must not dispatch')}));record(name,{out,callback_count:n},out.error==='HostCapability'&&out.dispatch==='not_dispatched'&&n===0);p.free();o.free();d.free();}
+ for(const [name,server,headers] of [['forbidden-header',base,[['Host','other.example']]],['encoded-dot-refusal',base+'/%2e',[]]]){const d=new api.HostDocument(doc('/echo',server));const o=d.operation('echo');const p=o.prepare(JSON.stringify({headers}));let n=0;const out=JSON.parse(await p.invoke(()=>{n++;throw Error('must not dispatch')}));record(name,{out,callback_count:n},out.error==='HostCapability'&&out.dispatch==='not_dispatched'&&n===0);p.free();o.free();d.free();}
  const rd=new api.HostDocument(doc('/redirect'));const ro=rd.operation('echo');const rp=ro.prepare('{}');const redirected=JSON.parse(await rp.invoke(dispatch));record('manual-redirect-refusal',{out:redirected},redirected.error==='OpaqueRedirect');rp.free();ro.free();rd.free();
  // One consumer path executes both serializations of every supported edition.
  const compatibilityBefore=api.live_owners();

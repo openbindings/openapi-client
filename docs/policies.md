@@ -47,7 +47,7 @@ Evidence: [Selection and server implementation](../rust/client/src/prepare.rs) (
 
 ## P05
 
-Automatic request media election counts concrete declarations compatible with the supplied body. A JSON body is compatible with `application/json` and with any type whose subtype ends in `+json` ([RFC6839 §3.1](https://www.rfc-editor.org/rfc/rfc6839#section-3.1)). A unique compatible declaration is selected; ambiguous choices refuse. A media range requires a concrete choice.
+Automatic request media election counts concrete declarations compatible with the supplied body. A JSON body is compatible with `application/json` and with any type whose subtype ends in `+json` ([RFC6839 §3.1](https://www.rfc-editor.org/rfc/rfc6839#section-3.1)). Named forms use a unique multipart/form-data or URL-encoded declaration. Finished bytes require a settled concrete type and may carry an OpenAPI 3.2 sequential representation. JSON prefers application/json to text/json and can supply application/json for a sole matching range. Multiple remaining choices require an election.
 
 Configuration: Use builder `media(concrete_type)`. Selected media still must match the declaration and body representation.
 
@@ -73,7 +73,7 @@ Evidence: [Loading profile](../rust/client/LOADING.md), [exact parser](../rust/c
 
 ## P08
 
-OpenAPI reference resolution applies RFC 3986 literal-dot removal without general normalization. Completed operation path segments equal to `.` or `..` refuse, including segments composed from template and input bytes. The core preserves encoded dots in those paths. HTTP redirect targets follow [CP25](#cp25-explicit-redirect-step).
+OpenAPI reference resolution applies RFC 3986 literal-dot removal without general normalization. Completed operation path segments equal to `.` or `..` refuse, including segments composed from template and input bytes. The core preserves encoded dots in those paths. Client policy also refuses an empty path substitution and a substitution selecting a concrete sibling with the same server and method. HTTP redirect targets follow [CP25](#cp25-explicit-redirect-step).
 
 Configuration: Literal completed-segment refusal is fixed. `HostCapabilities::encoded_dot_segments` declares whether a supplied host preserves encoded segments. Native HTTP refuses any target its URL parser changes, including normalized encoded dots; this has no opt-out.
 
@@ -215,7 +215,7 @@ Evidence: [redirect step tests](../rust/client/tests/redirect_step.rs), [native 
 
 ## CP26: Query and cookie pair order
 
-Preparation writes query pairs, and cookie pairs, in effective parameter order, then the API keys of the elected security alternative. Effective parameter order is the Path Item's `parameters` in array order, with each one the Operation overrides replaced in place by the Operation's declaration, then the Operation's remaining parameters in array order. The order in which values are supplied to the builder does not matter. API keys follow in ascending order of security scheme name, compared byte by byte: a Security Requirement Object is a map, so its member order carries no meaning and does not change the request. OpenAPI fixes neither order.
+Preparation writes query pairs, and cookie pairs, in effective parameter order, then the API keys of the elected security alternative. Effective parameter order is the Path Item's `parameters` in array order, with each one the Operation overrides replaced in place by the Operation's declaration, then the Operation's remaining parameters in array order. The order in which values are supplied to the builder does not matter. API keys follow in ascending order of security scheme name, compared by UTF-16 code units: a Security Requirement Object is a map, so its member order carries no meaning and does not change the request. OpenAPI fixes neither order.
 
 Configuration: Fixed.
 
@@ -226,3 +226,17 @@ HTTP timeout and trust-root configuration is in the
 [native guide](../rust/reqwest/README.md); Browser/Worker representation and
 replay limits are in the [Fetch guide](../rust/fetch/README.md). A configurable
 deadline or admission bound does not waive a fidelity restriction.
+
+## CP27
+
+**Undefined styles.** For query and named forms, a caller may choose brackets, indices, repeat or comma when OpenAPI leaves a shape open. A scalar under `deepObject` uses the field name. An explicit or omitted `explode` has the same effect. Nested names preserve the style's starting name. Object keys follow UTF-16 order and numeric style data use exact plain decimal. A nested value with no representation refuses. Distinct fields can emit the same name in declaration order in 3.0 and 3.1. Edition 3.2 refuses that collision. A chosen format applies only to values whose style leaves the representation open. [OpenAPI serialization](https://spec.openapis.org/oas/v3.2.1.html#style-values) and [RFC 8785 §3.2.3](https://www.rfc-editor.org/rfc/rfc8785#section-3.2.3).
+
+**Paths keys.** Lookup uses the authored key. The wire target uses its escaped path and query, ending before the fragment. Literal query pairs supply matching parameters. Expressions consume their parameter at that position. A partly supplied pair refuses. A concrete path takes precedence for the same method at its server. Empty expansions, dot segments and backslashes refuse. [OpenAPI Paths Object](https://spec.openapis.org/oas/v3.2.1.html#paths-object) and [RFC 3986 §3](https://www.rfc-editor.org/rfc/rfc3986#section-3).
+
+**Content maps.** Malformed keys stay visible in inspection. A caller can complete a sole malformed request key with a concrete type. A caller's Accept keeps its place and bypasses automatic negotiation. Generated ranges are deduplicated and sorted. Entries containing a quality weight are skipped. Selected success media can be combined with ranges for specified failure statuses, using exact, class and default response precedence. [OpenAPI Responses Object](https://spec.openapis.org/oas/v3.1.2.html#responses-object) and [RFC 9110 §12.5.1](https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1).
+
+**Transfer codings.** A declared non-identity multipart coding sends the supplied encoded text and one transfer header. The identity codings `7bit`, `8bit` and `binary` send supplied bytes unchanged or decode a canonical Base64 string. A 3.0 byte field declares Base64. [OpenAPI Encoding Object](https://spec.openapis.org/oas/v3.1.2.html#encoding-object), [RFC 2045 §6](https://www.rfc-editor.org/rfc/rfc2045#section-6) and [RFC 7578 §4.7](https://www.rfc-editor.org/rfc/rfc7578#section-4.7).
+
+**URL-encoded field media.** A concrete list with one wire representation needs no election. A range or a list with different representations takes an explicit choice. [OpenAPI Encoding Object](https://spec.openapis.org/oas/v3.1.2.html#encoding-object).
+
+**Shared credentials.** Within one alternative, matching credential forms and fields take one value. Header names compare case-insensitively. Only credentials granted for the destination participate. A parameter and an API key with the same location and name share a field. The parameter's supplied value or literal query pair takes precedence. A credential can supply a required parameter, including one outside the selected alternative, or an optional parameter needed for that alternative. Equal supplied values retain the intersection of their origin grants. Conflicts name the schemes. [OpenAPI Security Requirement Object](https://spec.openapis.org/oas/v3.1.2.html#security-requirement-object).

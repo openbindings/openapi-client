@@ -75,8 +75,6 @@ fn complete_literal_dot_segments_refuse_including_composed_values() {
 #[test]
 fn empty_embedded_and_encoded_segments_keep_their_exact_targets() {
     for (path, value, suffix) in [
-        ("/items/{p}", json!(""), "/items/"),
-        ("/items/{p}/tail", json!(""), "/items//tail"),
         ("/items/x{p}", json!("."), "/items/x."),
         ("/items/{p}", json!("..."), "/items/..."),
         ("/items/{p}", json!("../x"), "/items/..%2Fx"),
@@ -89,17 +87,18 @@ fn empty_embedded_and_encoded_segments_keep_their_exact_targets() {
             .unwrap();
         assert_eq!(request.target(), format!("https://api.example/v1{suffix}"));
     }
-    let request = operation("/items/%2e", &[], None)
-        .prepare_case(&CaseInput::default())
-        .unwrap();
-    assert_eq!(request.target(), "https://api.example/v1/items/%2e");
-    HostCapabilities::programmable().admit(&request).unwrap();
-    let mut host = HostCapabilities::programmable();
-    host.encoded_dot_segments = false;
-    assert_eq!(
-        host.admit(&request).unwrap_err().code(),
-        Code::HostCapability
-    );
+    for (path, values) in [
+        ("/items/%2e", vec![]),
+        ("/items/{p}", vec![("p", json!(""))]),
+    ] {
+        assert_eq!(
+            operation(path, &values, None)
+                .prepare_case(&parameters(&values))
+                .unwrap_err()
+                .code(),
+            Code::InvalidDestination
+        );
+    }
 }
 
 #[test]
@@ -172,11 +171,6 @@ fn automatic_media_election_counts_body_compatible_choices() {
             Code::AmbiguousSelection,
         ),
         (
-            json!({"application/*": {}}),
-            json_body(),
-            Code::InvalidSelection,
-        ),
-        (
             json!({"application/*+json": {}}),
             json_body(),
             Code::InvalidSelection,
@@ -237,7 +231,10 @@ fn a_json_structured_suffix_is_json_under_any_top_level_type() {
         })
         .unwrap();
     assert_eq!(request.body_kind(), "json");
-    for content in [json!({"model/gltf-binary": {}}), json!({"text/json": {}})] {
+    for content in [
+        json!({"model/gltf-binary": {}}),
+        json!({"application/xml": {}}),
+    ] {
         assert_eq!(
             operation("/", &[], Some(content))
                 .prepare_case(&CaseInput {

@@ -219,6 +219,7 @@ pub(crate) struct Store {
     path_conflicts: HashMap<String, Vec<PathItemConflict>>,
     incomplete_paths: HashSet<String>,
     pub path_order: Vec<String>,
+    pub concrete_paths: OnceLock<HashMap<String, Vec<usize>>>,
     pub cached: AtomicUsize,
 }
 /// Immutable OpenAPI document with stable owned operation handles.
@@ -365,6 +366,7 @@ impl Document {
             path_conflicts: HashMap::new(),
             incomplete_paths: HashSet::new(),
             path_order: vec![],
+            concrete_paths: OnceLock::new(),
             cached: AtomicUsize::new(0),
         };
         if let Some(paths) = root.get("paths")
@@ -445,10 +447,8 @@ impl Document {
                                     for (token, operation) in additional {
                                         match Method::from_token(token) {
                                             Ok(method) => {
-                                                let error = (!matches!(
-                                                    method,
-                                                    Method::Extension(_)
-                                                ))
+                                                let error = (token == "CONNECT"
+                                                    || !matches!(method, Method::Extension(_)))
                                                 .then(|| operation.error(Code::InvalidDeclaration));
                                                 admit(method, operation, error)?;
                                             }

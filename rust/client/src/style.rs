@@ -19,6 +19,7 @@ pub(crate) struct Config {
     pub style: Style,
     pub explode: bool,
     pub reserved: bool,
+    pub multipart: bool,
 }
 impl Config {
     pub fn protected(self, value: &Value) -> Protection {
@@ -63,6 +64,7 @@ pub(crate) enum Atom<'a> {
     Separator(&'static [u8]),
     Delimiter(&'static [u8]),
 }
+pub(crate) type Emit<'a> = dyn FnMut(Event<'_>) -> Result<(), Diagnostic> + 'a;
 pub(crate) enum Event<'a> {
     Check,
     Begin(Name<'a>),
@@ -91,7 +93,7 @@ pub(crate) fn walk(
     name: &str,
     cfg: Config,
     source: &Value,
-    mut emit: impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
+    emit: &mut Emit<'_>,
 ) -> Result<(), Diagnostic> {
     emit(Event::Check)?;
     if cfg.style == Style::DeepObject {
@@ -106,15 +108,17 @@ pub(crate) fn walk(
                     .reasoned(DiagnosticReason::AmbiguousStyleDelimiter));
             }
         }
-        if v.kind() != ValueKind::Object {
-            return Err(v
-                .error(Code::UnsupportedValue)
-                .reasoned(DiagnosticReason::UnsupportedStyleValue));
-        }
     }
     let delimiter = match cfg.style {
         Style::SpaceDelimited => Some(b' '),
         Style::PipeDelimited => Some(b'|'),
+        Style::Form
+            if cfg.multipart
+                && !cfg.explode
+                && matches!(v.kind(), ValueKind::Object | ValueKind::Array) =>
+        {
+            Some(b',')
+        }
         _ => None,
     };
     if delimiter.is_some() {
@@ -150,7 +154,7 @@ pub(crate) fn walk(
             for (i, value) in v.elements().unwrap().enumerate() {
                 bytes(&value)?;
                 if let Some(delimiter) = delimiter {
-                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, &mut emit)?;
+                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, emit)?;
                 }
                 if expanded {
                     emit(Event::Begin(Name::Plain(name)))?;
@@ -164,11 +168,11 @@ pub(crate) fn walk(
             }
         }
         ValueKind::Object => {
-            for (i, (key, value)) in v.members().unwrap().enumerate() {
+            for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
                 bytes(&value)?;
                 if let Some(delimiter) = delimiter {
-                    check_delimiter(key.as_bytes(), delimiter, false, &value, &mut emit)?;
-                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, &mut emit)?;
+                    check_delimiter(key.as_bytes(), delimiter, false, &value, emit)?;
+                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, emit)?;
                 }
                 if cfg.style == Style::DeepObject {
                     for chunk in key.as_bytes().chunks(4096) {
@@ -218,7 +222,7 @@ fn check_delimiter(
     delimiter: u8,
     preserved_triplets: bool,
     value: &Value,
-    emit: &mut impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
+    emit: &mut Emit<'_>,
 ) -> Result<(), Diagnostic> {
     let encoded = match delimiter {
         b' ' => b"20",
@@ -244,12 +248,7 @@ fn check_delimiter(
     }
     Ok(())
 }
-fn walk_path(
-    v: &Value,
-    name: &str,
-    cfg: Config,
-    mut emit: impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
-) -> Result<(), Diagnostic> {
+fn walk_path(v: &Value, name: &str, cfg: Config, emit: &mut Emit<'_>) -> Result<(), Diagnostic> {
     let matrix = cfg.style == Style::Matrix;
     emit(Event::Begin(Name::Plain(name)))?;
     if !matrix {
@@ -267,7 +266,7 @@ fn walk_path(
             for (i, value) in v.elements().unwrap().enumerate() {
                 let data = bytes(&value)?;
                 if !matrix && cfg.explode {
-                    check_delimiter(data, b'.', false, &value, &mut emit)?;
+                    check_delimiter(data, b'.', false, &value, emit)?;
                 }
                 if matrix && cfg.explode {
                     emit(Event::Atom(Atom::Separator(b";")))?;
@@ -286,11 +285,11 @@ fn walk_path(
             }
         }
         ValueKind::Object => {
-            for (i, (key, value)) in v.members().unwrap().enumerate() {
+            for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
                 let data = bytes(&value)?;
                 if !matrix && cfg.explode {
-                    check_delimiter(key.as_bytes(), b'.', false, &value, &mut emit)?;
-                    check_delimiter(data, b'.', false, &value, &mut emit)?;
+                    check_delimiter(key.as_bytes(), b'.', false, &value, emit)?;
+                    check_delimiter(data, b'.', false, &value, emit)?;
                 }
                 if matrix && cfg.explode {
                     emit(Event::Atom(Atom::Separator(b";")))?;
@@ -330,7 +329,7 @@ pub(crate) fn walk_content(
     value: &Value,
     name: &str,
     codec: ContentCodec,
-    mut emit: impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
+    emit: &mut Emit<'_>,
 ) -> Result<(), Diagnostic> {
     emit(Event::Check)?;
     let atom = match codec {
@@ -399,7 +398,7 @@ impl Escape {
 pub(crate) fn encode(
     bytes: &[u8],
     mode: Escape,
-    mut put: impl FnMut(&[u8]) -> Result<(), Diagnostic>,
+    put: &mut dyn FnMut(&[u8]) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
     if matches!(mode, Escape::Literal) {
         for chunk in bytes.chunks(4096) {
@@ -432,9 +431,9 @@ pub(crate) fn encode(
                 let blocked = if path {
                     b"/?#[]".contains(&b)
                 } else if cookie {
-                    b";,=".contains(&b)
+                    b";,".contains(&b)
                 } else {
-                    b"#[]&=+".contains(&b)
+                    b"#[]&=+'".contains(&b)
                 };
                 (
                     b.is_ascii_alphanumeric()
@@ -473,4 +472,75 @@ pub(crate) fn encode(
         put(&buf[..len])?;
     }
     Ok(())
+}
+
+/// A styled number is its exact decimal value. Check the expanded length before
+/// allocating zeros for an exponent supplied by the caller.
+pub(crate) fn decimal(v: &Value, limit: usize) -> Result<Option<String>, Diagnostic> {
+    if v.kind() != ValueKind::Number {
+        return Ok(None);
+    }
+    let raw = v.raw();
+    if !raw
+        .as_bytes()
+        .iter()
+        .any(|b| matches!(b, b'.' | b'e' | b'E'))
+        && raw != "-0"
+    {
+        return Ok(None);
+    }
+    let magnitude = raw.trim_start_matches('-');
+    let (coef, exp) = magnitude.split_once(['e', 'E']).unwrap_or((magnitude, "0"));
+    let digits = coef.replace('.', "");
+    let significand = digits.trim_start_matches('0').trim_end_matches('0');
+    if significand.is_empty() {
+        return Ok(Some("0".into()));
+    }
+    let too_long = || {
+        v.locate(Diagnostic::limited(
+            crate::diagnostics::LimitKind::InputBytes,
+            limit,
+            limit.saturating_add(1),
+        ))
+    };
+    let exp = exp.parse::<i64>().map_err(|_| too_long())?;
+    let point = (coef.find('.').unwrap_or(coef.len()) as i64)
+        .checked_sub((digits.len() - digits.trim_start_matches('0').len()) as i64)
+        .and_then(|n| n.checked_add(exp))
+        .ok_or_else(too_long)?;
+    let len = significand.len();
+    let sign = usize::from(raw.starts_with('-'));
+    let size = if point <= 0 {
+        len.saturating_add(2)
+            .saturating_add(usize::try_from(point.unsigned_abs()).unwrap_or(usize::MAX))
+    } else {
+        len.max(usize::try_from(point).unwrap_or(usize::MAX))
+            .saturating_add(usize::from((point as u64) < len as u64))
+    }
+    .saturating_add(sign);
+    if size > limit {
+        return Err(v.locate(Diagnostic::limited(
+            crate::diagnostics::LimitKind::InputBytes,
+            limit,
+            size,
+        )));
+    }
+    let mut out = String::with_capacity(size);
+    if sign != 0 {
+        out.push('-');
+    }
+    if point <= 0 {
+        out.push_str("0.");
+        out.extend(std::iter::repeat_n('0', point.unsigned_abs() as usize));
+        out.push_str(significand);
+    } else if (point as usize) < len {
+        let (left, right) = significand.split_at(point as usize);
+        out.push_str(left);
+        out.push('.');
+        out.push_str(right);
+    } else {
+        out.push_str(significand);
+        out.extend(std::iter::repeat_n('0', point as usize - len));
+    }
+    Ok(Some(out))
 }

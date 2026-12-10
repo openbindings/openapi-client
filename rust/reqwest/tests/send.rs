@@ -14,7 +14,7 @@ fn document() -> Document {
     // preparation. These tests never need a socket or an external service.
     Document::parse(
         r#"{
-        "openapi":"3.1.0", "servers":[{"url":"https://EXAMPLE.test"}],
+        "openapi":"3.1.0", "servers":[{"url":"https://example.test/%2e"}],
         "components":{"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}},
         "paths":{"/items/{id}":{"post":{"operationId":"create","security":[{"token":[]}],
           "parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
@@ -148,9 +148,9 @@ async fn a_default_server_or_base_url_applies_unless_the_request_elects_its_own(
     let doc = Document::parse(
         r#"{
         "openapi":"3.1.0",
-        "servers":[{"url":"https://EXAMPLE.test/a"},{"url":"https://EXAMPLE.test/b"}],
+        "servers":[{"url":"https://example.test/%2e/a"},{"url":"https://example.test/%2e/b"}],
         "paths":{"/items":{"get":{"operationId":"list"}},
-          "/one":{"get":{"operationId":"one","servers":[{"url":"https://EXAMPLE.test/c"}]}}}
+          "/one":{"get":{"operationId":"one","servers":[{"url":"https://example.test/%2e/c"}]}}}
     }"#,
         None,
         Limits::default(),
@@ -206,7 +206,7 @@ async fn a_default_server_or_base_url_applies_unless_the_request_elects_its_own(
     assert_eq!(
         code(
             elsewhere
-                .send(create().base_url("https://EXAMPLE.test"))
+                .send(create().base_url("https://example.test/%2e"))
                 .await
         ),
         Code::HostCapability
@@ -332,7 +332,7 @@ async fn send_keeps_the_selected_token_first_error_and_single_serialization() {
 // assignments, and a scoped bearer credential. These refuse before any I/O.
 fn ordering_document(document_bytes: usize) -> Document {
     let spec = serde_json::json!({
-        "openapi": "3.1.0", "servers": [{"url": "https://EXAMPLE.test"}],
+        "openapi": "3.1.0", "servers": [{"url": "https://example.test/%2e"}],
         "components": {"securitySchemes": {"token": {"type": "http", "scheme": "bearer"}}},
         "paths": {"/": {"post": {"operationId": "probe", "security": [{"token": []}],
             "requestBody": {"content": {"application/json": {"schema": {}}}}}}}

@@ -16,11 +16,11 @@ export async function runFetch(api, base, host, runId) {
       await observer.tick(5);
     }
   }
-  function start(id, kind, { limit = 4096, headers = [], query = {}, allow = true, cancelled = false, suffix = '' } = {}) {
+  function start(id, kind, { limit = 4096, headers = [], query = {}, allow = true, cancelled = false, suffix = '', server = base } = {}) {
     const path = `/fetch/${id}/${kind}${suffix}`;
     const document = {
       openapi: '3.1.2', info: { title: 'packaged Fetch consumer', version: '1' },
-      servers: [{ url: base }],
+      servers: [{ url: server }],
       paths: { [path]: { get: {
         operationId: 'probe', responses: { '200': { description: 'ok' } },
         parameters: Object.keys(query).map(name => ({ name, in: 'query', schema: { type: 'string' } })),
@@ -164,7 +164,7 @@ export async function runFetch(api, base, host, runId) {
       ['replay-default', { allow: false }, 'Replay'],
       ['forbidden-header', { headers: [['Host', 'other.example']] }, 'ForbiddenHeader'],
       ['duplicate-header', { headers: [['X-Probe', 'one'], ['x-probe', 'two']] }, 'ForbiddenHeader'],
-      ['encoded-dot', { suffix: '/%2e/child' }, 'EncodedDotSegment'],
+      ['encoded-dot', { server: base + '/%2e' }, 'EncodedDotSegment'],
     ]) {
       await probe(name, async ({ id, facts, check, before }) => {
         const call = start(id, 'echo', options);

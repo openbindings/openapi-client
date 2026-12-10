@@ -10,6 +10,14 @@ bodies. Missing credentials or unsupported security still refuse before dispatch
 no retry or replay is introduced. `raw_body(..)` remains the explicit finite escape
 hatch with existing media election and final header checks.
 
+A URL-encoded field with a list of concrete media types uses their common
+representation when all entries write the value alike. Use `Part::media_type`
+for a range or for alternatives with different representations. Multipart parts
+with a declared non-identity transfer coding carry the supplied text and one
+`Content-Transfer-Encoding` header. The identity codings `7bit`, `8bit` and
+`binary` send a `Part::bytes` payload unchanged. For a text value, supply canonical Base64.
+For example, `"dGVzdA=="` sends the four bytes of `test`.
+
 ## Edition interpretation
 
 The client applies the latest published clarification in each supported minor
@@ -25,16 +33,17 @@ internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
 - OAS 3.x keeps each media schema/encoding independently. With no applicable
   explicit style fields, content-based encoding uses declared/elected media or
   the edition's schema-driven defaults. `form` style supports scalar values,
-  flat objects and scalar arrays; `deepObject` supports flat scalar-member objects.
+  flat objects and scalar arrays. A caller can select an array convention for nested values.
+  A scalar under `deepObject` uses the field name.
   `spaceDelimited` and `pipeDelimited` support arrays and flat objects with
   `explode: false`, subject to the 3.2 outer-item rule below.
   Component-safe reserved expansion and the shared name/data rules are documented
   in [SERIALIZATION.md](SERIALIZATION.md). OAS 3.0 ignores multipart style/explode/
   allowReserved. OAS 3.1 applies multipart style without URI escaping. A part
-  serialized by style carries only its Content-Disposition: OAS ignores
+  serialized by style carries its Content-Disposition. OAS ignores
   `contentType` for it, and [RFC7578 §4.4](https://www.rfc-editor.org/rfc/rfc7578#section-4.4)
   reads a part without a Content-Type as `text/plain`, which is what
-  `describe_form_field` reports. A style serializes values, and OAS gives a file
+  `describe_form_field` reports. A declared transfer coding also contributes its transfer header. A style serializes values, and OAS gives a file
   none, so bytes with a filename for such a member refuse with `InvalidSelection`.
 - OAS 3.2 expands named array properties before applying encoding to each item,
   for both named form media. This differs from 3.1 `explode: false` on an array.
@@ -46,11 +55,11 @@ internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
   and filenames. Filenames are never paths to open.
 - Primitive default parts are text; object parts are JSON; binary/default octet
   parts accept finite bytes. OAS 3.0 binary/byte format affects default media;
-  OAS 3.1+ format strings do not transform payloads. JSON
+  OpenAPI 3.1.0 and 3.1.1 use octet parts for binary strings. JSON
   parts preserve the exact supplied token spelling, including numeric exponents.
   A `null` alternative (`type: ["string", "null"]`, or 3.0 `nullable: true`)
   decides nothing for a value that is sent: the other declared types choose the
-  default. Where no declared type decides it (no property schema, no `type`, or
+  default. A present OpenAPI 3.1 or 3.2 schema admitting every type selects octets. Where no declared type decides it (no property schema or
   types that disagree), the supplied value's JSON type is the only evidence and
   takes the table's row: an object is `application/json`; a string, number or
   boolean is `text/plain`; an array is one part per item, each by its own type,
@@ -77,8 +86,8 @@ value. If the matching combinations agree on a wire form, the client uses it.
 If they disagree, the located refusal lists the matching combinations and
 their representations. If none match, it lists the original alternatives.
 
-An empty collection emits no parts. A null with no selected media type emits
-no part. A null with a JSON representation is sent as JSON. These rules also
+An empty collection emits no parts. A null media-branch member or item without explicit part metadata emits
+no part. These rules also
 apply to composed forms.
 
 A root `not`, or `not` on a supplied member used to compare alternatives, can
@@ -159,7 +168,6 @@ plan structures, allocator overhead and RSS are separate measured resource domai
 ## Remaining capabilities
 
 Custom serialization conventions, schema branch/dynamic evaluation,
-content encodings such as base64,
 non-UTF-8 charsets, nested/positional multipart and streaming are explicit open
 capabilities. A declaration/refusal is not positive support for them. General
 multipart types need their own header/framing rules. The name-free Part/value

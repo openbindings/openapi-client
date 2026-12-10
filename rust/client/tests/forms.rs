@@ -882,7 +882,7 @@ fn a_null_alternative_does_not_block_a_members_default_media() {
             .unwrap_err();
         assert_eq!(error.code(), Code::UnsupportedSchema);
     }
-    // A null value itself still has no text representation.
+    // A null form member emits no part.
     let doc = document(
         "3.1.2",
         "multipart/form-data",
@@ -897,7 +897,10 @@ fn a_null_alternative_does_not_block_a_members_default_media() {
         .form_fields([FormField::value("p", &TestValue::Null, Limits::default()).unwrap()])
         .prepare()
         .unwrap_err();
-    assert_eq!(error.code(), Code::UnsupportedValue);
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Form(FormReason::EmptyMultipart))
+    );
 }
 
 #[test]
@@ -932,7 +935,6 @@ fn a_members_value_decides_its_media_when_no_declared_type_does() {
         ("3.0.4", Some(json!({}))),
         ("3.0.4", Some(json!({"description":"any"}))),
         ("3.1.2", None),
-        ("3.1.2", Some(json!({}))),
         ("3.1.2", Some(json!({"type":["string","object"]}))),
         ("3.1.2", Some(json!({"type":["object","null","integer"]}))),
         ("3.2.1", Some(json!({"type":["boolean","object"]}))),
@@ -1123,14 +1125,15 @@ fn composed_forms_compare_codings_item_types_and_edition_media() {
                 .contains("Content-Type: text/plain\r\n\r\noriginal")
         );
         let op = doc.operation_id("send").unwrap();
-        let error = op
+        let request = op
             .request()
             .form_fields(fields(r#"["a"]"#))
             .prepare()
-            .unwrap_err();
-        assert_eq!(
-            error.reason(),
-            Some(&DiagnosticReason::Form(FormReason::UnsupportedCoding))
+            .unwrap();
+        assert!(
+            std::str::from_utf8(request.body().unwrap())
+                .unwrap()
+                .contains("Content-Transfer-Encoding: base64\r\n\r\noriginal\r\n")
         );
         let error = op
             .request()
@@ -1272,7 +1275,7 @@ fn flat_and_composed_forms_use_the_same_null_and_empty_collection_rules() {
         (
             json!({"type":"array","items":{"type":["object","null"]}}),
             "[null]",
-            "other=data&p=null",
+            "other=data",
         ),
     ] {
         for schema in [

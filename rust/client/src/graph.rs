@@ -1805,10 +1805,12 @@ impl Graph {
             if current.kind() != ValueKind::Object {
                 return Err(current.error(wrong(&chain)));
             }
-            if !seen.insert(key(&current)) {
+            let reference = current.get("$ref");
+            if reference.is_some() && !seen.insert(key(&current)) {
                 return Err(current.error(Code::ReferenceCycle));
             }
-            if kind == ReferenceKind::PathItem {
+            // Conflicts require at least two Path Items in the reference chain.
+            if kind == ReferenceKind::PathItem && (reference.is_some() || !chain.is_empty()) {
                 for (name, value) in current.members().expect("object") {
                     if let Some(method) = path_item_method(name, edition) {
                         if !path_fields.insert(name.to_owned())
@@ -1821,6 +1823,19 @@ impl Graph {
                                 diagnostic: value.error(Code::AmbiguousReference),
                             });
                         }
+                    } else if edition == Edition::OpenApi32 && name == "additionalOperations" {
+                        if let Some(entries) = value.members() {
+                            for (token, declaration) in entries {
+                                if !path_fields.insert(format!("additionalOperations/{token}"))
+                                    && let Ok(method) = crate::inspect::Method::from_token(token)
+                                {
+                                    path_item_conflicts.push(PathItemConflict {
+                                        method,
+                                        diagnostic: declaration.error(Code::AmbiguousReference),
+                                    });
+                                }
+                            }
+                        }
                     } else if path_item_shared_field(name, edition)
                         && !path_fields.insert(name.to_owned())
                     {
@@ -1830,7 +1845,7 @@ impl Graph {
             }
             reserve_vec(&mut chain, limit.saturating_add(1));
             chain.push(current.clone());
-            let Some(reference) = current.get("$ref") else {
+            let Some(reference) = reference else {
                 break;
             };
             if edition == Edition::Swagger20
@@ -1905,9 +1920,7 @@ pub(crate) fn path_item_method(name: &str, edition: Edition) -> Option<crate::in
 // `summary` and `description` are left out: they change no request, and the
 // referring Path Item's text is the one reported.
 fn path_item_shared_field(name: &str, edition: Edition) -> bool {
-    name == "parameters"
-        || edition != Edition::Swagger20 && name == "servers"
-        || edition == Edition::OpenApi32 && name == "additionalOperations"
+    name == "parameters" || edition != Edition::Swagger20 && name == "servers"
 }
 fn enqueue(
     queue: &mut VecDeque<(Value, Context)>,

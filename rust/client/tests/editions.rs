@@ -484,7 +484,7 @@ fn query_and_additional_methods_remain_discoverable_and_case_sensitive() {
 #[test]
 fn unrelated_unsupported_parameter_does_not_disable_a_healthy_operation() {
     let doc = document(
-        &json!({"openapi":"3.2.1","paths":{"/healthy":{"get":{"operationId":"healthy"}},"/advanced":{"get":{"operationId":"advanced","parameters":[{"name":"whole","in":"querystring","content":{"application/x-www-form-urlencoded":{"schema":{}}}}]}}}}),
+        &json!({"openapi":"3.2.1","paths":{"/healthy":{"get":{"operationId":"healthy"}},"/advanced":{"get":{"operationId":"advanced","parameters":[{"name":"whole","in":"querystring","content":{"application/xml":{"schema":{}}}}]}}}}),
     );
     assert!(
         doc.operation_id("healthy")
@@ -500,7 +500,7 @@ fn unrelated_unsupported_parameter_does_not_disable_a_healthy_operation() {
             .prepare()
             .unwrap_err()
             .code(),
-        Code::UnsupportedParameter
+        Code::UnsupportedMedia
     );
     assert!(
         doc.operation_id("advanced")

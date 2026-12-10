@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod array_format;
+pub use array_format::{ArrayFormat, ArrayFormats};
 mod cancellation;
 mod deserialize;
 mod document;
@@ -13,6 +15,7 @@ mod error;
 #[doc = include_str!("../GRAPH.md")]
 pub mod graph;
 mod loading;
+mod paths_key;
 mod prepare;
 /// Owning schema inspection and reference access.
 #[doc = include_str!("../SCHEMAS.md")]

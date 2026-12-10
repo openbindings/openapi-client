@@ -79,7 +79,7 @@ fn primary_positions_survive_caller_scope_and_explicit_error_drop() {
     assert!(ordinary_error.context().is_some());
     assert_eq!(
         diagnostic.reason(),
-        Some(&DiagnosticReason::UnsupportedStyleValue)
+        Some(&DiagnosticReason::ArrayFormatRequired { field: "p".into() })
     );
     assert_eq!(
         diagnostic.source_context().unwrap().origin,

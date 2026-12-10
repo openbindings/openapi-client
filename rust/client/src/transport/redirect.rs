@@ -158,6 +158,7 @@ impl PreparedRequest {
             }
             credential_schemes.push(credential.scheme.clone());
         }
+        crate::prepare::sort_names(&mut credential_schemes);
         let (method, body, body_kind) = if without_content {
             (Method::Get, None, "absent")
         } else {

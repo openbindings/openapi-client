@@ -74,6 +74,7 @@ pub(crate) struct FactWork<'a> {
     limits: &'a Limits,
     cancellation: &'a Cancellation,
     used: usize,
+    hints: usize,
     required: HashMap<NodeKey, HashSet<String>>,
     traversal: Traversal,
 }
@@ -83,9 +84,18 @@ impl<'a> FactWork<'a> {
             limits,
             cancellation,
             used: 0,
+            hints: 0,
             required: HashMap::new(),
             traversal: Traversal::default(),
         }
+    }
+    /// Run an optional inspection under its own equal allowance, so a heavy field
+    /// cannot spend what the facts the caller needs depend on.
+    pub fn hint<T>(&mut self, inspect: impl FnOnce(&mut Self) -> T) -> T {
+        std::mem::swap(&mut self.used, &mut self.hints);
+        let result = inspect(self);
+        std::mem::swap(&mut self.used, &mut self.hints);
+        result
     }
     pub fn used(&self) -> usize {
         self.used

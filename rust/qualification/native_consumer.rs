@@ -1796,14 +1796,23 @@ async fn main() {
         let original = prepared.target().to_owned();
         let before = server.records().len();
         let outcome = execute(&client, &prepared).await;
-        assert_eq!(outcome.dispatch(), DispatchEvidence::NotDispatched);
-        assert_eq!(outcome.upload(), UploadState::NotStarted);
-        assert_eq!(outcome.error().unwrap().code(), Code::HostCapability);
-        assert!(outcome.status().is_none());
         assert_eq!(prepared.target(), original);
-        assert_eq!(before, server.records().len());
         safe_text(&format!("{outcome:?}"));
-        observations.push(json!({"case":"normalizing-target-refuses-before-io","variant":label,"code":"HostCapability"}));
+        if label == "encoded-dot" {
+            assert_eq!(outcome.dispatch(), DispatchEvidence::NotDispatched);
+            assert_eq!(outcome.upload(), UploadState::NotStarted);
+            assert_eq!(outcome.error().unwrap().code(), Code::HostCapability);
+            assert!(outcome.status().is_none());
+            assert_eq!(before, server.records().len());
+            observations.push(json!({"case":"normalizing-target-refuses-before-io","variant":label,"code":"HostCapability"}));
+        } else {
+            assert_eq!(original, format!("http://127.0.0.1:{}/v1/ok", server.port));
+            assert!(outcome.received_2xx_json_exact().is_ok());
+            let records = server.records();
+            assert_eq!(records.len(), before + 1);
+            assert_eq!(records[before].target, "/v1/ok");
+            observations.push(json!({"case":"canonical-authority-reaches-server","variant":label}));
+        }
     }
     for name in [
         "Host",
