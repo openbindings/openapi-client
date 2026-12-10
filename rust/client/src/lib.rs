@@ -7,7 +7,7 @@
 #![warn(missing_docs)]
 
 mod array_format;
-pub use array_format::{ArrayFormat, ArrayFormats};
+pub use array_format::{ArrayFormat, ArrayFormats, PairEvent, visit_form_pairs};
 mod cancellation;
 mod deserialize;
 mod document;

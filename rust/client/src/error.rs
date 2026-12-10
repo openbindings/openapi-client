@@ -206,6 +206,13 @@ pub enum DiagnosticReason {
         /// Earlier claimant, in authored source when available.
         previous: crate::source::SourcePosition,
     },
+    /// The selected path template expands to an authored concrete path on the same server.
+    ConcretePath {
+        /// Selected path key as declared, before expansion.
+        template: String,
+        /// Concrete path key as declared.
+        concrete: String,
+    },
     /// A controlled host capability or replay policy refusal.
     Host(HostRefusal),
     /// A controlled refusal of the redirect step.
@@ -285,6 +292,13 @@ pub enum DiagnosticReason {
     UnsupportedReferencePosition,
     /// Multiple caller entries target the same declared parameter.
     DuplicateParameter,
+    /// Two parameter declarations contributed the same query or cookie name.
+    ParameterNameCollision {
+        /// Earlier contributing parameter declaration.
+        first: String,
+        /// Later contributing parameter declaration.
+        second: String,
+    },
     /// Two explicit builder events assigned the same field or key.
     DuplicateAssignment {
         /// Zero-based first assignment event.

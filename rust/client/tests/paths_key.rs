@@ -51,5 +51,13 @@ fn concrete_precedence_uses_the_destination_server() {
             .prepare()
     };
     assert_eq!(request(1).unwrap().target(), "https://shared.example/fixed");
-    assert!(request(0).is_err());
+    let error = request(0).unwrap_err();
+    assert!(
+        matches!(error.reason(), Some(dynamic_openapi_client::diagnostics::DiagnosticReason::ConcretePath { template, concrete })
+        if template == "/{id}" && concrete == "/fixed")
+    );
+    assert_eq!(
+        error.code(),
+        dynamic_openapi_client::diagnostics::Code::InvalidDestination
+    );
 }

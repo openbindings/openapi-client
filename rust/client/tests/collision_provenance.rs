@@ -25,14 +25,25 @@ fn previous(error: &Diagnostic) -> &SourcePosition {
         other => panic!("missing earlier claimant: {other:?}"),
     }
 }
+fn conflicting_reference(doc: &Document) -> Diagnostic {
+    doc.entry_resource()
+        .schema_at("")
+        .unwrap()
+        .references()
+        .unwrap()
+        .next()
+        .unwrap()
+        .resolve_static()
+        .unwrap_err()
+}
 fn single(yaml: bool, title: &str) -> String {
     if yaml {
         format!(
-            "$schema: https://json-schema.org/draft/2020-12/schema\n$id: https://example.com/{SECRET}\ntitle: {title}\ntype: string\n"
+            "$schema: https://json-schema.org/draft/2020-12/schema\n$id: https://example.com/{SECRET}\n$ref: https://example.com/{SECRET}\ntitle: {title}\ntype: string\n"
         )
     } else {
         format!(
-            r#"{{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/{SECRET}","title":"{title}","type":"string"}}"#
+            r#"{{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/{SECRET}","$ref":"https://example.com/{SECRET}","title":"{title}","type":"string"}}"#
         )
     }
 }
@@ -42,16 +53,16 @@ fn same_source_identity_claimants_retain_authored_positions() {
     for yaml in [false, true] {
         let text = if yaml {
             format!(
-                "$schema: https://json-schema.org/draft/2020-12/schema\n$defs:\n  first:\n    $id: https://example.com/{SECRET}\n    type: string\n  second:\n    $id: https://example.com/{SECRET}\n    type: number\n"
+                "$schema: https://json-schema.org/draft/2020-12/schema\n$ref: https://example.com/{SECRET}\n$defs:\n  first:\n    $id: https://example.com/{SECRET}\n    type: string\n  second:\n    $id: https://example.com/{SECRET}\n    type: number\n"
             )
         } else {
             format!(
-                r#"{{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{{"first":{{"$id":"https://example.com/{SECRET}","type":"string"}},"second":{{"$id":"https://example.com/{SECRET}","type":"number"}}}}}}"#
+                r#"{{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"https://example.com/{SECRET}","$defs":{{"first":{{"$id":"https://example.com/{SECRET}","type":"string"}},"second":{{"$id":"https://example.com/{SECRET}","type":"number"}}}}}}"#
             )
         };
         let mut b = builder();
         let id = b.add(input(&text)).unwrap();
-        let error = b.build(id).unwrap_err();
+        let error = conflicting_reference(&b.build(id).unwrap());
         let prior = previous(&error);
         assert_eq!(error.location().unwrap().pointer, "/$defs/second");
         assert_eq!(prior.location().pointer, "/$defs/first");
@@ -87,7 +98,7 @@ fn cross_source_identity_evidence_survives_all_document_owners() {
                     .unwrap();
                 let mut b = DocumentBuilder::from_document(&document);
                 b.add(input(&second)).unwrap();
-                (b.build(id).unwrap_err(), expected)
+                (conflicting_reference(&b.build(id).unwrap()), expected)
             };
             let prior = previous(&error);
             assert_eq!(prior, &expected);

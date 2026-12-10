@@ -460,6 +460,7 @@ pub(crate) struct Resource {
     aliases: Vec<String>,
     pub base: Option<String>,
     canonical: Option<String>,
+    private_identity: Option<String>,
     pub(crate) layout: ResourceLayout,
 }
 /// An unpublished graph transaction. Published documents are never mutated.
@@ -720,48 +721,60 @@ impl DocumentBuilder {
             crate::diagnostics::LimitKind::GraphRetainedBytes,
         )?;
         let id = ResourceId(json.root().source_context().id);
-        let canonical = if Edition::detect_optional(&json.root()) == Ok(Some(Edition::OpenApi32)) {
-            json.root()
-                .get("$self")
-                .map(|v| {
-                    let reference = v
-                        .as_str()
-                        .ok_or_else(|| v.error(Code::InvalidResourceUri))?;
-                    bound(
-                        0,
-                        reference.len(),
-                        self.limits.target_bytes,
-                        crate::diagnostics::LimitKind::TargetBytes,
-                    )
-                    .map_err(|e| v.locate(e))?;
-                    let resolved = resolve_uri(reference, input.retrieval.as_deref())
+        let canonical =
+            if Edition::detect_optional(&json.root()) == Ok(Some(Edition::OpenApi32)) {
+                json.root()
+                    .get("$self")
+                    .map(|v| {
+                        let reference = v
+                            .as_str()
+                            .ok_or_else(|| v.error(Code::InvalidResourceUri))?;
+                        bound(
+                            0,
+                            reference.len(),
+                            self.limits.target_bytes,
+                            crate::diagnostics::LimitKind::TargetBytes,
+                        )
                         .map_err(|e| v.locate(e))?;
-                    bound(
-                        0,
-                        resolved.len(),
-                        self.limits.target_bytes,
-                        crate::diagnostics::LimitKind::TargetBytes,
-                    )
-                    .map_err(|e| v.locate(e))?;
-                    Ok::<_, Diagnostic>(resolved)
-                })
-                .transpose()?
-        } else {
-            None
+                        let base = input.retrieval.as_deref().map(ScopedUri::public).unwrap_or(
+                            ScopedUri {
+                                text: PRIVATE_ROOT,
+                                private: Some(id),
+                            },
+                        );
+                        let resolved =
+                            resolve_scoped(reference, Some(base)).map_err(|e| v.locate(e))?;
+                        bound(
+                            0,
+                            resolved.text.len(),
+                            self.limits.target_bytes,
+                            crate::diagnostics::LimitKind::TargetBytes,
+                        )
+                        .map_err(|e| v.locate(e))?;
+                        Ok::<_, Diagnostic>(resolved)
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+        let (canonical, private_identity) = match canonical {
+            Some(uri) if uri.private.is_some() => (None, Some(identity_key(&uri.text)?)),
+            other => (other.map(|uri| uri.text), None),
         };
         let base = canonical
             .as_ref()
             .or(input.retrieval.as_ref())
             .map(|s| without_fragment(s));
         let extra = MetadataUse {
-            identities: usize::from(canonical.is_some()) * 2,
+            identities: usize::from(canonical.is_some() || private_identity.is_some()) * 2,
             layouts: 0,
             bytes: input
                 .retrieval
                 .as_ref()
                 .map_or(0, String::len)
                 .saturating_add(base.map_or(0, str::len))
-                .saturating_add(canonical.as_ref().map_or(0, String::len)),
+                .saturating_add(canonical.as_ref().map_or(0, String::len))
+                .saturating_add(private_identity.as_ref().map_or(0, String::len)),
         };
         self.metadata_total()
             .plus(usage)
@@ -788,6 +801,7 @@ impl DocumentBuilder {
             aliases,
             base,
             canonical,
+            private_identity,
             layout: ResourceLayout { roots },
         };
         validate_layout(&resource, cancellation)?;
@@ -992,12 +1006,20 @@ impl MetadataUse {
     }
 }
 impl Resource {
+    pub(crate) fn reference_base(&self) -> Option<ScopedUri<&str>> {
+        self.base.as_deref().map(ScopedUri::public).or_else(|| {
+            self.private_identity.as_deref().map(|id| ScopedUri {
+                text: without_fragment(id),
+                private: Some(self.id),
+            })
+        })
+    }
+
     fn metadata(&self) -> MetadataUse {
         MetadataUse {
-            identities: self
-                .aliases
-                .len()
-                .saturating_add(usize::from(self.canonical.is_some()) * 2),
+            identities: self.aliases.len().saturating_add(
+                usize::from(self.canonical.is_some() || self.private_identity.is_some()) * 2,
+            ),
             layouts: self.layout.roots.len(),
             bytes: self
                 .aliases
@@ -1005,6 +1027,7 @@ impl Resource {
                 .chain(self.retrieval.iter())
                 .chain(self.base.iter())
                 .chain(self.canonical.iter())
+                .chain(self.private_identity.iter())
                 .map(String::len)
                 .chain(self.layout.roots.iter().map(LayoutRoot::metadata_bytes))
                 .fold(0usize, usize::saturating_add),
@@ -1641,7 +1664,15 @@ impl Graph {
         self.schemas
             .indexed_identity(private, normalized)
             .or_else(|| match private {
-                Some(id) => (normalized == PRIVATE_ROOT).then_some((id.0, 0)),
+                Some(id) => {
+                    let identity = self
+                        .resource(id)?
+                        .private_identity
+                        .as_deref()
+                        .unwrap_or(PRIVATE_ROOT);
+                    (normalized == identity || normalized == without_fragment(identity))
+                        .then_some((id.0, 0))
+                }
                 None => self.admission.aliases.get(normalized).map(|id| (id.0, 0)),
             })
     }
@@ -1682,12 +1713,16 @@ impl Graph {
         let uri = resolve_scoped(reference, base).map_err(|e| source.locate(e))?;
         let fragment = decode_fragment(uri.text.split_once('#').map_or("", |(_, f)| f), source)?;
         let normalized = identity_key(&uri.text)?;
-        let exact = self.indexed_identity(uri.private, &normalized);
+        let lookup = |id: &str| -> Result<_, Diagnostic> {
+            self.schemas.check_identity(self, uri.private, id)?;
+            Ok(self.indexed_identity(uri.private, id))
+        };
+        let exact = lookup(&normalized)?;
         // Normalization preserves delimiters and does not decode `%23`. Reuse
         // its fragment-free prefix; empty query and fragment remain distinct.
         let root = match normalized.split_once('#') {
             None => exact,
-            Some((root_key, _)) => self.indexed_identity(uri.private, root_key),
+            Some((root_key, _)) => lookup(root_key)?,
         };
         Ok(Address {
             root,
@@ -1698,18 +1733,23 @@ impl Graph {
     }
     fn target_address(&self, source: &Value, reference: &str) -> Result<(Value, bool), Diagnostic> {
         let owner = self.owner(source)?;
-        let address = self.address(
-            source,
-            reference,
-            owner.base.as_deref().map(ScopedUri::public),
-            (owner.id.0, 0),
-        )?;
+        let address = self.address(source, reference, owner.reference_base(), (owner.id.0, 0))?;
         let target = if let Some(exact) = address.exact {
             self.value(exact)
         } else {
-            let root = address
-                .root
-                .ok_or_else(|| source.error(Code::ResourceUnavailable))?;
+            let root = address.root.ok_or_else(|| {
+                source.error(
+                    if address
+                        .uri
+                        .as_ref()
+                        .is_some_and(|uri| uri.private.is_some())
+                    {
+                        Code::MissingReference
+                    } else {
+                        Code::ResourceUnavailable
+                    },
+                )
+            })?;
             let pointer = address
                 .fragment
                 .as_pointer()
@@ -1826,8 +1866,10 @@ impl Graph {
                     } else if edition == Edition::OpenApi32 && name == "additionalOperations" {
                         if let Some(entries) = value.members() {
                             for (token, declaration) in entries {
-                                if !path_fields.insert(format!("additionalOperations/{token}"))
-                                    && let Ok(method) = crate::inspect::Method::from_token(token)
+                                if let Ok(method @ crate::inspect::Method::Extension(_)) =
+                                    crate::inspect::Method::from_token(token)
+                                    && token != "CONNECT"
+                                    && !path_fields.insert(format!("additionalOperations/{token}"))
                                 {
                                     path_item_conflicts.push(PathItemConflict {
                                         method,

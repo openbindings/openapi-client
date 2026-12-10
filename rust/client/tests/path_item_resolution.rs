@@ -434,3 +434,23 @@ fn repeated_ids_across_many_mounts_preserve_global_ambiguity() {
         "https://api.example/m1023"
     );
 }
+
+#[test]
+fn reserved_additional_names_do_not_shadow_fixed_operations() {
+    for fields in [
+        r#""get":{"operationId":"fixed"},"additionalOperations":{"GET":{}}"#,
+        r#""additionalOperations":{"GET":{}},"get":{"operationId":"fixed"}"#,
+    ] {
+        let source = format!(
+            r#"{{"openapi":"3.2.1","servers":[{{"url":"https://example.com"}}],"paths":{{"/x":{{{fields}}}}}}}"#
+        );
+        let doc = Document::parse(source, None, Limits::default()).unwrap();
+        let request = doc
+            .operation("/x", Method::Get)
+            .unwrap()
+            .request()
+            .prepare()
+            .unwrap();
+        assert_eq!(request.method(), Method::Get);
+    }
+}

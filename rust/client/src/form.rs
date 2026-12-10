@@ -38,6 +38,8 @@ pub enum FormReason {
     UnsupportedStyle,
     /// The representation requires an unsupported content coding.
     UnsupportedCoding,
+    /// Named and positional Encoding Objects appear on the same representation.
+    ConflictingEncodings,
     /// Positional or nested multipart needs a richer body representation.
     StructuredMultipart,
     /// The supplied multipart form yields no parts.
@@ -56,6 +58,10 @@ pub enum FormReason {
     InvalidMetadata,
     /// Bytes or the supplied value shape cannot use this representation.
     ValueShape,
+    /// A styled array item does not produce one pair under the field name.
+    ItemPair,
+    /// A matching dynamic property schema could change a named part.
+    DynamicField,
 }
 /// Borrowed finite bytes or an existing immutable shared owner. No I/O is performed.
 #[derive(Clone)]
@@ -173,12 +179,19 @@ impl fmt::Debug for FormValue<'_> {
 /// One unique logical field in a form, preserving caller order.
 #[derive(Clone)]
 pub struct FormField<'a> {
+    named_properties: bool,
     duplicate_format: bool,
     format: Option<crate::ArrayFormat>,
     pub(crate) name: Cow<'a, str>,
     value: FormValue<'a>,
 }
 impl<'a> FormField<'a> {
+    /// Select named property declarations through references and allOf only.
+    /// With OpenAPI 3.2, a nonempty dynamic declaration then prevents serialization.
+    pub fn named_properties(mut self) -> Self {
+        self.named_properties = true;
+        self
+    }
     /// Choose a convention for a value outside the declared style's table.
     pub fn array_format(mut self, format: crate::ArrayFormat) -> Self {
         self.duplicate_format |= self.format.is_some();
@@ -199,6 +212,7 @@ impl<'a> FormField<'a> {
             name: name.into(),
             format: None,
             duplicate_format: false,
+            named_properties: false,
             value: FormValue::Value(value),
         }
     }
@@ -208,6 +222,7 @@ impl<'a> FormField<'a> {
             name: name.into(),
             format: None,
             duplicate_format: false,
+            named_properties: false,
             value: FormValue::Part(part),
         }
     }
@@ -217,6 +232,7 @@ impl<'a> FormField<'a> {
             name: name.into(),
             format: None,
             duplicate_format: false,
+            named_properties: false,
             value: FormValue::Parts(parts),
         }
     }
@@ -391,6 +407,7 @@ impl<'a> FormField<'a> {
         };
         cancel.check()?;
         Ok(ReadyField {
+            named_properties: self.named_properties,
             format: self.format,
             name: self.name,
             content,
@@ -462,6 +479,7 @@ impl Payload<'_> {
 }
 #[derive(Clone)]
 pub(crate) struct ReadyField<'a> {
+    named_properties: bool,
     format: Option<crate::ArrayFormat>,
     pub(crate) name: Cow<'a, str>,
     content: ReadyValue<'a>,
@@ -502,6 +520,7 @@ impl ReadyField<'_> {
         cancel: &Cancellation,
     ) -> Result<ReadyField<'static>, Diagnostic> {
         Ok(ReadyField {
+            named_properties: self.named_properties,
             format: self.format,
             name: owned_text(self.name, cancel)?,
             content: match self.content {
@@ -756,10 +775,15 @@ pub(crate) fn encode<'a>(
     {
         return Err(media.authored.error(Code::UnsupportedMedia));
     }
-    if media.prefix_encoding.is_some()
-        || media.item_encoding.is_some()
-        || media.item_schema.is_some()
-    {
+    let positional = media.prefix_encoding.is_some() || media.item_encoding.is_some();
+    if positional && media.encoding.is_some() {
+        return Err(located(
+            &media.authored,
+            Code::InvalidDeclaration,
+            FormReason::ConflictingEncodings,
+        ));
+    }
+    if (multipart && positional) || media.item_schema.is_some() {
         return Err(located(
             &media.authored,
             Code::UnsupportedMedia,
@@ -925,6 +949,11 @@ pub(crate) fn encode<'a>(
                         })
                         .transpose()?;
                     for (i, part) in parts.iter().enumerate() {
+                        if field.named_properties
+                            && matches!(&part.payload, Payload::Value(v) if v.kind()==ValueKind::Null)
+                        {
+                            continue;
+                        }
                         let item_selection = item_schemas.as_ref().map(|s| s.at(i));
                         let first = out.len();
                         plan_one(
@@ -945,7 +974,7 @@ pub(crate) fn encode<'a>(
                             && (out.len() != first + 1 || out[first].name != field.name)
                         {
                             return Err(field_context(
-                                located(source, Code::UnsupportedValue, FormReason::ValueShape),
+                                located(source, Code::UnsupportedValue, FormReason::ItemPair),
                                 index,
                                 &field.name,
                                 Some(i),
@@ -977,6 +1006,15 @@ pub(crate) fn encode<'a>(
     }
     finish(out, selected, multipart, &mut work)
 }
+/// Check the style, explode and allowReserved fields of a named Encoding Object.
+pub fn check_encoding_style(
+    encoding: &Value,
+    edition: Edition,
+    multipart: bool,
+) -> Result<(), Diagnostic> {
+    style(Some(encoding), edition, multipart).map(|_| ())
+}
+
 pub(crate) fn style(
     encoding: Option<&Value>,
     edition: Edition,
@@ -1206,7 +1244,20 @@ fn plan<'a>(
                         },
                         out,
                         work,
-                    )?;
+                    )
+                    .map_err(|error| {
+                        if styled.is_some()
+                            && edition == Edition::OpenApi32
+                            && matches!(
+                                error.reason(),
+                                Some(DiagnosticReason::ArrayFormatRequired { .. })
+                            )
+                        {
+                            located(source, Code::UnsupportedValue, FormReason::ItemPair)
+                        } else {
+                            error
+                        }
+                    })?;
                     if styled.is_some()
                         && edition == Edition::OpenApi32
                         && (out.len() != first + 1 || out[first].name != name)
@@ -1214,7 +1265,7 @@ fn plan<'a>(
                         return Err(located(
                             source,
                             Code::UnsupportedValue,
-                            FormReason::ValueShape,
+                            FormReason::ItemPair,
                         ));
                     }
                 }

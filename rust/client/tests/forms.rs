@@ -1351,3 +1351,113 @@ fn unrelated_alternatives_do_not_multiply_form_choices() {
     );
     assert!(body.contains("Content-Type: application/octet-stream\r\n\r\nabc"));
 }
+
+#[test]
+fn named_properties_only_read_applicable_dynamic_declarations() {
+    let doc = composed_form(
+        json!({
+            "allOf":[{"properties":{"fixed":{"type":"string"}},"patternProperties":{"^other":{}}}],
+            "patternProperties":{"^dynamic":{"type":"string"}}
+        }),
+        "application/x-www-form-urlencoded",
+        "3.2.1",
+    );
+    let op = doc.operation_id("send").unwrap();
+    for name in ["fixed", "other", "free"] {
+        let field = FormField::value(name, &"abc", Limits::default())
+            .unwrap()
+            .named_properties();
+        let request = op.request().form_fields([field]).prepare().unwrap();
+        assert_eq!(
+            request.body().unwrap().as_ref(),
+            format!("{name}=abc").as_bytes()
+        );
+    }
+    let field = FormField::value("dynamic1", &"abc", Limits::default())
+        .unwrap()
+        .named_properties();
+    let error = op.request().form_fields([field]).prepare().unwrap_err();
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Form(FormReason::DynamicField))
+    );
+}
+
+#[test]
+fn form_pair_visitor_agrees_with_the_prepared_body() {
+    let schema = json!({"page":{"type":"object","properties":{"sort":{"type":"array","items":{"type":"string"}}}}});
+    let encoding = json!({"page":{"style":"form","explode":true}});
+    let doc = document(
+        "3.1.2",
+        "application/x-www-form-urlencoded",
+        schema,
+        encoding.clone(),
+        Limits::default(),
+    );
+    let value = Value::parse(r#"{"sort":["a","b"]}"#, Limits::default()).unwrap();
+    let field = FormField::exact("page", value.clone())
+        .array_format(dynamic_openapi_client::ArrayFormat::Brackets);
+    let request = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields([field])
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        request.body().unwrap().as_ref(),
+        b"sort%5B%5D=a&sort%5B%5D=b"
+    );
+    let mut pairs = Vec::new();
+    let mut current = String::new();
+    dynamic_openapi_client::visit_form_pairs(
+        "page",
+        &value,
+        &Value::from_serializable(&encoding["page"], Limits::default()).unwrap(),
+        false,
+        Some(dynamic_openapi_client::ArrayFormat::Brackets),
+        4096,
+        |ev| {
+            use dynamic_openapi_client::PairEvent;
+            match ev {
+                PairEvent::Start(n, k) => {
+                    current.push_str(n);
+                    if let Some(k) = k {
+                        current.push('[');
+                        current.push_str(k);
+                        current.push(']');
+                    }
+                    current.push('=');
+                }
+                PairEvent::Text(v, _) | PairEvent::Delimiter(v) => current.push_str(v),
+                PairEvent::End => pairs.push(std::mem::take(&mut current)),
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(pairs, ["sort[]=a", "sort[]=b"]);
+}
+
+#[test]
+fn an_exploded_item_that_changes_the_pair_name_identifies_the_item_shape() {
+    let doc = document(
+        "3.2.1",
+        "application/x-www-form-urlencoded",
+        json!({"p":{"type":"array","items":{"type":"object","properties":{"k":{"type":"string"}}}}}),
+        json!({"p":{"style":"form"}}),
+        Limits::default(),
+    );
+    let field = FormField::value("p", &json!([{"k":"v"}]), Limits::default()).unwrap();
+    let error = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields([field])
+        .prepare()
+        .unwrap_err();
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Form(FormReason::ItemPair))
+    );
+}

@@ -4,7 +4,7 @@ use crate::Diagnostic;
 use crate::diagnostics::{Code, DiagnosticReason};
 use crate::exact::{Value, ValueKind};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Style {
     Simple,
     Form,
@@ -14,7 +14,7 @@ pub(crate) enum Style {
     SpaceDelimited,
     PipeDelimited,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
     pub style: Style,
     pub explode: bool,

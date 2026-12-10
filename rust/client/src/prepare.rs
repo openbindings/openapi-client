@@ -2785,21 +2785,26 @@ impl Operation {
                     } else {
                         name.clone()
                     };
-                    if query_field && compiled.fixed_names.contains(&name)
-                        || distinct
-                            && emitted_names
-                                .insert((p.location, name), pi)
-                                .is_some_and(|previous| previous != pi)
+                    let reason = if query_field && compiled.fixed_names.contains(&name) {
+                        Some(DiagnosticReason::DuplicateParameter)
+                    } else if distinct
+                        && let Some(previous) = emitted_names.insert((p.location, name), pi)
+                        && previous != pi
                     {
+                        Some(DiagnosticReason::ParameterNameCollision {
+                            first: compiled.parameters[previous].name.clone(),
+                            second: p.name.clone(),
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
                         let code = if query_field {
                             Code::InvalidQuery
                         } else {
                             Code::InvalidHeader
                         };
-                        return Err(p
-                            .node
-                            .error(code)
-                            .reasoned(DiagnosticReason::DuplicateParameter));
+                        return Err(p.node.error(code).reasoned(reason));
                     }
                 }
             }
@@ -2939,7 +2944,12 @@ impl Operation {
                         index,
                     };
                     if op.method() == self.method() && op.has_server_at(&target, &input.selection) {
-                        return Err(Diagnostic::new(Code::InvalidDestination));
+                        return Err(Diagnostic::new(Code::InvalidDestination).reasoned(
+                            DiagnosticReason::ConcretePath {
+                                template: self.path().to_owned(),
+                                concrete: op.path().to_owned(),
+                            },
+                        ));
                     }
                 }
             }

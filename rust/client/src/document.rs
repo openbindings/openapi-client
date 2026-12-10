@@ -491,7 +491,9 @@ impl Document {
                                 return Err(node.error(Code::Limit));
                             }
                             let index = store.records.len();
-                            methods.insert(method.clone(), index);
+                            if operation_error.is_none() {
+                                methods.insert(method.clone(), index);
+                            }
                             let method_error = store
                                 .path_conflicts
                                 .get(path)
@@ -508,7 +510,12 @@ impl Document {
                                 }
                                 store.ids.entry(id).or_default().push(index);
                             }
-                            store.paths.insert((path.to_owned(), method.clone()), index);
+                            let target = (path.to_owned(), method.clone());
+                            if operation_error.is_some() {
+                                store.paths.entry(target).or_insert(index);
+                            } else {
+                                store.paths.insert(target, index);
+                            }
                             store.records.push(Record {
                                 path: path.to_owned(),
                                 method,
