@@ -24,7 +24,7 @@ The field name follows the selected style, then each nested object member adds
 `[key]`. Object members are ordered by UTF-16 code units. Styled numbers use
 plain decimal notation. A nested null or empty collection with no representation refuses.
 OpenAPI 3.0 and 3.1 preserve repeated emitted names in order. OpenAPI 3.2 refuses
-a name emitted by different fields.
+a query, cookie or form name emitted by different fields.
 
 A style parameter value that is null, an empty array or an empty object is
 undefined ([RFC6570 §2.3](https://www.rfc-editor.org/rfc/rfc6570#section-2.3)),

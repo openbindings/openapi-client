@@ -346,3 +346,24 @@ fn limit_diagnostics_keep_the_configured_maximum() {
         matches!(err.reason(),Some(DiagnosticReason::Limit{maximum,actual,..}) if *actual==maximum.saturating_add(1))
     );
 }
+
+#[test]
+fn distinct_cookie_parameters_cannot_emit_the_same_name_in_32() {
+    use dynamic_openapi_client::ParameterLocation::Cookie;
+    let doc = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"parameters":[
+        {"name":"pairs","in":"cookie","style":"cookie","schema":{"type":"object"}},
+        {"name":"a","in":"cookie","style":"cookie","schema":{"type":"string"}}
+    ]}}}});
+    let op = Document::parse(doc.to_string(), None, Limits::default())
+        .unwrap()
+        .operations()
+        .next()
+        .unwrap();
+    assert!(
+        op.request()
+            .parameter(Cookie, "pairs", &json!({"a":"one"}))
+            .parameter(Cookie, "a", &"two")
+            .prepare()
+            .is_err()
+    );
+}

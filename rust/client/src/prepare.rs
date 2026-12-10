@@ -2530,7 +2530,7 @@ impl Operation {
         let mut parameter_header_bytes = 0usize;
         let mut whole_present = false;
         let mut placed = Vec::new();
-        let mut query_names = None;
+        let mut emitted_names = FieldIndex::new();
         for (pi, p) in compiled.parameters.iter().enumerate() {
             cancellation.check()?;
             if let Some(media) = p.query_form.as_ref() {
@@ -2773,22 +2773,31 @@ impl Operation {
                     p.location,
                     ParameterLocation::Query | ParameterLocation::Path
                 );
-            if p.location == ParameterLocation::Query
-                && (self.store.edition == Ok(Edition::OpenApi32) && compiled.parameters.len() > 1
-                    || !compiled.fixed_names.is_empty())
-            {
+            let query_field = p.location == ParameterLocation::Query;
+            let distinct = self.store.edition == Ok(Edition::OpenApi32)
+                && compiled.parameters.len() > 1
+                && (query_field || p.location == ParameterLocation::Cookie);
+            if distinct || query_field && !compiled.fixed_names.is_empty() {
                 for (name, _) in &scalar.pairs {
-                    let decoded = uri::percent_decode(&name.replace('+', " "))?;
-                    if !compiled.query.is_empty() && compiled.fixed_names.contains(&decoded)
-                        || self.store.edition == Ok(Edition::OpenApi32)
-                            && query_names
-                                .get_or_insert_with(HashMap::new)
-                                .insert(decoded, pi)
+                    let name = if query_field {
+                        uri::percent_decode(&name.replace('+', " "))?
+                    } else {
+                        name.clone()
+                    };
+                    if query_field && compiled.fixed_names.contains(&name)
+                        || distinct
+                            && emitted_names
+                                .insert((p.location, name), pi)
                                 .is_some_and(|previous| previous != pi)
                     {
+                        let code = if query_field {
+                            Code::InvalidQuery
+                        } else {
+                            Code::InvalidHeader
+                        };
                         return Err(p
                             .node
-                            .error(Code::InvalidQuery)
+                            .error(code)
                             .reasoned(DiagnosticReason::DuplicateParameter));
                     }
                 }
