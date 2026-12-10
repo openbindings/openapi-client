@@ -630,6 +630,7 @@ struct Emission<'a> {
     // RFC 7578 §4.4 reads a part without a Content-Type as text/plain.
     media: Option<String>,
     pieces: Vec<Piece<'a>>,
+    transfer: Option<String>,
     style: Option<crate::style::Escape>,
 }
 struct Work<'a> {
@@ -785,7 +786,7 @@ pub(crate) fn encode<'a>(
                 .and_then(|d| d.encoding.clone())
                 .or_else(|| media.encoding.as_ref().and_then(|e| e.get(&field.name)));
             let styled = style(encoding.as_ref(), edition, multipart)?.is_some();
-            let selection = if edition != Edition::Swagger20 && !styled {
+            let selection = if edition != Edition::Swagger20 && (!styled || multipart) {
                 Some(composition::property(
                     graph,
                     &crate::form_description::root_selection(media),
@@ -959,13 +960,15 @@ fn plan<'a>(
     }
     if let Payload::Value(value) = &part.payload {
         if let Some(config) = styled
+            && !(multipart && value.kind() == ValueKind::String)
+            && !(multipart && value.kind() == ValueKind::Array && config.explode)
             && !(edition == Edition::OpenApi32 && value.kind() == ValueKind::Array)
         {
             return plan_style(name, part, value, config, rules, out, work);
         }
         if value.kind() == ValueKind::Array {
             let item = schema.and_then(|s| s.get("items"));
-            let item_selection = if styled.is_none() {
+            let item_selection = if styled.is_none() || multipart {
                 selection
                     .map(|s| {
                         crate::form_description::selected_items(
@@ -1169,6 +1172,23 @@ fn reserve_admitted_with_initial<T>(values: &mut Vec<T>, maximum: usize, initial
         values.reserve_exact(capacity.saturating_sub(values.len()));
     }
 }
+fn transfer_constraint(header: &Value) -> Result<Option<String>, Diagnostic> {
+    let Some(schema) = header.get("schema") else {
+        return Ok(None);
+    };
+    let value = schema.get("const").or_else(|| {
+        let values = schema.get("enum")?;
+        let mut items = values.elements()?;
+        (items.len() == 1).then(|| items.next().unwrap())
+    });
+    value
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| v.error(Code::InvalidDeclaration))
+        })
+        .transpose()
+}
 fn validate_part(
     part: &ReadyPart<'_>,
     schema: Option<&Value>,
@@ -1195,6 +1215,9 @@ fn validate_part(
                 crate::graph::ReferenceKind::Header,
             )?;
             let header = resolved.target;
+            if name.eq_ignore_ascii_case("content-transfer-encoding") {
+                continue;
+            }
             if bool_field(&header, "required", false)? {
                 return Err(located(
                     &header,
@@ -1239,7 +1262,52 @@ fn plan_one<'a>(
     work.visit()?;
     let styled = style(encoding, edition, multipart)?;
     validate_part(part, schema, encoding, edition, multipart, work)?;
-    if let (Some(config), Payload::Value(value)) = (styled, payload) {
+    let mut coding = None;
+    if let Some(selection) = selection {
+        coding = crate::form_description::effective_coding(
+            work.graph,
+            selection,
+            &mut work.facts,
+            source,
+        )?
+        .0;
+    }
+    if multipart && let Some(headers) = encoding.and_then(|e| e.get("headers")) {
+        for (key, header) in headers
+            .members()
+            .ok_or_else(|| headers.error(Code::InvalidDeclaration))?
+        {
+            if key.eq_ignore_ascii_case("content-transfer-encoding") {
+                let resolved = work.declarations.resolve(
+                    work.graph,
+                    &header,
+                    crate::graph::ReferenceKind::Header,
+                )?;
+                if let Some(header_coding) = transfer_constraint(&resolved.target)? {
+                    if coding
+                        .as_ref()
+                        .is_some_and(|c| !header_coding.eq_ignore_ascii_case(c))
+                    {
+                        return Err(located(
+                            &header,
+                            Code::InvalidDeclaration,
+                            FormReason::UnsupportedCoding,
+                        ));
+                    }
+                    coding.get_or_insert(header_coding);
+                } else if bool_field(&resolved.target, "required", false)? && coding.is_none() {
+                    return Err(located(
+                        &header,
+                        Code::UnsupportedMedia,
+                        FormReason::UnsupportedHeader,
+                    ));
+                }
+            }
+        }
+    }
+    if coding.is_none()
+        && let (Some(config), Payload::Value(value)) = (styled, payload)
+    {
         if part.media.is_some() {
             return Err(located(
                 source,
@@ -1249,30 +1317,15 @@ fn plan_one<'a>(
         }
         return plan_style(name, part, value, config, rules, out, work);
     }
-    if styled.is_none()
-        && let Some(selection) = selection
-    {
-        let (coding, sites) = crate::form_description::effective_coding(
-            work.graph,
-            selection,
-            &mut work.facts,
-            source,
-        )?;
-        if coding.is_some() {
-            let site = sites
-                .first()
-                .map(|n| work.graph.value(*n))
-                .unwrap_or_else(|| source.clone());
-            return Err(located(
-                &site,
-                Code::UnsupportedMedia,
-                FormReason::UnsupportedCoding,
-            ));
-        }
-    }
     let content_type = if styled.is_some() {
         "text/plain".to_owned()
-    } else if let Some(media) = choose_part_media(part.media.as_deref(), payload, rules, work)? {
+    } else if let Some(media) = choose_part_media(
+        part.media.as_deref(),
+        payload,
+        rules,
+        work,
+        coding.is_some(),
+    )? {
         media
     } else {
         return Ok(());
@@ -1311,7 +1364,45 @@ fn plan_one<'a>(
             FormReason::StructuredMultipart,
         ));
     }
+    let binary_media = !parsed.json && !parsed.essence.starts_with("text/");
+    let mut transfer = None;
     let piece = match payload {
+        Payload::Value(v) if coding.is_some() => {
+            use base64::Engine;
+            let coding = coding.as_deref().unwrap();
+            if coding.is_empty() || !coding.bytes().all(crate::prepare::token) {
+                return Err(located(
+                    source,
+                    Code::InvalidDeclaration,
+                    FormReason::UnsupportedCoding,
+                ));
+            }
+            let text = v
+                .as_str()
+                .ok_or_else(|| located(source, Code::UnsupportedValue, FormReason::ValueShape))?;
+            if multipart
+                && ["7bit", "8bit", "binary"]
+                    .iter()
+                    .any(|s| coding.eq_ignore_ascii_case(s))
+            {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .map_err(|_| located(source, Code::UnsupportedValue, FormReason::ValueShape))?;
+                Piece::Bytes(AdmittedBytes::Owned(Arc::new(bytes)))
+            } else {
+                if multipart {
+                    transfer = Some(work.text(coding)?);
+                }
+                Piece::Scalar(v.clone())
+            }
+        }
+        Payload::Bytes(_) if coding.is_some() => {
+            return Err(located(
+                source,
+                Code::UnsupportedValue,
+                FormReason::ValueShape,
+            ));
+        }
         Payload::Bytes(b) => {
             if !multipart {
                 if parsed.essence == "application/octet-stream" {
@@ -1347,6 +1438,19 @@ fn plan_one<'a>(
     }
     let media = styled.is_none().then_some(content_type);
     emit(name, part, media, vec![piece], multipart, out, work)?;
+    let emission = out.last_mut().unwrap();
+    if multipart && coding.is_some() && binary_media && emission.filename.is_none() {
+        emission.filename = Some(work.text("blob")?);
+    }
+    if transfer.is_some() {
+        add(
+            &mut work.headers,
+            1,
+            work.limits.headers,
+            LimitKind::HeaderCount,
+        )?;
+        emission.transfer = transfer;
+    }
     if let Some(config) = styled {
         out.last_mut().unwrap().style = Some(crate::style::Escape::Style {
             reserved: config.reserved,
@@ -1364,6 +1468,7 @@ fn choose_part_media(
     payload: &Payload<'_>,
     rules: Rules<'_>,
     work: &mut Work<'_>,
+    coded: bool,
 ) -> Result<Option<String>, Diagnostic> {
     let Rules {
         schema,
@@ -1378,6 +1483,8 @@ fn choose_part_media(
     let text = if let Some(v) = &declared {
         v.as_str()
             .ok_or_else(|| v.error(Code::InvalidDeclaration))?
+    } else if coded {
+        "application/octet-stream"
     } else if let Some(selection) = selection {
         let types =
             crate::form_description::default_media(work.graph, selection, &mut work.facts, source)?
@@ -1568,6 +1675,7 @@ fn emit_named<'a>(
         filename: part.filename.as_deref().map(str::to_owned),
         media,
         pieces,
+        transfer: None,
         style: None,
     });
     Ok(())
@@ -1658,6 +1766,10 @@ fn part_bytes(e: &Emission<'_>, writer: &mut Writer<'_, '_>) -> Result<(), Diagn
     if let Some(media) = &e.media {
         writer.put(b"\r\nContent-Type: ")?;
         writer.put(media.as_bytes())?;
+    }
+    if let Some(coding) = &e.transfer {
+        writer.put(b"\r\nContent-Transfer-Encoding: ")?;
+        writer.put(coding.as_bytes())?;
     }
     writer.put(b"\r\n\r\n")?;
     for piece in &e.pieces {
@@ -2115,6 +2227,7 @@ mod tests {
                 filename: None,
                 media: Some("text/plain".into()),
                 pieces: vec![Piece::Scalar(value)],
+                transfer: None,
                 style: None,
             }],
             "multipart/form-data",
