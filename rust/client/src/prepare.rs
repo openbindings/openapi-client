@@ -2208,7 +2208,7 @@ impl Operation {
         let (path, query) = crate::paths_key::components(self.path());
         Ok(Arc::new(Compiled {
             default_target: OnceLock::new(),
-            path: crate::paths_key::literal(path, false),
+            path: crate::paths_key::literal(path, false, self.store.limits.target_bytes)?,
             query: query.to_owned(),
             parameters: parameters.into(),
             usage: work.usage,
@@ -2521,14 +2521,11 @@ impl Operation {
                 }
             }
             if in_query && p.location == ParameterLocation::Query {
-                placed.push((pi, &value.value, scalar.pairs));
+                placed.push((pi, &value.value, scalar));
                 continue;
             }
             match p.location {
                 ParameterLocation::Path => {
-                    if in_query {
-                        placed.push((pi, &value.value, Vec::new()));
-                    }
                     let marker = format!("{{{}}}", p.name);
                     let count = path.matches(&marker).count();
                     if count != 0
@@ -2558,6 +2555,9 @@ impl Operation {
                         path =
                             replace_path_marker(&path, &marker, &scalar.value, size, cancellation)
                                 .map_err(|e| e.contextual(parameter_context(index, value)))?;
+                    }
+                    if in_query {
+                        placed.push((pi, &value.value, scalar));
                     }
                 }
                 ParameterLocation::Header => headers.push(if value.sensitive {
@@ -2617,10 +2617,10 @@ impl Operation {
                 let mut keys: HashMap<String, Vec<usize>> = HashMap::new();
                 for (i, r) in self.store.records.iter().enumerate() {
                     let (p, _) = crate::paths_key::components(&r.path);
-                    if !p.contains('{') {
-                        keys.entry(crate::paths_key::literal(p, false))
-                            .or_default()
-                            .push(i);
+                    if !p.contains('{')
+                        && let Ok(key) = crate::paths_key::literal(p, false, limits.target_bytes)
+                    {
+                        keys.entry(key).or_default().push(i);
                     }
                 }
                 keys
@@ -3137,9 +3137,9 @@ fn append_path_piece(
     }
     cancellation.check()
 }
-struct Serialized {
-    value: String,
-    pairs: Vec<(String, String)>,
+pub(crate) struct Serialized {
+    pub(crate) value: String,
+    pub(crate) pairs: Vec<(String, String)>,
 }
 fn scalar(v: &Value) -> Result<String, Diagnostic> {
     match v.kind() {
