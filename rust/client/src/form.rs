@@ -1418,10 +1418,17 @@ fn plan_one<'a>(
             Piece::Bytes(b.clone())
         }
         Payload::Value(v) if parsed.json => Piece::Json(v.clone()),
-        Payload::Value(v) if parsed.essence == "text/plain" => {
+        Payload::Value(v) if parsed.essence.starts_with("text/") => {
             let piece = Piece::Scalar(v.clone());
             piece.bytes()?;
             piece
+        }
+        Payload::Value(v) if !multipart && v.as_str().is_some() => {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD
+                .decode(v.as_str().unwrap())
+                .map_err(|_| located(source, Code::UnsupportedValue, FormReason::ValueShape))?;
+            Piece::Scalar(v.clone())
         }
         Payload::Value(_) => {
             return Err(located(
@@ -1592,7 +1599,8 @@ fn choose_part_media(
         for entry in &entries {
             work.visit()?;
             let key = crate::prepare::parse_media(entry, true)?;
-            found |= crate::prepare::media_matches(&key, &selected).is_some();
+            found |= crate::prepare::media_matches(&key, &selected).is_some()
+                && (key.essence.contains('*') || key.parameters.len() == selected.parameters.len());
         }
         if !found {
             return Err(located(
@@ -1602,18 +1610,31 @@ fn choose_part_media(
             ));
         }
         elected.trim()
-    } else if entries.len() == 1
-        && !crate::prepare::parse_media(entries[0], true)?
-            .essence
-            .contains('*')
-    {
-        entries[0].trim()
     } else {
-        return Err(located(
-            declared.as_ref().unwrap_or(source),
-            Code::AmbiguousSelection,
-            FormReason::PartMediaRequired,
-        ));
+        let mut first = None;
+        let mut compatible = entries.len() == 1 || !rules.multipart;
+        for entry in &entries {
+            let key = crate::prepare::parse_media(entry, true)?;
+            let charset = key
+                .parameters
+                .get("charset")
+                .is_none_or(|v| v.eq_ignore_ascii_case("utf-8"));
+            let codec = (
+                charset,
+                coded,
+                !coded && key.json,
+                !coded && key.essence.starts_with("text/"),
+            );
+            compatible &= !key.essence.contains('*') && *first.get_or_insert(codec) == codec;
+        }
+        if !compatible {
+            return Err(located(
+                declared.as_ref().unwrap_or(source),
+                Code::AmbiguousSelection,
+                FormReason::PartMediaRequired,
+            ));
+        }
+        entries[0].trim()
     };
     work.text(chosen).map(Some)
 }
