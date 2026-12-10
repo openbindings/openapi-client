@@ -19,23 +19,14 @@ pub enum ArrayFormat {
     Comma,
 }
 
-/// Whether the declared shapes of a style-serialized field need a caller choice.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum ArrayFormatNeed {
-    /// The style defines all declared shapes, or no choice applies here.
-    None,
-    /// Member or item shapes are unspecified.
-    Optional,
-    /// At least one declared shape needs a choice.
-    Required,
-}
-
 /// The conventions that can carry the declared shapes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArrayFormats {
-    /// Whether a caller must select a convention.
-    pub need: ArrayFormatNeed,
-    /// Supported conventions in brackets, indices, repeat, comma order.
+    /// Whether a declared shape needs a caller choice. Otherwise only a value whose
+    /// shape the declaration leaves open can need one.
+    pub required: bool,
+    /// Supported conventions in brackets, indices, repeat, comma order. Empty when the
+    /// style defines every declared shape or no choice applies.
     pub formats: &'static [ArrayFormat],
 }
 const ALL: &[ArrayFormat] = &[
@@ -45,9 +36,20 @@ const ALL: &[ArrayFormat] = &[
     ArrayFormat::Comma,
 ];
 pub(crate) const NONE: ArrayFormats = ArrayFormats {
-    need: ArrayFormatNeed::None,
+    required: false,
     formats: &[],
 };
+/// An inspection hint. An unreadable declaration leaves the choice open, so the defect
+/// stays with its own field and preparation reports it when that field is used.
+pub(crate) fn hint(result: Result<ArrayFormats, Diagnostic>) -> Result<ArrayFormats, Diagnostic> {
+    match result {
+        Err(error) if error.code() != Code::Cancelled => Ok(ArrayFormats {
+            required: false,
+            formats: ALL,
+        }),
+        other => other,
+    }
+}
 fn collection(v: &Value) -> bool {
     matches!(v.kind(), ValueKind::Object | ValueKind::Array)
 }
@@ -234,7 +236,8 @@ pub(crate) fn inspect(
     use std::collections::{BTreeMap, HashSet};
     let mut visited = HashSet::new();
     let mut pending = vec![(roots.0.clone(), 0u8, false, false)];
-    let mut need = ArrayFormatNeed::None;
+    let mut open = false;
+    let mut required = false;
     let mut indexed = false;
     let mut impossible = false;
     while let Some((mut nodes, depth, item, single)) = pending.pop() {
@@ -244,7 +247,7 @@ pub(crate) fn inspect(
             continue;
         }
         let Some(&first) = nodes.first() else {
-            need = need.max(ArrayFormatNeed::Optional);
+            open = true;
             continue;
         };
         let source = graph.value(first);
@@ -289,7 +292,7 @@ pub(crate) fn inspect(
             let object = accepts(SchemaType::Object) || types.is_none() && declares_object;
             let array = accepts(SchemaType::Array) || types.is_none() && !items.is_empty();
             if types.is_none() && !object && !array {
-                need = need.max(ArrayFormatNeed::Optional);
+                open = true;
             }
             if item && (array || object) {
                 indexed = true;
@@ -301,10 +304,10 @@ pub(crate) fn inspect(
             let child_depth = (depth + 1).min(2);
             if object {
                 if depth > 0 {
-                    need = ArrayFormatNeed::Required;
+                    required = true;
                 }
                 if props.is_empty() && extra.is_empty() && !closed {
-                    need = need.max(ArrayFormatNeed::Optional);
+                    open = true;
                 }
                 pending.extend(
                     props
@@ -328,7 +331,7 @@ pub(crate) fn inspect(
                                         Style::PipeDelimited | Style::SpaceDelimited
                                     ))
                     {
-                        need = ArrayFormatNeed::Required;
+                        required = true;
                     }
                     pending.push((items, child_depth, true, single));
                 }
@@ -345,7 +348,7 @@ pub(crate) fn inspect(
                         | Code::ResourceUnavailable
                 ) =>
             {
-                need = need.max(ArrayFormatNeed::Optional);
+                open = true;
             }
             other => other?,
         }
@@ -354,8 +357,8 @@ pub(crate) fn inspect(
         }
     }
     Ok(ArrayFormats {
-        need,
-        formats: if need == ArrayFormatNeed::None {
+        required,
+        formats: if !required && !open {
             &[]
         } else if indexed {
             &ALL[..2]

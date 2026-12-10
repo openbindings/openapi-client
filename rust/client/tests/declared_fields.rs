@@ -2,7 +2,7 @@
 mod support;
 use dynamic_openapi_client::{
     ArrayFormat, Credential, Document, Limits,
-    ParameterLocation::Query,
+    ParameterLocation::{self, Query},
     form::{FormField, Part},
     transport::Header,
 };
@@ -281,10 +281,8 @@ fn an_unreadable_shape_leaves_the_format_open() {
         "/",
         json!({"parameters":[{"name":"q","in":"query","schema":{"type":"object","properties":false}}]}),
     );
-    assert_eq!(
-        op.parameters().unwrap()[0].array_formats.need,
-        dynamic_openapi_client::ArrayFormatNeed::Optional
-    );
+    let formats = op.parameters().unwrap()[0].array_formats;
+    assert!(!formats.required && formats.formats.len() == 4);
     assert_eq!(
         op.request()
             .parameter(Query, "q", &"ok")
@@ -366,4 +364,199 @@ fn distinct_cookie_parameters_cannot_emit_the_same_name_in_32() {
             .prepare()
             .is_err()
     );
+}
+
+#[test]
+fn a_defective_field_stays_out_of_the_other_fields_inspection() {
+    for encoding in [
+        json!({"style":"nope"}),
+        json!({"style":"form","explode":"yes"}),
+    ] {
+        let media = "application/x-www-form-urlencoded";
+        let op = operation(
+            "/",
+            json!({"requestBody":{"content":{media:{"schema":{"type":"object","properties":{
+                "a":{"type":"string"},"b":{"type":"string"}}},"encoding":{"b":encoding}}}}}),
+        );
+        let body = op.describe().unwrap().request_body.unwrap();
+        let dynamic_openapi_client::inspect::BodyFields::Declared { fields, .. } =
+            &body.media[0].fields
+        else {
+            panic!("declared fields");
+        };
+        assert_eq!(
+            fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        let send = |value| op.request().form(&value).prepare();
+        assert_eq!(
+            send(json!({"a":"x"})).unwrap().body().unwrap().as_ref(),
+            b"a=x"
+        );
+        assert!(send(json!({"b":"x"})).is_err());
+    }
+}
+
+#[test]
+fn a_heavy_shared_schema_does_not_end_an_inspection() {
+    let properties: serde_json::Map<_, _> = (0..1_000)
+        .map(|i| (format!("p{i}"), json!({"type":"string"})))
+        .collect();
+    let parameters: Vec<_> = (0..100)
+        .map(|i| json!({"name":format!("q{i}"),"in":"query","schema":{"$ref":"#/components/schemas/S"}}))
+        .collect();
+    let doc = json!({"openapi":"3.1.2","servers":[{"url":"https://api.example"}],
+        "components":{"schemas":{"S":{"type":"object","properties":properties}}},
+        "paths":{"/":{"post":{"parameters":parameters}}}});
+    let op = Document::parse(doc.to_string(), None, Limits::default())
+        .unwrap()
+        .operations()
+        .next()
+        .unwrap();
+    assert_eq!(op.parameters().unwrap().len(), 100);
+    assert_eq!(op.describe().unwrap().parameters.len(), 100);
+}
+
+#[test]
+fn a_response_content_that_is_no_object_matches_nothing() {
+    let op = operation(
+        "/",
+        json!({"responses":{"200":{"description":"x","content":{"application/json":{}}},
+            "default":{"description":"x","content":[]}}}),
+    );
+    let request = op.request().prepare().unwrap();
+    assert_eq!(request.headers()[0].value(), b"application/json");
+}
+
+#[test]
+fn a_whole_query_is_supplied_as_fields() {
+    let doc = Document::parse(r#"{"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"parameters":[{"name":"filter","in":"querystring","content":{"application/x-www-form-urlencoded":{}}}]}}}}"#, None, Limits::default()).unwrap();
+    let op = doc.operations().next().unwrap();
+    assert!(
+        op.request()
+            .parameter(ParameterLocation::QueryString, "filter", &json!({"a":1}))
+            .prepare()
+            .is_err()
+    );
+}
+
+/// One field declared as a parameter and as an API key: the request is the same from
+/// either source, and a supplied value leaves the held key unsent.
+#[test]
+fn a_parameter_and_an_api_key_share_one_field() {
+    const AWAY: &str = "https://other.example";
+    const HERE: &str = "https://api.example";
+    let build = |location: &str, required: bool, method: &str| {
+        let doc = json!({"openapi":"3.1.2","servers":[{"url":HERE}],
+            "components":{"securitySchemes":{
+                "a":{"type":"apiKey","in":location,"name":"key"},
+                "b":{"type":"apiKey","in":location,"name":"key"},
+                "other":{"type":"http","scheme":"bearer"}}},
+            "security":[{"a":[],"b":[]},{"other":[]}],
+            "paths":{"/":{method:{"parameters":[
+                {"name":"key","in":location,"required":required,"schema":{"type":"string"}}]}}}});
+        Document::parse(doc.to_string(), None, Limits::default())
+            .unwrap()
+            .operations()
+            .next()
+            .unwrap()
+    };
+    let held = |value: &str, origin: &str| Credential::api_key(value, vec![origin.into()]);
+    for (name, location) in [
+        ("query", Query),
+        ("header", ParameterLocation::Header),
+        ("cookie", ParameterLocation::Cookie),
+    ] {
+        for required in [true, false] {
+            let op = build(name, required, "get");
+            // The alternative, the caller's value, the keys held for a and b, and the key sent.
+            let rows = [
+                (0, Some(json!("v")), None, None, Some("v")),
+                (0, None, Some(("k", HERE)), None, Some("k")),
+                (0, None, None, Some(("k", HERE)), Some("k")),
+                (0, None, Some(("k", HERE)), Some(("k", HERE)), Some("k")),
+                (0, None, Some(("k", HERE)), Some(("z", HERE)), None),
+                (
+                    0,
+                    Some(json!("v")),
+                    Some(("k", HERE)),
+                    Some(("z", HERE)),
+                    Some("v"),
+                ),
+                (0, Some(json!("v")), Some(("k", AWAY)), None, Some("v")),
+                (0, None, Some(("k", AWAY)), None, None),
+                (0, Some(json!(null)), None, None, None),
+                (0, None, None, None, None),
+            ];
+            for (security, value, a, b, sent) in rows {
+                let mut request = op.request().security(security);
+                if let Some(value) = &value {
+                    request = request.parameter(location, "key", value);
+                }
+                for (scheme, key) in [("a", a), ("b", b)] {
+                    if let Some((key, origin)) = key {
+                        request = request.credential(scheme, held(key, origin));
+                    }
+                }
+                let context = format!("{name} {required} {value:?} {a:?} {b:?}");
+                let result = request.prepare();
+                let Some(sent) = sent else {
+                    let error = result.expect_err(&context);
+                    for text in [error.to_string(), format!("{error:?}")] {
+                        assert!(!text.contains("\"k\"") && !text.contains("\"z\""), "{text}");
+                    }
+                    continue;
+                };
+                let request = result.unwrap_or_else(|e| panic!("{context}: {e}"));
+                let field = |name: &str| {
+                    request
+                        .headers()
+                        .iter()
+                        .filter(|h| h.name().eq_ignore_ascii_case(name))
+                        .map(|h| String::from_utf8(h.value().to_vec()).unwrap())
+                        .collect::<Vec<_>>()
+                };
+                let (target, header, cookie) = match location {
+                    Query => (format!("{HERE}/?key={sent}"), vec![], vec![]),
+                    ParameterLocation::Header => {
+                        (format!("{HERE}/"), vec![sent.to_owned()], vec![])
+                    }
+                    _ => (format!("{HERE}/"), vec![], vec![format!("key={sent}")]),
+                };
+                assert_eq!(request.target(), target, "{context}");
+                assert_eq!(field("key"), header, "{context}");
+                assert_eq!(field("cookie"), cookie, "{context}");
+            }
+            // Another alternative is elected: only a required parameter needs the held key.
+            let request = op
+                .request()
+                .security(1)
+                .credential("a", held("k", HERE))
+                .credential("other", Credential::bearer("t", vec![HERE.into()]))
+                .prepare()
+                .unwrap();
+            let text = format!(
+                "{} {}",
+                request.target(),
+                request
+                    .headers()
+                    .iter()
+                    .filter(|h| !h.name().eq_ignore_ascii_case("authorization"))
+                    .map(|h| String::from_utf8_lossy(h.value()).into_owned())
+                    .collect::<String>()
+            );
+            assert_eq!(
+                text.ends_with('k') || text.contains("key=k"),
+                required,
+                "{text}"
+            );
+        }
+        let op = build(name, false, "trace");
+        for request in [
+            op.request().security(0).parameter(location, "key", &"v"),
+            op.request().security(0).credential("a", held("k", HERE)),
+        ] {
+            assert!(request.prepare().is_err(), "TRACE {name}");
+        }
+    }
 }

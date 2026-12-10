@@ -19,14 +19,14 @@ fn deep_object_scalar_uses_its_name() {
 
 #[test]
 fn explicit_formats_extend_only_undefined_shapes() {
-    use dynamic_openapi_client::{ArrayFormat::*, ArrayFormatNeed};
+    use dynamic_openapi_client::ArrayFormat::*;
     let op = operation(
         "/",
         json!({"parameters":[{"in":"query","name":"q","style":"deepObject",
         "schema":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"string"}]}}]}),
     );
     let formats = op.parameters().unwrap()[0].array_formats;
-    assert_eq!(formats.need, ArrayFormatNeed::Required);
+    assert!(formats.required);
     for (f, text) in [
         (Brackets, "q%5B%5D=a&q%5B%5D=b"),
         (Indices, "q%5B0%5D=a&q%5B1%5D=b"),
@@ -64,7 +64,7 @@ fn explicit_formats_extend_only_undefined_shapes() {
 
 #[test]
 fn indexed_form_records_keep_order_and_empty_members_refuse() {
-    use dynamic_openapi_client::{ArrayFormat::*, ArrayFormatNeed, Limits, form::FormField};
+    use dynamic_openapi_client::{ArrayFormat::*, Limits, form::FormField};
     let media = "application/x-www-form-urlencoded";
     let op = form(
         media,
@@ -72,7 +72,7 @@ fn indexed_form_records_keep_order_and_empty_members_refuse() {
         json!({"style":"deepObject"}),
     );
     let formats = op.describe_form_field(media, "icon").unwrap().array_formats;
-    assert_eq!(formats.need, ArrayFormatNeed::Required);
+    assert!(formats.required);
     assert_eq!(formats.formats, &[Brackets, Indices]);
     let send = |v| {
         op.request()
@@ -93,27 +93,23 @@ fn indexed_form_records_keep_order_and_empty_members_refuse() {
 
 #[test]
 fn all_of_combines_the_type_with_member_declarations() {
-    use dynamic_openapi_client::ArrayFormatNeed;
     let op = operation(
         "/",
         json!({"parameters":[{"in":"query","name":"q","style":"deepObject","schema":{"allOf":[{"type":"object"},{"properties":{"label":{"type":"string"}}}]}}]}),
     );
-    assert_eq!(
-        op.parameters().unwrap()[0].array_formats.need,
-        ArrayFormatNeed::None
-    );
+    let formats = op.parameters().unwrap()[0].array_formats;
+    assert!(!formats.required && formats.formats.is_empty());
 }
 
 #[test]
 fn whole_query_uses_the_form_fields_and_keeps_an_empty_query() {
-    use dynamic_openapi_client::{ArrayFormat, ArrayFormatNeed, Document, Limits, form::FormField};
+    use dynamic_openapi_client::{ArrayFormat, Document, Limits, form::FormField};
     let doc=Document::parse(r#"{"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"parameters":[{"name":"filter","in":"querystring","content":{"application/x-www-form-urlencoded":{"encoding":{"criteria":{"style":"deepObject"}},"schema":{"properties":{"criteria":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}}}}}}]}}}}"#,None,Limits::default()).unwrap();
     let op = doc.operations().next().unwrap();
-    assert_eq!(
+    assert!(
         op.querystring_array_formats("filter", "criteria")
             .unwrap()
-            .need,
-        ArrayFormatNeed::Required
+            .required
     );
     let field = FormField::value("criteria", &json!({"tags":["a","b"]}), Limits::default())
         .unwrap()

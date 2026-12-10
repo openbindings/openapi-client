@@ -844,8 +844,8 @@ pub(crate) fn encode<'a>(
                     edition == Edition::OpenApi32,
                     &mut work.facts,
                 )?
-                .need
-                    == crate::ArrayFormatNeed::None
+                .formats
+                .is_empty()
             {
                 return Err(media.authored.error(Code::InvalidSelection));
             }

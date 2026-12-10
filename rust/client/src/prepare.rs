@@ -17,7 +17,8 @@ use std::{
 pub enum ParameterLocation {
     Path,
     Query,
-    /// An OpenAPI 3.2 parameter carrying a URL-encoded form as the entire query.
+    /// An OpenAPI 3.2 parameter carrying a URL-encoded form as the entire query. Supply
+    /// it with [`crate::RequestBuilder::querystring_fields`].
     QueryString,
     Header,
     Cookie,
@@ -1448,7 +1449,7 @@ impl Operation {
     ) -> Result<(), Diagnostic> {
         let mut facts = crate::schema_facts::FactWork::new(&self.store.limits, cancel);
         for p in parameters {
-            p.array_formats = self.parameter_formats(p, &mut facts)?;
+            p.array_formats = crate::array_format::hint(self.parameter_formats(p, &mut facts))?;
         }
         Ok(())
     }
@@ -2710,8 +2711,8 @@ impl Operation {
                         p,
                         &mut crate::schema_facts::FactWork::new(&limits, cancellation),
                     )?
-                    .need
-                    == crate::ArrayFormatNeed::None
+                    .formats
+                    .is_empty()
             {
                 return Err(p.node.error(Code::InvalidSelection));
             }
@@ -3874,10 +3875,8 @@ fn accept_header(
             || failures
                 .iter()
                 .any(|n| status_key(*n) == Some(status.as_str()));
-        for (name, _) in content
-            .members()
-            .ok_or_else(|| content.error(Code::InvalidDeclaration))?
-        {
+        // A content that is no object matches nothing, as a malformed key does.
+        for (name, _) in content.members().into_iter().flatten() {
             success_keys |= success;
             let Ok(mut range) = parse_media(name, true) else {
                 continue;

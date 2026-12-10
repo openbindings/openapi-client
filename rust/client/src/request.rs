@@ -490,16 +490,7 @@ impl RequestBuilder {
         event: usize,
     ) {
         if location == ParameterLocation::QueryString {
-            if let Some(members) = value.members() {
-                if let Some(fields) = self.admitted_fields(
-                    members.map(|(k, v)| crate::form::FormField::exact(k, v)),
-                    false,
-                ) {
-                    self.whole_query = Some((name.to_owned(), fields, event));
-                }
-            } else {
-                self.latch(value.error(Code::UnsupportedValue));
-            }
+            self.latch(value.error(Code::UnsupportedParameter));
             return;
         }
         self.parameters.push(ParameterDraft {

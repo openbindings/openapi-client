@@ -655,12 +655,14 @@ impl Operation {
                 .unwrap_or_else(|| schema.value.clone());
             let requirement = self.hint(&roots, &name, facts, &schema.value)?;
             fields.push(BodyFieldDescription {
-                array_formats: self.field_array_formats(
-                    media,
-                    &name,
-                    parsed.essence == "multipart/form-data",
-                    facts,
-                )?,
+                array_formats: facts.hint(|facts| {
+                    crate::array_format::hint(self.field_array_formats(
+                        media,
+                        &name,
+                        parsed.essence == "multipart/form-data",
+                        facts,
+                    ))
+                })?,
                 name,
                 requirement,
                 schemas: self.field_sources(&selection, work)?,
@@ -685,6 +687,8 @@ impl Operation {
         if !(schema.value.get("$ref").is_some() && !schema.profile.modern())
             && let Some(properties) = schema.value.get("properties")
         {
+            let multipart = crate::prepare::parse_media(&media.media_type, true)?.essence
+                == "multipart/form-data";
             for (name, property) in properties
                 .members()
                 .ok_or_else(|| properties.error(Code::InvalidDeclaration))?
@@ -694,13 +698,11 @@ impl Operation {
                     continue;
                 }
                 fields.push(BodyFieldDescription {
-                    array_formats: self.field_array_formats(
-                        media,
-                        name,
-                        crate::prepare::parse_media(&media.media_type, true)?.essence
-                            == "multipart/form-data",
-                        facts,
-                    )?,
+                    array_formats: facts.hint(|facts| {
+                        crate::array_format::hint(
+                            self.field_array_formats(media, name, multipart, facts),
+                        )
+                    })?,
                     name: work.text(&property, name)?,
                     requirement: FieldRequirement::UnknownHint,
                     schemas: vec![
