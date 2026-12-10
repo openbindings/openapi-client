@@ -227,6 +227,11 @@ pub enum DiagnosticReason {
     AmbiguousStyleDelimiter,
     /// A named YAML syntax or profile refusal.
     Yaml(crate::diagnostics::YamlReason),
+    /// The JSON parser's syntax reason, without source positions or input data.
+    JsonSyntax {
+        /// A description of the syntax failure.
+        message: String,
+    },
     /// A YAML parser syntax message with input values omitted.
     YamlSyntax {
         /// A description of the syntax failure.
@@ -883,7 +888,9 @@ impl Diagnostic {
     pub(crate) fn fmt_structured(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.code)?;
         match self.reason() {
-            Some(DiagnosticReason::YamlSyntax { message }) => write!(f, ": {message}")?,
+            Some(
+                DiagnosticReason::JsonSyntax { message } | DiagnosticReason::YamlSyntax { message },
+            ) => write!(f, ": {message}")?,
             Some(reason) => write!(f, ": {reason:?}")?,
             None => {}
         }

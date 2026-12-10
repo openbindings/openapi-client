@@ -1,5 +1,7 @@
 # Unreleased (0.0.0)
 
+- Preserve JSON syntax reasons and locate raw control characters at the offending byte.
+
 - Point YAML indentation and block sequence separator diagnostics at the
   offending tab byte.
 
