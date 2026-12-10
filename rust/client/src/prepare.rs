@@ -521,7 +521,7 @@ pub(crate) struct Compiled {
 struct RequestDeclarations {
     body: Option<BodyDeclaration>,
     responses: Vec<(String, Value)>,
-    accept: Option<Header>,
+    accept: OnceLock<Result<Option<Header>, Diagnostic>>,
 }
 /// Immutable request plan. Preparing or cloning it does not authorize a retry.
 /// A host retaining this request also retains its operation, compiled declarations
@@ -2293,17 +2293,10 @@ impl Operation {
                     responses.push((key, value.target));
                 }
                 work.checkpoint()?;
-                let accept = accept_header(
-                    &responses,
-                    None,
-                    &[],
-                    &self.store.limits,
-                    self.store.edition == Ok(Edition::OpenApi32),
-                )?;
                 Ok(RequestDeclarations {
                     body,
                     responses,
-                    accept,
+                    accept: OnceLock::new(),
                 })
             })();
             cancellation.check()?;
@@ -2759,13 +2752,26 @@ impl Operation {
             append_pairs(&mut value, &cookies, "; ", cancellation)?;
             headers.push(Header::sensitive("Cookie", value.as_bytes()));
         }
+        let default_accept = declarations
+            .accept
+            .get_or_init(|| {
+                accept_header(
+                    &declarations.responses,
+                    None,
+                    &[],
+                    &limits,
+                    self.store.edition == Ok(Edition::OpenApi32),
+                )
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
         if let Some(i) = headers
             .iter()
             .position(|h| h.name().eq_ignore_ascii_case("accept"))
         {
             let accept = headers.remove(i);
             headers.push(accept);
-        } else if let Some(accept) = &declarations.accept {
+        } else if let Some(accept) = default_accept {
             headers.push(accept.clone());
         }
         if let Some(media) = media {

@@ -232,8 +232,7 @@ pub enum DiagnosticReason {
     UnsupportedStyleCombination,
     /// An optional OpenAPI 3.x parameter declares neither `schema` nor `content`.
     MissingParameterValueDescription,
-    /// A nested value, a null member or a value the style cannot carry, such as a
-    /// scalar for `deepObject`, requires a separately selected serialization convention.
+    /// The supplied value has no representation under the selected style or convention.
     UnsupportedStyleValue,
     /// This field needs an explicit serialization convention.
     ArrayFormatRequired {
