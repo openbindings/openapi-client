@@ -1352,6 +1352,40 @@ impl Operation {
             _ => Err(root.error(Code::AmbiguousSelection)),
         }
     }
+    // Server indices are local to the operation. A concrete key can use a
+    // different index or inherit a different list at the same destination.
+    fn has_server_at(&self, target: &str, election: &Selection) -> bool {
+        if election.base_url.is_some() {
+            return true;
+        }
+        let same = |base: String| {
+            base.strip_suffix('/').unwrap_or(&base) == target.strip_suffix('/').unwrap_or(target)
+        };
+        let Some(servers) = self.inspect().servers else {
+            return self.choose_target(&Selection::default()).is_ok_and(same);
+        };
+        let Some(entries) = servers.elements() else {
+            return false;
+        };
+        entries.enumerate().any(|(index, server)| {
+            let mut selected = Selection {
+                server: Some(index),
+                ..Selection::default()
+            };
+            if !election.variables.is_empty()
+                && let Some(variables) = server.get("variables")
+            {
+                selected.variables.extend(
+                    election
+                        .variables
+                        .iter()
+                        .filter(|(name, _)| variables.get(name).is_some())
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+            }
+            self.choose_target(&selected).is_ok_and(same)
+        })
+    }
     /// Inspect which array conventions can carry a query parameter's declared shapes.
     pub fn query_array_formats(&self, name: &str) -> Result<crate::ArrayFormats, Diagnostic> {
         let cancel = crate::Cancellation::default();
@@ -2631,9 +2665,7 @@ impl Operation {
                         store: self.store.clone(),
                         index,
                     };
-                    if op.choose_target(&input.selection).is_ok_and(|base| {
-                        base.trim_end_matches('/') == target.trim_end_matches('/')
-                    }) {
+                    if op.has_server_at(&target, &input.selection) {
                         return Err(Diagnostic::new(Code::InvalidDestination));
                     }
                 }

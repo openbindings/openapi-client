@@ -38,3 +38,18 @@ fn fixed_pairs_are_visible_and_cannot_be_overwritten() {
             .is_err()
     );
 }
+
+#[test]
+fn concrete_precedence_uses_the_destination_server() {
+    use dynamic_openapi_client::{Document, Limits, diagnostics::Code, inspect::Method};
+    let doc=Document::parse(r#"{"openapi":"3.1.2","paths":{"/{id}":{"get":{"servers":[{"url":"https://first.example"},{"url":"https://shared.example"}],"parameters":[{"name":"id","in":"path","required":true,"schema":{}}]}},"/fixed":{"post":{"servers":[{"url":"https://shared.example"}]}}}}"#,None,Limits::default()).unwrap();
+    let op = doc.operation("/{id}", Method::Get).unwrap();
+    let request = |index| {
+        op.request()
+            .server(index)
+            .parameter(ParameterLocation::Path, "id", &"fixed")
+            .prepare()
+    };
+    assert_eq!(request(1).unwrap_err().code(), Code::InvalidDestination);
+    assert_eq!(request(0).unwrap().target(), "https://first.example/fixed");
+}
