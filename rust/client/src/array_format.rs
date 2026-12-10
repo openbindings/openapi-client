@@ -25,9 +25,126 @@ pub struct ArrayFormats {
     /// Whether a declared shape needs a caller choice. Otherwise only a value whose
     /// shape the declaration leaves open can need one.
     pub required: bool,
+    /// At least one resolved root declares a collection.
+    pub collection: bool,
+    /// At least one root explicitly admits a scalar type.
+    pub scalar: bool,
+    /// A styled array item cannot produce exactly one pair with the field name.
+    pub item_unrepresentable: bool,
+    config: Config,
     /// Supported conventions in brackets, indices, repeat, comma order. Empty when the
     /// style defines every declared shape or no choice applies.
     pub formats: &'static [ArrayFormat],
+}
+impl ArrayFormats {
+    /// Visit the logical pairs of a sample value with the inspected style.
+    /// Names and values are emitted before percent encoding.
+    pub fn visit_pairs(
+        &self,
+        name: &str,
+        value: &Value,
+        format: ArrayFormat,
+        limit: usize,
+        mut visit: impl FnMut(PairEvent<'_>) -> Result<(), Diagnostic>,
+    ) -> Result<(), Diagnostic> {
+        if !self.formats.contains(&format) {
+            return Err(invalid(value));
+        }
+        visit_pairs(
+            value,
+            name,
+            self.config,
+            value,
+            Some(format),
+            limit,
+            &mut visit,
+        )
+    }
+}
+
+/// A logical name/value pair, before a query or form applies transport encoding.
+pub enum PairEvent<'a> {
+    /// Start a pair, optionally with a bracketed member name.
+    Start(&'a str, Option<&'a str>),
+    /// A value or member name. Member names are always percent encoded in queries.
+    Text(&'a str, bool),
+    /// A style delimiter separating two values.
+    Delimiter(&'a str),
+    /// Complete the pair.
+    End,
+}
+
+/// Serialize a named Encoding Object's style branch using the form request writer.
+pub fn visit_form_pairs(
+    name: &str,
+    value: &Value,
+    encoding: &Value,
+    multipart: bool,
+    format: Option<ArrayFormat>,
+    limit: usize,
+    mut visit: impl FnMut(PairEvent<'_>) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    let cfg = crate::form::style(
+        Some(encoding),
+        crate::inspect::Edition::OpenApi31,
+        multipart,
+    )?
+    .ok_or_else(|| encoding.error(Code::InvalidDeclaration))?;
+    if format.is_none()
+        && needs_format(value, cfg)
+        && let Err(error) = style::walk(value, name, cfg, encoding, &mut |_| Ok(()))
+        && matches!(
+            error.reason(),
+            Some(DiagnosticReason::AmbiguousStyleDelimiter)
+        )
+    {
+        return Err(error);
+    }
+    visit_pairs(value, name, cfg, encoding, format, limit, &mut visit)
+}
+
+fn visit_pairs(
+    value: &Value,
+    name: &str,
+    cfg: Config,
+    source: &Value,
+    format: Option<ArrayFormat>,
+    limit: usize,
+    visit: &mut dyn FnMut(PairEvent<'_>) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    walk(
+        value,
+        name,
+        cfg,
+        source,
+        format,
+        limit,
+        &mut |event| match event {
+            Event::Atom(Atom::Scalar(v))
+                if cfg.reserved
+                    && !cfg.explode
+                    && cfg.style == Style::Form
+                    && collection(value)
+                    && style::bytes(v)?.contains(&b',') =>
+            {
+                Err(v
+                    .error(Code::UnsupportedValue)
+                    .reasoned(DiagnosticReason::AmbiguousStyleDelimiter))
+            }
+            Event::Check => Ok(()),
+            Event::Begin(Name::Plain(name)) => visit(PairEvent::Start(name, None)),
+            Event::Begin(Name::Deep(name, key)) => visit(PairEvent::Start(name, Some(key))),
+            Event::Atom(Atom::Scalar(v)) => {
+                visit(PairEvent::Text(v.as_str().unwrap_or_else(|| v.raw()), true))
+            }
+            Event::Atom(Atom::Json(v)) => visit(PairEvent::Text(v.raw(), true)),
+            Event::Atom(Atom::Key(k)) => visit(PairEvent::Text(k, false)),
+            Event::Atom(Atom::Separator(s) | Atom::Delimiter(s)) => visit(PairEvent::Delimiter(
+                std::str::from_utf8(s).expect("ASCII style delimiter"),
+            )),
+            Event::End => visit(PairEvent::End),
+        },
+    )
 }
 const ALL: &[ArrayFormat] = &[
     ArrayFormat::Brackets,
@@ -36,6 +153,15 @@ const ALL: &[ArrayFormat] = &[
     ArrayFormat::Comma,
 ];
 pub(crate) const NONE: ArrayFormats = ArrayFormats {
+    collection: false,
+    scalar: false,
+    item_unrepresentable: false,
+    config: Config {
+        style: Style::Form,
+        explode: true,
+        reserved: false,
+        multipart: false,
+    },
     required: false,
     formats: &[],
 };
@@ -46,6 +172,7 @@ pub(crate) fn hint(result: Result<ArrayFormats, Diagnostic>) -> Result<ArrayForm
         Err(error) if error.code() != Code::Cancelled => Ok(ArrayFormats {
             required: false,
             formats: ALL,
+            ..NONE
         }),
         other => other,
     }
@@ -240,6 +367,8 @@ pub(crate) fn inspect(
     let mut required = false;
     let mut indexed = false;
     let mut impossible = false;
+    let mut collection = false;
+    let mut scalar = false;
     while let Some((mut nodes, depth, item, single)) = pending.pop() {
         nodes.sort_unstable();
         nodes.dedup();
@@ -294,6 +423,16 @@ pub(crate) fn inspect(
             if types.is_none() && !object && !array {
                 open = true;
             }
+            scalar |= depth == 0
+                && [
+                    SchemaType::Number,
+                    SchemaType::Integer,
+                    SchemaType::Boolean,
+                    SchemaType::String,
+                ]
+                .into_iter()
+                .any(accepts);
+            collection |= depth == 0 && (array || object);
             if item && (array || object) {
                 indexed = true;
             }
@@ -353,10 +492,20 @@ pub(crate) fn inspect(
             other => other?,
         }
         if impossible {
-            return Ok(NONE);
+            return Ok(ArrayFormats {
+                item_unrepresentable: true,
+                collection,
+                scalar,
+                config: cfg,
+                ..NONE
+            });
         }
     }
     Ok(ArrayFormats {
+        collection,
+        scalar,
+        item_unrepresentable: false,
+        config: cfg,
         required,
         formats: if !required && !open {
             &[]

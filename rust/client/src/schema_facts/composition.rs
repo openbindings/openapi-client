@@ -13,6 +13,16 @@ pub(crate) fn read(
     choices: Option<&[(NodeKey, Option<NodeKey>)]>,
     work: &mut FactWork<'_>,
 ) -> Result<Reading, Diagnostic> {
+    read_branches(graph, roots, choices, work, true)
+}
+
+pub(crate) fn read_branches(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    choices: Option<&[(NodeKey, Option<NodeKey>)]>,
+    work: &mut FactWork<'_>,
+    alternatives: bool,
+) -> Result<Reading, Diagnostic> {
     let mut nodes = Vec::new();
     enum Step {
         Visit(NodeKey, usize, usize),
@@ -82,20 +92,13 @@ pub(crate) fn read(
         if !profile.modern() && value.get("$ref").is_some() {
             continue;
         }
-        if let Some(site) = ["if", "then", "else", "not"]
-            .iter()
-            .find_map(|k| value.get(k))
-        {
-            return Err(crate::schema::schema_error(
-                &site,
-                Code::UnsupportedSchema,
-                SchemaReason::Composition,
-            ));
-        }
         if first_visit {
             nodes.push(node);
         }
         for keyword in ["allOf", "oneOf", "anyOf"] {
+            if !alternatives && keyword != "allOf" {
+                continue;
+            }
             let Some(site) = value.get(keyword) else {
                 continue;
             };

@@ -79,3 +79,8 @@ When a path template expands to a concrete path for the same method and server, 
 Two embedded schemas can claim the same normalized identifier. Resolving that identifier or a fragment under it returns `IdentityCollision` with both declaration positions. Other schema references in the document remain usable.
 
 A relative OpenAPI 3.2 `$self` without a retrieval URI identifies the document privately. Local references resolve against that identity. References to unknown resources under it have no retrieval URI.
+
+
+A named form can use `FormField::named_properties()` in OpenAPI 3.2 to select a field by its exact name through references and `allOf`. A matching nonempty `patternProperties` declaration or an applicable nonempty `additionalProperties` declaration returns `FormReason::DynamicField`. Empty and boolean declarations leave the default available. Null parts in an explicit array retain their schema position and contribute no bytes under this selection.
+
+`ArrayFormats::visit_pairs` and `visit_form_pairs` expose the logical name/value pairs in request order before percent encoding or multipart framing. An item that cannot produce one styled pair carrying the original name has the reason `FormReason::ItemPair`. When two query or cookie parameters produce the same name in OpenAPI 3.2, `ParameterNameCollision` identifies both parameter declarations.

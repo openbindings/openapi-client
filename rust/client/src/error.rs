@@ -292,6 +292,13 @@ pub enum DiagnosticReason {
     UnsupportedReferencePosition,
     /// Multiple caller entries target the same declared parameter.
     DuplicateParameter,
+    /// Two parameter declarations contributed the same query or cookie name.
+    ParameterNameCollision {
+        /// Earlier contributing parameter declaration.
+        first: String,
+        /// Later contributing parameter declaration.
+        second: String,
+    },
     /// Two explicit builder events assigned the same field or key.
     DuplicateAssignment {
         /// Zero-based first assignment event.

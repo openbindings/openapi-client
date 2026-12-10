@@ -71,7 +71,7 @@ pub(crate) enum Fact<T> {
     Invalid(Diagnostic),
 }
 pub(crate) struct FactWork<'a> {
-    limits: &'a Limits,
+    pub(crate) limits: &'a Limits,
     cancellation: &'a Cancellation,
     used: usize,
     hints: usize,
