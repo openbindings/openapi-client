@@ -174,6 +174,7 @@ pub struct Parameter {
     reserved: bool,
     unsupported: Option<&'static DiagnosticReason>,
     content: Option<crate::style::ContentCodec>,
+    fixed: bool,
     collection: Option<String>,
     schema_context: Option<SchemaDeclaration>,
 }
@@ -197,6 +198,10 @@ impl Parameter {
     /// Effective required flag after declaration checks.
     pub fn required(&self) -> bool {
         self.required
+    }
+    /// Whether a literal pair in the Paths key supplies this query parameter.
+    pub fn supplied_by_key(&self) -> bool {
+        self.fixed
     }
     /// Why this declaration cannot send any value. A supported declaration can
     /// still refuse a particular value during preparation.
@@ -502,6 +507,8 @@ pub struct EffectiveOperationDescription {
 pub(crate) struct Compiled {
     parameters: Arc<[Parameter]>,
     usage: DescriptorUsage,
+    path: String,
+    query: String,
     request: OnceLock<Result<RequestDeclarations, Diagnostic>>,
 }
 struct RequestDeclarations {
@@ -1858,6 +1865,7 @@ impl Operation {
                 .error(Code::InvalidDeclaration)
                 .reasoned(DiagnosticReason::UnsupportedReferencePosition));
         }
+        let (path, key_query) = crate::paths_key::components(self.path());
         let mut parameters: Vec<Parameter> = vec![];
         for resolved in self.effective_parameter_references(work)? {
             let p = resolved.target.clone();
@@ -1882,9 +1890,9 @@ impl Operation {
                     return Err(p.error(Code::InvalidDeclaration));
                 }
                 let mut found = false;
-                for (index, _) in self.path().match_indices('{') {
+                for (index, _) in path.match_indices('{') {
                     work.step(&p)?;
-                    if self.path()[index + 1..]
+                    if path[index + 1..]
                         .strip_prefix(&name)
                         .is_some_and(|tail| tail.starts_with('}'))
                     {
@@ -1892,7 +1900,7 @@ impl Operation {
                         break;
                     }
                 }
-                if !found {
+                if !found && !key_query.contains(&format!("{{{name}}}")) {
                     return Err(p.error(Code::InvalidDeclaration));
                 }
             }
@@ -2074,6 +2082,9 @@ impl Operation {
             let param = Parameter {
                 resolved,
                 node: p.clone(),
+                fixed: location == ParameterLocation::Query
+                    && !key_query.is_empty()
+                    && crate::paths_key::fixed(key_query, &name),
                 name: work.text(&p, &name)?,
                 location,
                 required,
@@ -2094,7 +2105,10 @@ impl Operation {
         let mut work = DescriptorWork::with_cancellation(&self.store.limits, cancellation);
         let parameters = self.parameter_declarations(&mut work)?;
         work.checkpoint()?;
+        let (path, query) = crate::paths_key::components(self.path());
         Ok(Arc::new(Compiled {
+            path: crate::paths_key::literal(path, false),
+            query: query.to_owned(),
             parameters: parameters.into(),
             usage: work.usage,
             request: OnceLock::new(),
@@ -2230,8 +2244,8 @@ impl Operation {
         let mut target = self
             .choose_target(&input.selection)
             .map_err(|e| e.election(SelectionKind::Server, input.selection.server, None))?;
-        let mut path = self.path().to_owned();
-        if path.contains('?') || path.contains('#') || !path.starts_with('/') {
+        let mut path = compiled.path.clone();
+        if self.path().contains('\\') || !path.starts_with('/') {
             return Err(self.value().error(Code::InvalidDeclaration));
         }
         if path.len() > limits.target_bytes {
@@ -2255,7 +2269,8 @@ impl Operation {
         let mut used = HashSet::new();
         let mut parameter_target_bytes = 0usize;
         let mut parameter_header_bytes = 0usize;
-        for p in compiled.parameters.iter() {
+        let mut placed = Vec::new();
+        for (pi, p) in compiled.parameters.iter().enumerate() {
             cancellation.check()?;
             let values: Vec<_> = input
                 .parameters
@@ -2265,6 +2280,12 @@ impl Operation {
                     v.location == p.location && same_name(&v.name, &p.name, p.location)
                 })
                 .collect();
+            if p.fixed {
+                if !values.is_empty() {
+                    return Err(p.node.error(Code::InvalidSelection));
+                }
+                continue;
+            }
             if values.len() > 1 {
                 let (index, value) = values[1];
                 return Err(p
@@ -2325,10 +2346,26 @@ impl Operation {
                 )
             }
             .map_err(|e| e.contextual(parameter_context(index, value)))?;
+            let in_query = !compiled.query.is_empty()
+                && compiled.query.contains(&format!("{{{}}}", p.name))
+                && matches!(
+                    p.location,
+                    ParameterLocation::Query | ParameterLocation::Path
+                );
+            if in_query && p.location == ParameterLocation::Query {
+                placed.push((pi, &value.value, scalar.pairs));
+                continue;
+            }
             match p.location {
                 ParameterLocation::Path => {
+                    if in_query {
+                        placed.push((pi, &value.value, Vec::new()));
+                    }
                     let marker = format!("{{{}}}", p.name);
                     let count = path.matches(&marker).count();
+                    if count != 0 && scalar.value.is_empty() {
+                        return Err(Diagnostic::new(Code::InvalidDestination));
+                    }
                     let extra = scalar.value.len().saturating_sub(marker.len());
                     if count
                         .checked_mul(extra)
@@ -2361,6 +2398,18 @@ impl Operation {
                 ParameterLocation::Cookie => cookies.extend(scalar.pairs),
             }
         }
+        let mut bare = Vec::new();
+        if !compiled.query.is_empty() {
+            let (mut prefix, no_equal) = crate::paths_key::expand(
+                &compiled.query,
+                &compiled.parameters,
+                &placed,
+                limits.target_bytes,
+            )?;
+            bare = no_equal;
+            prefix.append(&mut query);
+            query = prefix;
+        }
         if used.len() != input.parameters.len() {
             let (index, value) = input
                 .parameters
@@ -2379,9 +2428,40 @@ impl Operation {
         // HTTP URL stacks. Check the completed path because separate substitutions
         // and authored text can compose a dot segment. Empty segments remain valid.
         // Server reference resolution and encoded-dot host admission are independent.
-        if path.split('/').any(|segment| matches!(segment, "." | "..")) {
+        if path.split('/').any(|segment| {
+            matches!(segment, "." | "..")
+                || segment.contains('%')
+                    && uri::percent_decode(segment).is_ok_and(|s| s == "." || s == "..")
+        }) {
             return Err(Diagnostic::new(Code::InvalidDestination)
                 .contextual(DiagnosticContext::PreparedRequest));
+        }
+        if compiled.path.contains('{') {
+            let concrete = self.store.concrete_paths.get_or_init(|| {
+                let mut keys: HashMap<String, Vec<usize>> = HashMap::new();
+                for (i, r) in self.store.records.iter().enumerate() {
+                    let (p, _) = crate::paths_key::components(&r.path);
+                    if !p.contains('{') {
+                        keys.entry(crate::paths_key::literal(p, false))
+                            .or_default()
+                            .push(i);
+                    }
+                }
+                keys
+            });
+            if let Some(indices) = concrete.get(&path) {
+                for &index in indices {
+                    let op = Operation {
+                        store: self.store.clone(),
+                        index,
+                    };
+                    if op.choose_target(&input.selection).is_ok_and(|base| {
+                        base.trim_end_matches('/') == target.trim_end_matches('/')
+                    }) {
+                        return Err(Diagnostic::new(Code::InvalidDestination));
+                    }
+                }
+            }
         }
         target.truncate(target.len() - usize::from(target.ends_with('/')));
         let target_size = target.len().saturating_add(path.len());
@@ -2494,7 +2574,21 @@ impl Operation {
             }
             target.reserve_exact(size.saturating_add(1));
             target.push('?');
-            append_pairs(&mut target, &query, "&", cancellation)?;
+            if bare.is_empty() {
+                append_pairs(&mut target, &query, "&", cancellation)?;
+            } else {
+                for (i, (k, v)) in query.iter().enumerate() {
+                    cancellation.check()?;
+                    if i != 0 {
+                        target.push('&');
+                    }
+                    target.push_str(k);
+                    if bare.binary_search(&i).is_err() {
+                        target.push('=');
+                        target.push_str(v);
+                    }
+                }
+            }
         }
         if target.len() > limits.target_bytes {
             return Err(Diagnostic::limited(

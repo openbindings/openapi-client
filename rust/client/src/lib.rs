@@ -13,6 +13,7 @@ mod error;
 #[doc = include_str!("../GRAPH.md")]
 pub mod graph;
 mod loading;
+mod paths_key;
 mod prepare;
 /// Owning schema inspection and reference access.
 #[doc = include_str!("../SCHEMAS.md")]

@@ -219,6 +219,7 @@ pub(crate) struct Store {
     path_conflicts: HashMap<String, Vec<PathItemConflict>>,
     incomplete_paths: HashSet<String>,
     pub path_order: Vec<String>,
+    pub concrete_paths: OnceLock<HashMap<String, Vec<usize>>>,
     pub cached: AtomicUsize,
 }
 /// Immutable OpenAPI document with stable owned operation handles.
@@ -365,6 +366,7 @@ impl Document {
             path_conflicts: HashMap::new(),
             incomplete_paths: HashSet::new(),
             path_order: vec![],
+            concrete_paths: OnceLock::new(),
             cached: AtomicUsize::new(0),
         };
         if let Some(paths) = root.get("paths")
