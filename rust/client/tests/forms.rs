@@ -1091,9 +1091,11 @@ fn composed_forms_disclose_conflicts_and_use_the_whole_body_to_select() {
                 "application/octet-stream".into(),
                 "text/plain".into(),
                 r#"form field 0 "p""#.into(),
+                "supply a body that satisfies one of the listed branches".into(),
             ] {
                 assert!(message.contains(&expected), "{message}");
             }
+            assert!(!message.contains("select one explicitly"), "{message}");
         }
         let wire = multipart_body(&doc, vec![flag("unrelated")]);
         assert!(wire.contains("\r\ntrue\r\n"));
@@ -1140,27 +1142,161 @@ fn composed_forms_compare_codings_item_types_and_edition_media() {
 }
 
 #[test]
-fn composed_forms_refuse_before_omitting_a_supplied_value() {
+fn only_openapi_30_ignores_a_missing_required_read_only_member_for_requests() {
+    for edition in ["3.0.4", "3.1.2", "3.2.1"] {
+        let doc = composed_form(
+            json!({"properties":{"idDefinition":{"type":"integer","readOnly":true}},"oneOf":[
+                {"allOf":[
+                    {"required":["id","kind"],"properties":{"kind":{"enum":["text"]}}},
+                    {"properties":{"id":{"$ref":"#/components/schemas/Root/properties/idDefinition"},
+                                   "note":{"type":"string"}}}
+                ]},
+                {"properties":{"kind":{"enum":["file"]},"note":{"type":"object"}}}
+            ]}),
+            "multipart/form-data",
+            edition,
+        );
+        let fields = vec![
+            FormField::value("kind", "text", Limits::default()).unwrap(),
+            FormField::part("note", Part::bytes(b"hi")),
+        ];
+        if edition == "3.0.4" {
+            let wire = multipart_body(&doc, fields);
+            assert!(wire.contains("name=\"note\"\r\nContent-Type: text/plain\r\n\r\nhi"));
+        } else {
+            let error = doc
+                .operation_id("send")
+                .unwrap()
+                .request()
+                .form_fields(fields)
+                .prepare()
+                .unwrap_err();
+            assert!(matches!(
+                error.reason(),
+                Some(DiagnosticReason::FormBranchConflict { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn bytes_keep_their_wire_meaning_in_composed_forms() {
+    let first = json!({"properties":{"meta":{"type":"object"},"p":{"type":"string"}}});
+    let other = json!({"required":["file"],
+        "properties":{"meta":{"type":"string"},"p":{"type":"string","format":"binary"}}});
+    let fields = || {
+        vec![
+            FormField::part("meta", Part::bytes(br#"{"a":1}"#)),
+            FormField::part("p", Part::bytes(b"hi")),
+        ]
+    };
+    let media = "multipart/form-data";
+    let flat = composed_form(first.clone(), media, "3.0.4");
+    let composed = composed_form(json!({"oneOf":[first,other]}), media, "3.0.4");
+    let wire = multipart_body(&flat, fields());
+    assert!(wire.contains("Content-Type: application/json\r\n\r\n{\"a\":1}"));
+    assert_eq!(multipart_body(&composed, fields()), wire);
+
     let doc = composed_form(
-        json!({"allOf":[{"properties":{"p":{}}}]}),
-        "application/x-www-form-urlencoded",
+        json!({"anyOf":[
+            first,
+            {"properties":{"meta":{"allOf":[false]},"p":{"type":"object"}}}
+        ]}),
+        media,
         "3.1.2",
     );
-    for raw in ["null", "[]", r#"["keep",null]"#] {
-        let error = doc
-            .operation_id("send")
-            .unwrap()
-            .request()
-            .form_fields([
-                FormField::value("other", "data", Limits::default()).unwrap(),
-                FormField::exact("p", Value::parse(raw, Limits::default()).unwrap()),
-            ])
-            .prepare()
-            .unwrap_err();
-        assert_eq!(
-            error.reason(),
-            Some(&DiagnosticReason::Form(FormReason::OmittedValue))
+    assert_eq!(multipart_body(&doc, fields()), wire);
+}
+
+#[test]
+fn only_satisfied_form_combinations_decide_and_appear_in_conflicts() {
+    let doc = composed_form(
+        json!({"allOf":[
+            {"oneOf":[
+                {"required":["plain"],"properties":{"p":{"type":"string"}}},
+                {"required":["file"],"properties":{"p":{"type":"string","format":"binary"}}}
+            ]},
+            {"anyOf":[{"required":["x"]},{"required":["y"]},{"required":["z"]}]}
+        ]}),
+        "multipart/form-data",
+        "3.0.4",
+    );
+    let fields = |names: &[&'static str]| {
+        let mut fields = vec![FormField::part("p", Part::bytes(b"hi"))];
+        fields.extend(
+            names
+                .iter()
+                .map(|name| FormField::value(*name, &true, Limits::default()).unwrap()),
         );
+        fields
+    };
+    let wire = multipart_body(&doc, fields(&["plain", "x", "y"]));
+    assert!(wire.contains("Content-Type: text/plain\r\n\r\nhi"));
+
+    let error = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields(fields(&["plain", "file", "x", "y"]))
+        .prepare()
+        .unwrap_err();
+    let Some(DiagnosticReason::FormBranchConflict { branches }) = error.reason() else {
+        panic!("{error}");
+    };
+    assert_eq!(branches.len(), 4);
+    assert!(branches.iter().all(|branch| branch.sources.len() == 2));
+    let message = error.display_with_location().to_string();
+    for evidence in [
+        "oneOf/0",
+        "oneOf/1",
+        "anyOf/0",
+        "anyOf/1",
+        "text/plain",
+        "application/octet-stream",
+    ] {
+        assert!(message.contains(evidence), "{message}");
+    }
+    assert!(!message.contains("anyOf/2"), "{message}");
+}
+
+#[test]
+fn flat_and_composed_forms_use_the_same_null_and_empty_collection_rules() {
+    for (member, raw, expected) in [
+        (json!({}), "null", "other=data"),
+        (json!({"type":"array"}), "[]", "other=data"),
+        (
+            json!({"type":"array"}),
+            r#"["keep",null]"#,
+            "other=data&p=keep",
+        ),
+        (
+            json!({"type":"array","items":{"type":["object","null"]}}),
+            "[null]",
+            "other=data&p=null",
+        ),
+    ] {
+        for schema in [
+            json!({"properties":{"p":member}}),
+            json!({"properties":{"p":{"allOf":[member]}}}),
+            json!({"allOf":[{"properties":{"p":member}}]}),
+        ] {
+            let doc = composed_form(schema.clone(), "application/x-www-form-urlencoded", "3.1.2");
+            let request = doc
+                .operation_id("send")
+                .unwrap()
+                .request()
+                .form_fields([
+                    FormField::value("other", "data", Limits::default()).unwrap(),
+                    FormField::exact("p", Value::parse(raw, Limits::default()).unwrap()),
+                ])
+                .prepare()
+                .unwrap_or_else(|error| panic!("{schema}: {error}"));
+            assert_eq!(
+                request.body().unwrap().as_ref(),
+                expected.as_bytes(),
+                "{schema}"
+            );
+        }
     }
 }
 

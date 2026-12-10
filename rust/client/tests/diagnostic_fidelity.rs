@@ -103,3 +103,21 @@ fn json_description_keeps_syntax_details_when_yaml_also_refuses() {
     );
     assert!(Document::parse("{openapi: '3.1.2', paths: {}}", None, Limits::default()).is_ok());
 }
+
+#[test]
+fn truncated_json_points_to_the_end_of_text() {
+    for input in ["{", "{\r\n  \"a\":", "{\"a\":\"é", "{\"a\":\"🙂"] {
+        let error = Value::parse(input, Limits::default()).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidJson);
+        assert!(matches!(
+            error.reason(),
+            Some(DiagnosticReason::JsonSyntax { message }) if message.starts_with("EOF")
+        ));
+        let location = error.location().unwrap();
+        assert_eq!(
+            (location.start, location.end),
+            (input.len(), input.len()),
+            "{input:?}"
+        );
+    }
+}

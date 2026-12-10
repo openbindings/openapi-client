@@ -67,13 +67,27 @@ The tuple percent-encoding spelling is the client's policy P11.
 
 Schema evaluation is separate. The client reads only facts needed for an
 unambiguous wire representation. A root `allOf` contributes all its member
-declarations. For `anyOf` and `oneOf`, declarations that agree on the wire form
-supply that form. When they differ, required names, closed objects, member and
-item types, and simple literal values can distinguish one branch for the
-supplied body. Otherwise the located refusal names the competing branches and
-representations. A composed form refuses if encoding would omit a supplied
-member or array item. The original schema/encoding Values
-remain available. An inline field with explicit JSON media can retain an opaque
+declarations. A member's own `allOf` can supply compatible representation
+facts. When `anyOf` or `oneOf` declarations disagree, the client uses required
+names, closed objects, member and item types, and simple literal values to
+compare the supplied body with the branch combinations. A missing required
+read-only property in OpenAPI 3.0 does not rule a combination out. Supplied
+bytes have no JSON type and rule out a member schema only if it prohibits any
+value. If the matching combinations agree on a wire form, the client uses it.
+If they disagree, the located refusal lists the matching combinations and
+their representations. If none match, it lists the original alternatives.
+
+An empty collection emits no parts. A null with no selected media type emits
+no part. A null with a JSON representation is sent as JSON. These rules also
+apply to composed forms.
+
+A root `not`, or `not` on a supplied member used to compare alternatives, can
+prevent reading representation facts. So can `unevaluatedProperties` beside
+`allOf` in OpenAPI 3.1 and later. A schema in `additionalProperties` can
+contribute facts for an undeclared member and conflict with another
+declaration. The client compares these facts without using `discriminator`.
+
+The original schema and encoding values remain available. An inline field with explicit JSON media can retain an opaque
 field schema while copying its exact JSON value. This does not resolve schema
 references speculatively. Supported static references, anchors and compatible
 type conjunctions supply declaration facts, including field membership, default

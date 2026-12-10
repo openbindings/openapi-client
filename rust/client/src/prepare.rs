@@ -1744,6 +1744,10 @@ fn serialize_legacy(
 }
 impl Operation {
     /// Inspect effective parameters without compiling body/media/security requirements.
+    ///
+    /// The list can include header declarations OpenAPI ignores. Check
+    /// [Parameter::unsupported_reason] before offering or supplying a value.
+    ///
     /// Unsupported editions and invalid parameter declarations refuse; raw inspection remains.
     /// The owned sequence preserves effective order and each parameter's source owners.
     pub fn parameters(&self) -> Result<Vec<Parameter>, Diagnostic> {

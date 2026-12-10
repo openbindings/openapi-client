@@ -54,8 +54,6 @@ pub enum FormReason {
     DuplicateMetadata,
     /// A filename/name contains unsafe control characters.
     InvalidMetadata,
-    /// The composed form would omit a supplied member or array item.
-    OmittedValue,
     /// Bytes or the supplied value shape cannot use this representation.
     ValueShape,
 }
@@ -787,8 +785,8 @@ pub(crate) fn encode<'a>(
                 .and_then(|d| d.encoding.clone())
                 .or_else(|| media.encoding.as_ref().and_then(|e| e.get(&field.name)));
             let styled = style(encoding.as_ref(), edition, multipart)?.is_some();
-            let (selection, composed) = if edition != Edition::Swagger20 && !styled {
-                let (s, composed) = composition::property(
+            let selection = if edition != Edition::Swagger20 && !styled {
+                Some(composition::property(
                     graph,
                     &crate::form_description::root_selection(media),
                     &field.name,
@@ -796,16 +794,14 @@ pub(crate) fn encode<'a>(
                     &media.authored,
                     encoding.as_ref(),
                     Some((field, fields)),
-                )?;
-                (Some(s), composed)
+                )?)
             } else {
-                (None, false)
+                None
             };
             let source = encoding
                 .as_ref()
                 .or(schema.as_ref())
                 .unwrap_or(&media.authored);
-            let start = out.len();
             match &field.content {
                 ReadyValue::One(part) => plan(
                     &field.name,
@@ -870,24 +866,7 @@ pub(crate) fn encode<'a>(
                     }
                     Ok(())
                 }
-            }?;
-            if composed {
-                let supplied = match &field.content {
-                    ReadyValue::Many(parts) => parts.len(),
-                    ReadyValue::One(part) => match &part.payload {
-                        Payload::Value(v) => v.elements().map_or(1, |items| items.len()),
-                        Payload::Bytes(_) => 1,
-                    },
-                };
-                if supplied == 0 || out.len() - start != supplied {
-                    return Err(located(
-                        source,
-                        Code::UnsupportedValue,
-                        FormReason::OmittedValue,
-                    ));
-                }
             }
-            Ok(())
         })();
         result.map_err(|e| field_context(e, index, &field.name, None))?;
     }

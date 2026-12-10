@@ -612,7 +612,6 @@ impl Operation {
                 encoding.as_ref(),
                 None,
             )?
-            .0
         };
         let authored = legacy
             .map(|f| f.authored.clone())

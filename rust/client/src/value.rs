@@ -336,18 +336,22 @@ fn parse_error(e: serde_json::Error, text: &str, base: usize) -> Diagnostic {
     } else {
         Code::InvalidJson
     };
-    let line = text
-        .split_inclusive('\n')
-        .take(e.line().saturating_sub(1))
-        .map(str::len)
-        .sum::<usize>();
-    // serde_json's string scanner stops before consuming a raw control byte.
-    let column = if message.starts_with("control character") {
-        e.column()
+    let offset = if e.is_eof() {
+        text.len()
     } else {
-        e.column().saturating_sub(1)
+        let line = text
+            .split_inclusive('\n')
+            .take(e.line().saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>();
+        // serde_json stops before consuming a raw control byte in a string.
+        let column = if message.starts_with("control character") {
+            e.column()
+        } else {
+            e.column().saturating_sub(1)
+        };
+        (line + column).min(text.len())
     };
-    let offset = (line + column).min(text.len());
     let tail = &text.as_bytes()[offset..];
     let message = if tail.starts_with(b"//") || tail.starts_with(b"/*") {
         format!("{message} (comments are not allowed in JSON)")

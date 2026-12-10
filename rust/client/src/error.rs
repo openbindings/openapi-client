@@ -873,10 +873,9 @@ impl fmt::Display for Diagnostic {
             (Code::UnsupportedParameter, Some(DiagnosticReason::IgnoredHeaderParameter)) => {
                 "this header parameter declaration is ignored by OpenAPI"
             }
-            (
-                Code::UnsupportedValue,
-                Some(DiagnosticReason::Form(crate::form::FormReason::OmittedValue)),
-            ) => "the form representation would omit a supplied member or item",
+            (Code::AmbiguousSelection, Some(DiagnosticReason::FormBranchConflict { .. })) => {
+                "supply a body that satisfies one of the listed branches without also satisfying a branch with a different representation"
+            }
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"
             }

@@ -53,8 +53,9 @@ Check `discovery_complete()` and `graph_issues()` alongside the known inventory.
 An unresolved Path Item can hide duplicate IDs, so `operation_id(...)` refuses
 incomplete discovery. Explicit path/method lookup can still select unaffected
 operations. `parameters()` inspects effective parameters without compiling
-unrelated body or security declarations. `servers()` builds the effective server
-choices, which `describe()` leaves out because operations usually inherit one
+unrelated body or security declarations. Its list can include header declarations
+OpenAPI ignores. Check `Parameter::unsupported_reason()` before offering or
+supplying a value. `servers()` builds the effective server choices, which `describe()` leaves out because operations usually inherit one
 list: for OpenAPI 3.x, `inspect().servers` is the declaration they share, so a
 caller can build each distinct list once. `inspect()` exposes authored data.
 Descriptions can retain unsupported declarations; they do not guarantee a call

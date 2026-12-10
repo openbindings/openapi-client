@@ -2,6 +2,7 @@
 use super::*;
 use crate::form_description::{default_media, effective_coding, selected_items};
 use crate::graph::{Graph, NodeKey, key};
+use crate::schema::SchemaProfile;
 use crate::schema_facts::{
     FactQuery, FactValue, SchemaType,
     composition::{self, Reading},
@@ -21,16 +22,16 @@ pub(crate) fn property(
     source: &Value,
     encoding: Option<&Value>,
     input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
-) -> Result<(SchemaSelection, bool), Diagnostic> {
+) -> Result<SchemaSelection, Diagnostic> {
     match crate::form_description::selected_property(graph, roots, name, facts, source) {
         Err(e)
             if e.reason()
                 == Some(&DiagnosticReason::Schema(
                     crate::schema::SchemaReason::Composition,
                 )) => {}
-        other => return other.map(|s| (s, false)),
+        other => return other,
     }
-    composed_property(graph, roots, name, facts, source, encoding, input).map(|s| (s, true))
+    composed_property(graph, roots, name, facts, source, encoding, input)
 }
 
 fn composed_property(
@@ -156,21 +157,31 @@ fn composed_property(
     if evidence.len() > 1
         && let Some((_, fields)) = input
     {
-        let mut only = None;
-        for (i, c) in candidates.iter().enumerate() {
-            if matches_body(graph, &c.nodes, fields, facts)? {
-                if only.is_some() {
-                    only = None;
-                    break;
+        let mut declared = evidence.iter().peekable();
+        let mut matching = Vec::new();
+        for (i, candidate) in candidates.iter().enumerate() {
+            let wire = declared.next_if(|(index, _)| *index == i);
+            if matches_body(graph, &candidate.nodes, fields, facts)? {
+                let wire = wire.map_or_else(
+                    || signature(&candidate.property, facts),
+                    |(_, wire)| wire.clone(),
+                );
+                if let Err(error) = &wire
+                    && matches!(error.code(), Code::Cancelled | Code::Limit)
+                {
+                    return Err(error.clone());
                 }
-                only = Some(i);
+                matching.push((i, wire));
             }
         }
-        if let Some(i) = only {
-            if let Some((_, Err(e))) = evidence.iter().find(|(index, _)| *index == i) {
-                return Err(e.clone());
+        if let Some((first, wire)) = matching.first() {
+            if matching.iter().all(|(_, other)| other == wire) {
+                return wire
+                    .as_ref()
+                    .map(|_| candidates[*first].property.clone())
+                    .map_err(Diagnostic::clone);
             }
-            return Ok(candidates[i].property.clone());
+            evidence = matching;
         }
     }
     let mut branches = Vec::new();
@@ -180,7 +191,7 @@ fn composed_property(
     Err(conflict(graph, source, branches))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Wire {
     media: Vec<String>,
     coding: Option<String>,
@@ -289,7 +300,11 @@ fn matches_body(
                     .as_str()
                     .ok_or_else(|| name.error(Code::InvalidDeclaration))?;
                 facts.charge(fields.len() + 1, &schema)?;
-                if !fields.iter().any(|f| f.name == name) {
+                if !fields.iter().any(|f| f.name == name)
+                    && !(*graph.schemas.scope(node).expect("checked").profile
+                        == SchemaProfile::OpenApi30
+                        && read_only(graph, nodes, name, facts)?)
+                {
                     return Ok(false);
                 }
             }
@@ -329,6 +344,31 @@ fn matches_body(
     }
     Ok(true)
 }
+// In OpenAPI 3.0 a required read-only property applies only to responses.
+fn read_only(
+    graph: &Graph,
+    nodes: &[NodeKey],
+    name: &str,
+    facts: &mut FactWork<'_>,
+) -> Result<bool, Diagnostic> {
+    let mut properties = Vec::new();
+    for &node in nodes {
+        let schema = graph.value(node);
+        facts.charge(name.len() + 1, &schema)?;
+        if let Some(property) = schema.get("properties").and_then(|p| p.get(name)) {
+            properties.push(key(&property));
+        }
+    }
+    let Reading::Nodes(declarations) =
+        composition::read(graph, &SchemaSelection(properties), None, facts)?
+    else {
+        unreachable!()
+    };
+    Ok(declarations
+        .into_iter()
+        .any(|node| graph.value(node).get("readOnly").and_then(|v| v.as_bool()) == Some(true)))
+}
+
 fn matches_part(
     graph: &Graph,
     schema: &Value,
@@ -337,7 +377,15 @@ fn matches_part(
 ) -> Result<bool, Diagnostic> {
     match payload {
         Payload::Bytes(_) => {
-            Ok(member_items(graph, schema, ValueKind::String, None, facts)?.is_some())
+            // Supplied bytes already hold wire content and have no JSON type.
+            let Reading::Nodes(sites) =
+                composition::read(graph, &SchemaSelection(vec![key(schema)]), Some(&[]), facts)?
+            else {
+                return Ok(true);
+            };
+            Ok(sites
+                .into_iter()
+                .all(|site| graph.value(site).as_bool() != Some(false)))
         }
         Payload::Value(v) => {
             let mut pending = vec![(schema.clone(), v.clone())];

@@ -1,13 +1,18 @@
 # Unreleased (0.0.0)
 
 - Send named multipart and URL-encoded fields declared through root `allOf`,
-  `anyOf` and `oneOf`. A located refusal identifies conflicting wire forms
-  when the supplied body cannot distinguish them.
+  `anyOf` and `oneOf`, and read compatible representation facts through a
+  member's own `allOf`. Use an agreed wire form among matching combinations.
+  A located refusal identifies the branch pointers and their wire forms when
+  the supplied body cannot distinguish them.
 
-- List OpenAPI 3.x header parameters named Accept, Content-Type or Authorization
-  with the reason `IgnoredHeaderParameter`. A supplied parameter value reports that reason.
+- Include ignored OpenAPI 3.x header declarations named Accept, Content-Type or
+  Authorization in `Operation::parameters()`. Check
+  `Parameter::unsupported_reason()` before offering or supplying a value.
+  Supplying a value for one returns `IgnoredHeaderParameter`.
 
-- Preserve JSON syntax reasons and locate raw control characters at the offending byte.
+- Preserve JSON syntax reasons, locate raw control characters at the offending
+  byte and point unexpected ends of JSON input at the end of the text.
 
 - Point YAML indentation and block sequence separator diagnostics at the
   offending tab byte.
