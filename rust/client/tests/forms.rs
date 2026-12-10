@@ -1438,3 +1438,26 @@ fn form_pair_visitor_agrees_with_the_prepared_body() {
     .unwrap();
     assert_eq!(pairs, ["sort[]=a", "sort[]=b"]);
 }
+
+#[test]
+fn an_exploded_item_that_changes_the_pair_name_identifies_the_item_shape() {
+    let doc = document(
+        "3.2.1",
+        "application/x-www-form-urlencoded",
+        json!({"p":{"type":"array","items":{"type":"object","properties":{"k":{"type":"string"}}}}}),
+        json!({"p":{"style":"form"}}),
+        Limits::default(),
+    );
+    let field = FormField::value("p", &json!([{"k":"v"}]), Limits::default()).unwrap();
+    let error = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields([field])
+        .prepare()
+        .unwrap_err();
+    assert_eq!(
+        error.reason(),
+        Some(&DiagnosticReason::Form(FormReason::ItemPair))
+    );
+}

@@ -1265,7 +1265,7 @@ fn plan<'a>(
                         return Err(located(
                             source,
                             Code::UnsupportedValue,
-                            FormReason::ValueShape,
+                            FormReason::ItemPair,
                         ));
                     }
                 }
