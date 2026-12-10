@@ -400,7 +400,7 @@
       "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}},\"parameters\":[{\"name\":\"all\",\"in\":\"querystring\",\"schema\":{}}]}}}}",
       "authority": "OAS3.1.2; RFC3986 5.2; RFC9110 8.4",
       "expected": {
-        "error": "UnsupportedParameter"
+        "error": "InvalidDeclaration"
       }
     },
     {
@@ -699,13 +699,13 @@
       ]
     },
     {
-      "id": "path-empty-interior-preserved",
+      "id": "path-empty-expansion-refused",
       "group": "P05",
       "action": "prepare",
       "document": "{\"openapi\":\"3.1.2\",\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items/{p}/tail\":{\"get\":{\"operationId\":\"items\",\"parameters\":[{\"name\":\"p\",\"in\":\"path\",\"required\":true,\"schema\":{}}]}}}}",
-      "authority": "Explicit preparation safety policy: reject complete literal dot segments; RFC3986/WHATWG normalization hazard; empty segments remain supported",
+      "authority": "RFC 3986 sections 3.3 and 5.2.4. A path parameter cannot expand to an empty segment.",
       "expected": {
-        "target": "https://api.example/v1/items//tail"
+        "error": "InvalidDestination"
       },
       "path": "/items/{p}/tail",
       "parameters": [
@@ -759,9 +759,9 @@
       "group": "P06",
       "action": "prepare",
       "document": "{\"openapi\":\"3.1.2\",\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"requestBody\":{\"content\":{\"text/plain\":{},\"application/xml\":{}}}}}}}",
-      "authority": "Explicit unique body-compatible media election policy; OAS3.1.2 request-body content declarations",
+      "authority": "OpenAPI 3.1.2 Request Body Object and client content selection policy CP27",
       "expected": {
-        "error": "UnsupportedMedia"
+        "error": "AmbiguousSelection"
       },
       "body": {
         "json": "{}"
@@ -772,9 +772,15 @@
       "group": "P06",
       "action": "prepare",
       "document": "{\"openapi\":\"3.1.2\",\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"requestBody\":{\"content\":{\"application/json\":{},\"text/plain\":{}}}}}}}",
-      "authority": "Explicit unique body-compatible media election policy; OAS3.1.2 request-body content declarations",
+      "authority": "OpenAPI 3.1.2 Request Body Object and client content selection policy CP27",
       "expected": {
-        "error": "AmbiguousSelection"
+        "body_hex": "7b7d",
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ]
       },
       "body": {
         "raw_hex": "7b7d"
