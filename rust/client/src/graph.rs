@@ -1866,8 +1866,10 @@ impl Graph {
                     } else if edition == Edition::OpenApi32 && name == "additionalOperations" {
                         if let Some(entries) = value.members() {
                             for (token, declaration) in entries {
-                                if !path_fields.insert(format!("additionalOperations/{token}"))
-                                    && let Ok(method) = crate::inspect::Method::from_token(token)
+                                if let Ok(method @ crate::inspect::Method::Extension(_)) =
+                                    crate::inspect::Method::from_token(token)
+                                    && token != "CONNECT"
+                                    && !path_fields.insert(format!("additionalOperations/{token}"))
                                 {
                                     path_item_conflicts.push(PathItemConflict {
                                         method,
