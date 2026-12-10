@@ -88,3 +88,53 @@ fn indexed_form_records_keep_order_and_empty_members_refuse() {
         assert!(send(json!([{"price":empty}])).is_err());
     }
 }
+
+#[test]
+fn all_of_combines_the_type_with_member_declarations() {
+    use dynamic_openapi_client::ArrayFormatNeed;
+    let op = operation(
+        "/",
+        json!({"parameters":[{"in":"query","name":"q","style":"deepObject","schema":{"allOf":[{"type":"object"},{"properties":{"label":{"type":"string"}}}]}}]}),
+    );
+    assert_eq!(
+        op.query_array_formats("q").unwrap().need,
+        ArrayFormatNeed::None
+    );
+}
+
+#[test]
+fn whole_query_uses_the_form_fields_and_keeps_an_empty_query() {
+    use dynamic_openapi_client::{ArrayFormat, ArrayFormatNeed, Document, Limits, form::FormField};
+    let doc=Document::parse(r#"{"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"parameters":[{"name":"filter","in":"querystring","content":{"application/x-www-form-urlencoded":{"encoding":{"criteria":{"style":"deepObject"}},"schema":{"properties":{"criteria":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}}}}}}]}}}}"#,None,Limits::default()).unwrap();
+    let op = doc.operations().next().unwrap();
+    assert_eq!(
+        op.querystring_array_formats("filter", "criteria")
+            .unwrap()
+            .need,
+        ArrayFormatNeed::Required
+    );
+    let field = FormField::value("criteria", &json!({"tags":["a","b"]}), Limits::default())
+        .unwrap()
+        .array_format(ArrayFormat::Brackets);
+    let req = op
+        .request()
+        .querystring_fields("filter", [field])
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        req.target(),
+        "https://api.example/?criteria%5Btags%5D%5B%5D=a&criteria%5Btags%5D%5B%5D=b"
+    );
+    assert_eq!(
+        op.request()
+            .querystring_fields("filter", [])
+            .prepare()
+            .unwrap()
+            .target(),
+        "https://api.example/?"
+    );
+    assert_eq!(
+        op.request().prepare().unwrap().target(),
+        "https://api.example/"
+    );
+}

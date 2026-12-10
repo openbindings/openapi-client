@@ -155,10 +155,35 @@ pub(crate) fn fact(
                 ..
             }
         )
-        && let schema_facts::composition::Reading::Nodes(nodes) =
-            schema_facts::composition::read(graph, selection, Some(&[]), work)?
     {
-        return schema_facts::composition::local(graph, &nodes, query, work, source);
+        use schema_facts::composition::{each, local};
+        let mut combined = None;
+        let mut provenance = Vec::new();
+        let mut open_types = false;
+        each(graph, selection, work, |nodes, work| {
+            let (value, sites) = local(graph, nodes, query, work, source)?;
+            work.charge(sites.len(), source)?;
+            provenance.extend(sites);
+            match (&mut combined, value) {
+                (_, None) => open_types |= query == FactQuery::Types,
+                (Some(FactValue::Types(previous)), Some(FactValue::Types(types))) => {
+                    previous.extend(types);
+                    previous.sort_unstable();
+                    previous.dedup();
+                }
+                (None, value) => combined = value,
+                (Some(previous), Some(value)) if *previous == value => {}
+                _ => {
+                    return Err(crate::schema::schema_error(
+                        source,
+                        Code::UnsupportedSchema,
+                        crate::schema::SchemaReason::ConflictingFacts,
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+        return Ok((if open_types { None } else { combined }, provenance));
     }
     fact_result(graph, result, source)
 }
@@ -227,6 +252,53 @@ pub(crate) fn selected_items(
         )),
     }
 }
+pub(crate) enum ItemSchemas {
+    Uniform(SchemaSelection),
+    Positional(Vec<Value>),
+}
+impl ItemSchemas {
+    pub(crate) fn at(&self, index: usize) -> SchemaSelection {
+        match self {
+            Self::Uniform(s) => s.clone(),
+            Self::Positional(schemas) => SchemaSelection(
+                schemas
+                    .iter()
+                    .filter_map(|s| {
+                        s.get("prefixItems")
+                            .and_then(|v| v.at(index))
+                            .or_else(|| s.get("items"))
+                    })
+                    .map(|v| key(&v))
+                    .collect(),
+            ),
+        }
+    }
+}
+pub(crate) fn form_items(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    work: &mut FactWork<'_>,
+    source: &Value,
+    edition: Edition,
+) -> Result<ItemSchemas, Diagnostic> {
+    match selected_items(graph, roots, work, source) {
+        Ok(s) => Ok(ItemSchemas::Uniform(s)),
+        Err(e) if edition == Edition::OpenApi32 => {
+            let schema_facts::composition::Reading::Nodes(nodes) =
+                schema_facts::composition::read(graph, roots, Some(&[]), work)?
+            else {
+                return Err(e);
+            };
+            let schemas: Vec<_> = nodes.into_iter().map(|n| graph.value(n)).collect();
+            if schemas.iter().any(|s| s.get("prefixItems").is_some()) {
+                Ok(ItemSchemas::Positional(schemas))
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
 pub(crate) fn effective_coding(
     graph: &Graph,
     roots: &SchemaSelection,
@@ -251,9 +323,27 @@ pub(crate) fn default_media(
     facts: &mut FactWork<'_>,
     source: &Value,
 ) -> Result<(Option<&'static str>, Vec<NodeKey>), Diagnostic> {
+    if let [node] = roots.0.as_slice()
+        && graph
+            .schemas
+            .scope(*node)
+            .is_some_and(|s| *s.profile == SchemaProfile::OpenApi30)
+    {
+        let schema = graph.value(*node);
+        if schema.get("$ref").is_none() && schema.get("type").is_some_and(|v| v.as_str().is_none())
+        {
+            return Ok((None, vec![*node]));
+        }
+    }
     let (value, mut sites) = fact(graph, roots, FactQuery::Types, facts, source)?;
     let Some(FactValue::Types(types)) = value else {
-        return Ok((None, sites));
+        let explicit = roots.0.first().is_some_and(|node| {
+            graph
+                .schemas
+                .scope(*node)
+                .is_some_and(|s| s.profile.modern())
+        });
+        return Ok((explicit.then_some("application/octet-stream"), sites));
     };
     let needs_legacy_format = types.contains(&SchemaType::String);
     let mut result = None;
@@ -278,7 +368,17 @@ pub(crate) fn default_media(
     } else {
         (None, vec![])
     };
-    let media = if binary.is_some() {
+    if binary.is_some() {
+        fact(graph, roots, FactQuery::LegacyFormat, facts, source)?;
+    }
+    let early_binary = needs_legacy_format
+        && result == Some("text/plain")
+        && graph
+            .resource_root(source)?
+            .get("openapi")
+            .is_some_and(|v| matches!(v.as_str(), Some("3.1.0" | "3.1.1")))
+        && matches!(fact(graph, roots, FactQuery::LegacyFormat, facts, source)?.0,Some(FactValue::Text(s)) if s=="binary");
+    let media = if binary.is_some() || early_binary {
         "application/octet-stream"
     } else {
         // Only `null` is declared: the default table has no row for it.
@@ -340,20 +440,45 @@ impl Operation {
             .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
         let selected = crate::prepare::parse_media(media_type, false)?;
         let media = self.select_form_media(body, media_type, &selected, &mut work)?;
+        self.field_array_formats(
+            &media,
+            name,
+            selected.essence == "multipart/form-data",
+            &cancel,
+        )
+    }
+    /// Inspect the array conventions for one member of a 3.2 whole-query form.
+    pub fn querystring_array_formats(
+        &self,
+        parameter: &str,
+        field: &str,
+    ) -> Result<crate::ArrayFormats, Diagnostic> {
+        let parameters = self.parameters()?;
+        let media = parameters
+            .iter()
+            .find(|p| {
+                p.name() == parameter && p.location() == crate::ParameterLocation::QueryString
+            })
+            .and_then(|p| p.query_form.as_ref())
+            .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
+        self.field_array_formats(media, field, false, &crate::Cancellation::default())
+    }
+    fn field_array_formats(
+        &self,
+        media: &MediaDeclaration,
+        name: &str,
+        multipart: bool,
+        cancel: &crate::Cancellation,
+    ) -> Result<crate::ArrayFormats, Diagnostic> {
         let edition = self.store.edition.clone()?;
         let encoding = media.encoding.as_ref().and_then(|v| v.get(name));
-        let Some(cfg) = crate::form::style(
-            encoding.as_ref(),
-            edition,
-            selected.essence == "multipart/form-data",
-        )?
-        else {
+        let Some(cfg) = crate::form::style(encoding.as_ref(), edition, multipart)? else {
             return Ok(crate::array_format::NONE);
         };
-        let mut facts = FactWork::new(&self.store.limits, &cancel);
+        let mut facts = FactWork::new(&self.store.limits, cancel);
         let roots = crate::form::composition::property(
             &self.store.graph,
-            &root_selection(&media),
+            &root_selection(media),
             name,
             &mut facts,
             &media.authored,
@@ -366,7 +491,7 @@ impl Operation {
             cfg,
             edition == Edition::OpenApi32,
             &self.store.limits,
-            &cancel,
+            cancel,
         )
         .map_err(|e| e.bind_graph(&self.store))
     }

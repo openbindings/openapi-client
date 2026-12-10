@@ -42,6 +42,10 @@ fn expected_code(reason: &str) -> (Code, Option<DiagnosticReason>) {
             Code::UnsupportedValue,
             Some(DiagnosticReason::AmbiguousStyleDelimiter),
         ),
+        "ArrayFormatRequired" => (
+            Code::UnsupportedValue,
+            Some(DiagnosticReason::ArrayFormatRequired { field: "p".into() }),
+        ),
         "UnsupportedStyleValue" => (
             Code::UnsupportedValue,
             Some(DiagnosticReason::UnsupportedStyleValue),

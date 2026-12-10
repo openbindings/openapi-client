@@ -149,3 +149,27 @@ pub(crate) fn local(
     }
     crate::form_description::fact_result(graph, result.finish(), source)
 }
+
+/// Visit each possible reading without retaining the Cartesian product.
+pub(crate) fn each(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    work: &mut FactWork<'_>,
+    mut visit: impl FnMut(&[NodeKey], &mut FactWork<'_>) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    let mut pending = vec![Vec::new()];
+    while let Some(choices) = pending.pop() {
+        match read(graph, roots, Some(&choices), work)? {
+            Reading::Nodes(nodes) => visit(&nodes, work)?,
+            Reading::Choose(site) => {
+                for child in site.elements().expect("checked alternatives") {
+                    work.charge(choices.len() + 1, &site)?;
+                    let mut branch = choices.clone();
+                    branch.push((key(&site), Some(key(&child))));
+                    pending.push(branch);
+                }
+            }
+        }
+    }
+    Ok(())
+}

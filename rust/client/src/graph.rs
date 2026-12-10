@@ -1821,6 +1821,19 @@ impl Graph {
                                 diagnostic: value.error(Code::AmbiguousReference),
                             });
                         }
+                    } else if edition == Edition::OpenApi32 && name == "additionalOperations" {
+                        if let Some(entries) = value.members() {
+                            for (token, declaration) in entries {
+                                if !path_fields.insert(format!("additionalOperations/{token}"))
+                                    && let Ok(method) = crate::inspect::Method::from_token(token)
+                                {
+                                    path_item_conflicts.push(PathItemConflict {
+                                        method,
+                                        diagnostic: declaration.error(Code::AmbiguousReference),
+                                    });
+                                }
+                            }
+                        }
                     } else if path_item_shared_field(name, edition)
                         && !path_fields.insert(name.to_owned())
                     {
@@ -1905,9 +1918,7 @@ pub(crate) fn path_item_method(name: &str, edition: Edition) -> Option<crate::in
 // `summary` and `description` are left out: they change no request, and the
 // referring Path Item's text is the one reported.
 fn path_item_shared_field(name: &str, edition: Edition) -> bool {
-    name == "parameters"
-        || edition != Edition::Swagger20 && name == "servers"
-        || edition == Edition::OpenApi32 && name == "additionalOperations"
+    name == "parameters" || edition != Edition::Swagger20 && name == "servers"
 }
 fn enqueue(
     queue: &mut VecDeque<(Value, Context)>,

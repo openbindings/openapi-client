@@ -23,3 +23,18 @@ fn path_query_supplies_and_places_parameters() {
         "https://api.example/my%20files?view=full&q=a%26b&end=1"
     );
 }
+
+#[test]
+fn fixed_pairs_are_visible_and_cannot_be_overwritten() {
+    let op = operation(
+        "/?vi%65w=full",
+        json!({"parameters":[{"in":"query","name":"view","required":true,"schema":{"type":"string"}}]}),
+    );
+    assert!(op.parameters().unwrap()[0].supplied_by_key());
+    assert!(
+        op.request()
+            .parameter(ParameterLocation::Query, "view", &"other")
+            .prepare()
+            .is_err()
+    );
+}

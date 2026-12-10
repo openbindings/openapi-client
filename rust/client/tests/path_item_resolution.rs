@@ -214,17 +214,20 @@ fn recognized_shared_conflicts_still_block_the_whole_mount() {
             Code::AmbiguousReference
         );
     }
-    // Preserve the current conservative policy for duplicate 3.2 extension maps.
+    // Additional operation maps contribute their individual method tokens.
     let doc = document(
         "3.2.1",
-        json!({"/x":{"$ref":"#/components/pathItems/P","additionalOperations":{}}}),
-        json!({"P":{"additionalOperations":{},"post":{}}}),
+        json!({"/x":{"$ref":"#/components/pathItems/P","additionalOperations":{"Manage":{}}}}),
+        json!({"P":{"additionalOperations":{"REPORT":{}},"post":{}}}),
         Limits::default(),
     );
-    assert_eq!(
-        resolved(&doc, "/paths/~1x").unwrap_err().code(),
-        Code::AmbiguousReference
-    );
+    assert!(resolved(&doc, "/paths/~1x").is_ok());
+    for token in ["Manage", "REPORT"] {
+        assert!(
+            doc.operation("/x", Method::from_token(token).unwrap())
+                .is_ok()
+        );
+    }
 }
 
 #[test]

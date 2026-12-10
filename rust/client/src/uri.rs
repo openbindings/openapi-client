@@ -156,6 +156,24 @@ pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Di
     Ok(next.into())
 }
 pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, Diagnostic> {
+    // Read the authority using the host URL rules. Preserve the path so a host's
+    // dot-segment handling still goes through its normal admission checks.
+    let normalized;
+    let server = if let Some((scheme, rest)) = server.split_once("://") {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if authority.contains(['@', '\\']) || authority.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        let parsed = url::Url::parse(&server[..scheme.len() + 3 + end]).map_err(|_| invalid())?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+            return Err(invalid());
+        }
+        normalized = format!("{}{}", parsed.origin().ascii_serialization(), &rest[end..]);
+        normalized.as_str()
+    } else {
+        server
+    };
     let u = UriRef::parse(server).map_err(|_| invalid())?;
     if u.query().is_some() || u.fragment().is_some() {
         return Err(invalid());
@@ -177,11 +195,7 @@ pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, 
 }
 /// A caller's base URL, refused unless absolute, then checked as an absolute server URL.
 pub(crate) fn base_target(base: &str) -> Result<String, Diagnostic> {
-    if UriRef::parse(base)
-        .map_err(|_| invalid())?
-        .scheme()
-        .is_none()
-    {
+    if !base.contains("://") {
         return Err(invalid());
     }
     server_target(base, None)

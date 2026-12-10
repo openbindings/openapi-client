@@ -44,6 +44,7 @@ struct CredentialDraft {
 pub struct RequestBuilder {
     operation: Operation,
     parameters: Vec<ParameterDraft>,
+    whole_query: Option<(String, Vec<crate::form::ReadyField<'static>>, usize)>,
     body: Option<(Body, usize)>,
     server: Option<(usize, usize)>,
     media: Option<(String, usize)>,
@@ -77,6 +78,7 @@ impl Operation {
         RequestBuilder {
             operation: self.clone(),
             parameters: vec![],
+            whole_query: None,
             body: None,
             server: None,
             media: None,
@@ -116,6 +118,7 @@ impl RequestBuilder {
         if self.failure.is_none() {
             self.failure = Some(error);
             self.parameters = vec![];
+            self.whole_query = None;
             self.variables = vec![];
             self.credentials = vec![];
             self.headers = vec![];
@@ -201,6 +204,12 @@ impl RequestBuilder {
             return None;
         }
         let event = self.event();
+        if location == ParameterLocation::QueryString
+            && let Some((_, _, first)) = &self.whole_query
+        {
+            self.latch(self.duplicate(*first, event));
+            return None;
+        }
         if let Some(p) = self
             .parameters
             .iter()
@@ -217,7 +226,12 @@ impl RequestBuilder {
             return None;
         }
         if !self.guard()
-            || !self.count(self.parameters.len().saturating_add(1), false)
+            || !self.count(
+                self.parameters
+                    .len()
+                    .saturating_add(1 + usize::from(self.whole_query.is_some())),
+                false,
+            )
             || !self.bytes(name.len())
         {
             return None;
@@ -456,6 +470,19 @@ impl RequestBuilder {
         if let Some(event) = self.parameter_slot(location, name)
             && let Some(value) = self.encode(value, false, false)
         {
+            if location == ParameterLocation::QueryString {
+                if let Some(members) = value.members() {
+                    if let Some(fields) = self.admitted_fields(
+                        members.map(|(k, v)| crate::form::FormField::exact(k, v)),
+                        false,
+                    ) {
+                        self.whole_query = Some((name.to_owned(), fields, event));
+                    }
+                } else {
+                    self.latch(value.error(Code::UnsupportedValue));
+                }
+                return self;
+            }
             self.parameters.push(ParameterDraft {
                 format: None,
                 location,
@@ -481,6 +508,19 @@ impl RequestBuilder {
         if let Some(event) = self.parameter_slot(location, name)
             && self.exact(value, false)
         {
+            if location == ParameterLocation::QueryString {
+                if let Some(members) = value.members() {
+                    if let Some(fields) = self.admitted_fields(
+                        members.map(|(k, v)| crate::form::FormField::exact(k, v)),
+                        false,
+                    ) {
+                        self.whole_query = Some((name.to_owned(), fields, event));
+                    }
+                } else {
+                    self.latch(value.error(Code::UnsupportedValue));
+                }
+                return self;
+            }
             self.parameters.push(ParameterDraft {
                 format: None,
                 location,
@@ -527,7 +567,9 @@ impl RequestBuilder {
                     .members()
                     .expect("object")
                     .map(|(name, value)| crate::form::FormField::exact(name, value));
-                self.admit_fields(fields, event, false);
+                self.body = self
+                    .admitted_fields(fields, false)
+                    .map(|fields| (Body::Form(fields), event));
             }
         }
         self
@@ -539,25 +581,40 @@ impl RequestBuilder {
         fields: impl IntoIterator<Item = crate::form::FormField<'a>>,
     ) -> Self {
         if let Some(event) = self.body_slot() {
-            self.admit_fields(fields, event, true);
+            self.body = self
+                .admitted_fields(fields, true)
+                .map(|fields| (Body::Form(fields), event));
         }
         self
     }
-    fn admit_fields<'a>(
+    /// Supply the named fields of an OpenAPI 3.2 whole-query parameter.
+    pub fn querystring_fields<'a>(
+        mut self,
+        name: impl AsRef<str>,
+        fields: impl IntoIterator<Item = crate::form::FormField<'a>>,
+    ) -> Self {
+        let name = name.as_ref();
+        if let Some(event) = self.parameter_slot(ParameterLocation::QueryString, name)
+            && let Some(fields) = self.admitted_fields(fields, true)
+        {
+            self.whole_query = Some((name.to_owned(), fields, event));
+        }
+        self
+    }
+    fn admitted_fields<'a>(
         &mut self,
         fields: impl IntoIterator<Item = crate::form::FormField<'a>>,
-        event: usize,
         account: bool,
-    ) {
+    ) -> Option<Vec<crate::form::ReadyField<'static>>> {
         if !self.guard() {
-            return;
+            return None;
         }
         let mut fields = fields.into_iter();
         let mut admitted: Vec<crate::form::ReadyField<'static>> = Vec::new();
         let mut budget = crate::form::Admission::default();
         loop {
             if !self.guard() {
-                return;
+                return None;
             }
             let Some(field) = fields.next() else { break };
             let result = (|| {
@@ -587,11 +644,11 @@ impl RequestBuilder {
                     item: None,
                 });
                 self.latch(error);
-                return;
+                return None;
             }
             if account {
                 if !self.bytes(field.name.len()) {
-                    return;
+                    return None;
                 }
                 let cancel = self.cancellation.clone();
                 if let Err(error) = field.arguments(&cancel, &mut |value| {
@@ -602,7 +659,7 @@ impl RequestBuilder {
                     self.latch(error);
                 }
                 if self.failure.is_some() {
-                    return;
+                    return None;
                 }
             }
             match field
@@ -615,11 +672,11 @@ impl RequestBuilder {
                 }
                 Err(error) => {
                     self.latch(error);
-                    return;
+                    return None;
                 }
             }
         }
-        self.body = Some((Body::Form(admitted), event));
+        Some(admitted)
     }
     /// Assign finite raw bytes; preparation checks the elected media declaration.
     pub fn raw_body(mut self, bytes: impl Into<Arc<[u8]>>) -> Self {
@@ -845,6 +902,7 @@ impl RequestBuilder {
                 sensitive: p.sensitive,
             });
         }
+        input.whole_query = self.whole_query.map(|(name, fields, _)| (name, fields));
         input.body = self.body.map_or(Body::Absent, |v| v.0);
         // The defaults stand in for a server election this request does not make.
         let (server, base_url) = if self.server.is_some() || self.base_url.is_some() {

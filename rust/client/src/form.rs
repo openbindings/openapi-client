@@ -173,6 +173,7 @@ impl fmt::Debug for FormValue<'_> {
 /// One unique logical field in a form, preserving caller order.
 #[derive(Clone)]
 pub struct FormField<'a> {
+    duplicate_format: bool,
     format: Option<crate::ArrayFormat>,
     pub(crate) name: Cow<'a, str>,
     value: FormValue<'a>,
@@ -180,6 +181,7 @@ pub struct FormField<'a> {
 impl<'a> FormField<'a> {
     /// Choose a convention for a value outside the declared style's table.
     pub fn array_format(mut self, format: crate::ArrayFormat) -> Self {
+        self.duplicate_format |= self.format.is_some();
         self.format = Some(format);
         self
     }
@@ -196,6 +198,7 @@ impl<'a> FormField<'a> {
         Self {
             name: name.into(),
             format: None,
+            duplicate_format: false,
             value: FormValue::Value(value),
         }
     }
@@ -204,6 +207,7 @@ impl<'a> FormField<'a> {
         Self {
             name: name.into(),
             format: None,
+            duplicate_format: false,
             value: FormValue::Part(part),
         }
     }
@@ -212,6 +216,7 @@ impl<'a> FormField<'a> {
         Self {
             name: name.into(),
             format: None,
+            duplicate_format: false,
             value: FormValue::Parts(parts),
         }
     }
@@ -265,6 +270,12 @@ impl Admission {
     ) -> Result<(), Diagnostic> {
         if let Some(cancel) = cancel {
             cancel.check()?;
+        }
+        if f.duplicate_format {
+            return Err(refusal(
+                Code::InvalidSelection,
+                FormReason::DuplicateMetadata,
+            ));
         }
         match &f.value {
             FormValue::Value(v) => self.arg(v, limits),
@@ -785,7 +796,7 @@ pub(crate) fn encode<'a>(
             return Err(declared.authored.error(Code::MissingInput));
         }
     }
-    let mut emitted = std::collections::HashMap::new();
+    let mut emitted = None;
     for (index, field) in fields.iter().enumerate() {
         let first = out.len();
         work.visit()?;
@@ -822,6 +833,34 @@ pub(crate) fn encode<'a>(
             } else {
                 None
             };
+            let mut selection = selection;
+            if edition == Edition::OpenApi32
+                && let Some(roots) = selection.as_mut()
+            {
+                for &node in &roots.0 {
+                    let schema = graph.value(node);
+                    if schema
+                        .parent_value()
+                        .and_then(|p| p.get("additionalProperties"))
+                        .is_some_and(|v| crate::graph::key(&v) == node)
+                        && schema.members().is_some_and(|m| m.len() > 0)
+                    {
+                        return Err(crate::schema::schema_error(
+                            &schema,
+                            Code::UnsupportedSchema,
+                            crate::schema::SchemaReason::DynamicPropertyFacts,
+                        ));
+                    }
+                }
+                roots.0.retain(|&node| {
+                    let schema = graph.value(node);
+                    !schema.members().is_some_and(|m| m.len() == 0)
+                        || !schema
+                            .parent_value()
+                            .and_then(|p| p.get("additionalProperties"))
+                            .is_some_and(|v| crate::graph::key(&v) == node)
+                });
+            }
             let source = encoding
                 .as_ref()
                 .or(schema.as_ref())
@@ -860,18 +899,21 @@ pub(crate) fn encode<'a>(
                         ));
                     }
                     let item = schema.as_ref().and_then(|s| s.get("items"));
-                    let item_selection = selection
+                    let item_schemas = selection
                         .as_ref()
                         .map(|s| {
-                            crate::form_description::selected_items(
+                            crate::form_description::form_items(
                                 graph,
                                 s,
                                 &mut work.facts,
                                 source,
+                                edition,
                             )
                         })
                         .transpose()?;
                     for (i, part) in parts.iter().enumerate() {
+                        let item_selection = item_schemas.as_ref().map(|s| s.at(i));
+                        let first = out.len();
                         plan_one(
                             &field.name,
                             part,
@@ -889,6 +931,17 @@ pub(crate) fn encode<'a>(
                             &mut work,
                         )
                         .map_err(|e| field_context(e, index, &field.name, Some(i)))?;
+                        if styled
+                            && edition == Edition::OpenApi32
+                            && (out.len() != first + 1 || out[first].name != field.name)
+                        {
+                            return Err(field_context(
+                                located(source, Code::UnsupportedValue, FormReason::ValueShape),
+                                index,
+                                &field.name,
+                                Some(i),
+                            ));
+                        }
                     }
                     Ok(())
                 }
@@ -898,6 +951,7 @@ pub(crate) fn encode<'a>(
         if fields.len() > 1 {
             for part in &out[first..] {
                 if emitted
+                    .get_or_insert_with(std::collections::HashMap::new)
                     .insert(part.name.clone(), index)
                     .is_some_and(|other| other != index)
                 {
@@ -1006,18 +1060,51 @@ fn plan<'a>(
             && !(multipart && value.kind() == ValueKind::Array && config.explode)
             && !(edition == Edition::OpenApi32 && value.kind() == ValueKind::Array)
         {
+            if multipart && let Some(roots) = selection {
+                let items = if value.kind() == ValueKind::Array {
+                    crate::form_description::selected_items(
+                        work.graph,
+                        roots,
+                        &mut work.facts,
+                        source,
+                    )?
+                } else {
+                    roots.clone()
+                };
+                if crate::form_description::effective_coding(
+                    work.graph,
+                    &items,
+                    &mut work.facts,
+                    source,
+                )?
+                .0
+                .is_some()
+                    || encoding.and_then(|e| e.get("headers")).is_some_and(|h| {
+                        h.members().is_some_and(|mut m| {
+                            m.any(|(n, _)| n.eq_ignore_ascii_case("content-transfer-encoding"))
+                        })
+                    })
+                {
+                    return Err(located(
+                        source,
+                        Code::UnsupportedValue,
+                        FormReason::ValueShape,
+                    ));
+                }
+            }
             return plan_style(name, part, value, config, rules, out, work);
         }
         if value.kind() == ValueKind::Array {
             let item = schema.and_then(|s| s.get("items"));
-            let item_selection = if styled.is_none() || multipart {
+            let item_schemas = if styled.is_none() || multipart {
                 selection
                     .map(|s| {
-                        crate::form_description::selected_items(
+                        crate::form_description::form_items(
                             work.graph,
                             s,
                             &mut work.facts,
                             source,
+                            edition,
                         )
                     })
                     .transpose()?
@@ -1090,9 +1177,10 @@ fn plan<'a>(
                     )?;
                 }
             } else {
-                for value in value.elements().unwrap() {
+                for (index, value) in value.elements().unwrap().enumerate() {
                     work.visit()?;
                     let first = out.len();
+                    let item_selection = item_schemas.as_ref().map(|s| s.at(index));
                     let payload = Payload::Value(value);
                     plan_one(
                         name,
@@ -1345,6 +1433,19 @@ fn plan_one<'a>(
                     &header,
                     crate::graph::ReferenceKind::Header,
                 )?;
+                if let Some(choices) = resolved.target.get("schema").and_then(|s| s.get("enum"))
+                    && let Some(active) = &coding
+                    && !choices
+                        .elements()
+                        .ok_or_else(|| choices.error(Code::InvalidDeclaration))?
+                        .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(active)))
+                {
+                    return Err(located(
+                        &header,
+                        Code::InvalidDeclaration,
+                        FormReason::UnsupportedCoding,
+                    ));
+                }
                 if let Some(header_coding) = transfer_constraint(&resolved.target)? {
                     if coding
                         .as_ref()
@@ -1366,6 +1467,13 @@ fn plan_one<'a>(
                 }
             }
         }
+    }
+    if styled.is_none()
+        && matches!(payload, Payload::Value(v) if v.kind() == ValueKind::Null)
+        && part.media.is_none()
+        && part.filename.is_none()
+    {
+        return Ok(());
     }
     if coding.is_none()
         && let (Some(config), Payload::Value(value)) = (styled, payload)

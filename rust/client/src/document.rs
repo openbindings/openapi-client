@@ -447,10 +447,8 @@ impl Document {
                                     for (token, operation) in additional {
                                         match Method::from_token(token) {
                                             Ok(method) => {
-                                                let error = (!matches!(
-                                                    method,
-                                                    Method::Extension(_)
-                                                ))
+                                                let error = (token == "CONNECT"
+                                                    || !matches!(method, Method::Extension(_)))
                                                 .then(|| operation.error(Code::InvalidDeclaration));
                                                 admit(method, operation, error)?;
                                             }

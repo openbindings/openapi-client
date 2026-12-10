@@ -427,7 +427,7 @@ pub(crate) fn encode(
                 let blocked = if path {
                     b"/?#[]".contains(&b)
                 } else if cookie {
-                    b";,=".contains(&b)
+                    b";,".contains(&b)
                 } else {
                     b"#[]&=+'".contains(&b)
                 };
@@ -473,8 +473,16 @@ pub(crate) fn encode(
 /// A styled number is its exact decimal value. Check the expanded length before
 /// allocating zeros for an exponent supplied by the caller.
 pub(crate) fn decimal(v: &Value, limit: usize) -> Result<Option<String>, Diagnostic> {
+    if v.kind() != ValueKind::Number {
+        return Ok(None);
+    }
     let raw = v.raw();
-    if v.kind() != ValueKind::Number || !(raw.contains(['.', 'e', 'E']) || raw == "-0") {
+    if !raw
+        .as_bytes()
+        .iter()
+        .any(|b| matches!(b, b'.' | b'e' | b'E'))
+        && raw != "-0"
+    {
         return Ok(None);
     }
     let magnitude = raw.trim_start_matches('-');

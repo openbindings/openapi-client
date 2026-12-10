@@ -1,5 +1,5 @@
 use dynamic_openapi_client::*;
-use dynamic_openapi_client::{diagnostics::*, exact::*, form::*, source::*};
+use dynamic_openapi_client::{diagnostics::*, exact::*, form::*};
 use serde_json::{Value as Json, json};
 
 const VERSIONS: &[&str] = &["3.0.0", "3.0.4", "3.1.0", "3.1.2", "3.2.0", "3.2.1"];
@@ -109,8 +109,8 @@ fn shared_query_atoms_separate_names_data_delimiters_and_percent_domains() {
             ),
             (
                 json!({"explode":false,"allowReserved":true}),
-                r#"["a,b","c/d"]"#,
-                "p=a%2Cb,c/d",
+                r#"["a:b","c/d"]"#,
+                "p=a:b,c/d",
             ),
         ] {
             assert_eq!(
@@ -125,8 +125,14 @@ fn shared_query_atoms_separate_names_data_delimiters_and_percent_domains() {
 fn deep_object_refusals_retain_source_and_caller_context() {
     for version in VERSIONS {
         for (value, reason) in [
-            (r#"["x"]"#, DiagnosticReason::UnsupportedStyleValue),
-            (r#"{"x":{"y":1}}"#, DiagnosticReason::UnsupportedStyleValue),
+            (
+                r#"["x"]"#,
+                DiagnosticReason::ArrayFormatRequired { field: "p".into() },
+            ),
+            (
+                r#"{"x":{"y":1}}"#,
+                DiagnosticReason::ArrayFormatRequired { field: "p".into() },
+            ),
             (r#"{"x[y]":1}"#, DiagnosticReason::AmbiguousStyleDelimiter),
         ] {
             let doc = parameter_doc(
@@ -164,14 +170,7 @@ fn deep_object_refusals_retain_source_and_caller_context() {
             .request()
             .parameter_exact(ParameterLocation::Query, "p", &exact(r#"{"x":1}"#))
             .prepare();
-        if version.starts_with("3.2") {
-            assert!(result.unwrap().target().ends_with("p%5Bx%5D=1"));
-        } else {
-            assert_eq!(
-                result.unwrap_err().reason(),
-                Some(&DiagnosticReason::UnsupportedStyleCombination)
-            );
-        }
+        assert!(result.unwrap().target().ends_with("p%5Bx%5D=1"));
     }
 }
 #[test]
@@ -251,13 +250,13 @@ fn form_style_and_content_profiles_keep_32_outer_array_expansion() {
                 json!({"allowReserved":true}),
                 r#""/?:@!$'()*+,;""#,
                 json!({"type":"string"}),
-                "p=/?:@!$'()*%2B,;",
+                "p=/?:@!$%27()*%2B,;",
             ),
             (
                 json!({"style":"deepObject","explode":true}),
                 r#"{"x":1,"label":"a b"}"#,
                 json!({"type":"object"}),
-                "p%5Bx%5D=1&p%5Blabel%5D=a%20b",
+                "p%5Blabel%5D=a%20b&p%5Bx%5D=1",
             ),
             (
                 json!({"style":"form","explode":false}),
@@ -369,7 +368,7 @@ fn security_compares_final_names_and_preserves_namespace_separation() {
             .unwrap();
         assert!(
             r.target()
-                .ends_with("x%26token=attacker&%2574oken=attacker&token=dummy-token")
+                .ends_with("%2574oken=attacker&x%26token=attacker&token=dummy-token")
         );
         let source = json!({"openapi":version,"servers":[{"url":"https://api.example"}],"security":[{"Key":[]}],"components":{"securitySchemes":{"Key":{"type":"apiKey","in":"query","name":"token"}}},"paths":{"/send":{"post":{"operationId":"send","requestBody":{"content":{"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"token":{"type":"string"}}}}}}}}}});
         let d = Document::parse(source.to_string(), None, Limits::default()).unwrap();
@@ -497,7 +496,7 @@ fn chunk_boundaries_keep_unicode_and_percent_triplets_and_exact_numbers() {
             json!({"style":"deepObject"}),
             r#"{"n":9007199254740993,"exponent":1.2300e+8}"#
         ),
-        "p%5Bn%5D=9007199254740993&p%5Bexponent%5D=1.2300e%2B8"
+        "p%5Bexponent%5D=123000000&p%5Bn%5D=9007199254740993"
     );
 }
 
@@ -510,20 +509,14 @@ fn yaml_declaration_refusal_retains_authored_location_and_ignored_boolean_is_typ
         Limits::default(),
     )
     .unwrap();
-    let e = d
+    let request = d
         .operation_id("send")
         .unwrap()
         .request()
         .parameter_exact(ParameterLocation::Query, "p", &exact(r#"{"x":1}"#))
         .prepare()
-        .unwrap_err();
-    assert_eq!(
-        e.reason(),
-        Some(&DiagnosticReason::UnsupportedStyleCombination)
-    );
-    let location = e.location().unwrap();
-    assert!(source[location.start..location.end].contains("style: deepObject"));
-    assert_eq!(e.source_context().unwrap().origin, SourceOrigin::Authored);
+        .unwrap();
+    assert!(request.target().ends_with("?p%5Bx%5D=1"));
     let d = parameter_doc(
         "3.2.1",
         "query",
@@ -600,7 +593,7 @@ fn cookie_names_are_sent_unchanged_and_values_follow_the_style() {
                 "user prefs",
                 json!({}),
                 r#"{"theme":"dark","k+1":"v"}"#,
-                "theme=dark; k+1=v",
+                "k+1=v; theme=dark",
             ),
         ] {
             let mut parameter = config;

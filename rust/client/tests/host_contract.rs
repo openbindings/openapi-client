@@ -193,15 +193,17 @@ fn non_replay_restrictions_precede_replay_and_opt_in_never_relaxes_them() {
         HostRefusal::ForbiddenHeader,
     ] {
         let p = match reason {
-            HostRefusal::EncodedDotSegment => {
-                Document::parse(DOC.replace("/send", "/%2e/send"), None, Limits::default())
-                    .unwrap()
-                    .operation_id("send")
-                    .unwrap()
-                    .request()
-                    .prepare()
-                    .unwrap()
-            }
+            HostRefusal::EncodedDotSegment => Document::parse(
+                DOC.replace("https://api.example", "https://api.example/%2e"),
+                None,
+                Limits::default(),
+            )
+            .unwrap()
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .prepare()
+            .unwrap(),
             HostRefusal::ForbiddenHeader => Document::parse(DOC, None, Limits::default())
                 .unwrap()
                 .operation_id("send")

@@ -1016,8 +1016,8 @@ async fn missing_the_connect_deadline_is_a_connection_failure() {
 async fn target_normalization_and_framing_headers_refuse_before_dispatch() {
     let client = Client::new().unwrap();
     for origin in [
-        "http://LOCALHOST:12345",
-        "http://localhost:80",
+        "http://LOCALHOST:12345/%2e",
+        "http://localhost:80/%2e",
         "http://localhost:12345/a/%2e%2e",
     ] {
         let request = prepared(&document(origin, 4096, false));
@@ -1416,7 +1416,7 @@ async fn https_checks_trust_and_additional_roots_are_additive() {
 #[tokio::test]
 async fn h0_native_preflight_preserves_absent_assurance() {
     let document = Document::parse(
-        r#"{"openapi":"3.2.1","servers":[{"url":"https://EXAMPLE.test"}],"paths":{"/echo":{"get":{"operationId":"echo"}}}}"#,
+        r#"{"openapi":"3.2.1","servers":[{"url":"https://example.test/%2e"}],"paths":{"/echo":{"get":{"operationId":"echo"}}}}"#,
         None,
         Limits::default(),
     ).unwrap();
@@ -1426,7 +1426,7 @@ async fn h0_native_preflight_preserves_absent_assurance() {
         .request()
         .prepare()
         .unwrap();
-    assert_eq!(request.target(), "https://EXAMPLE.test/echo");
+    assert_eq!(request.target(), "https://example.test/%2e/echo");
     let outcome =
         advanced::execute(&Client::new().unwrap(), &request, Cancellation::default()).await;
     assert_eq!(outcome.dispatch(), DispatchEvidence::NotDispatched);

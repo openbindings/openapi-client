@@ -17,6 +17,8 @@ use std::{
 pub enum ParameterLocation {
     Path,
     Query,
+    /// An OpenAPI 3.2 parameter carrying a URL-encoded form as the entire query.
+    QueryString,
     Header,
     Cookie,
 }
@@ -26,6 +28,7 @@ impl ParameterLocation {
         Some(match s {
             "path" => Self::Path,
             "query" => Self::Query,
+            "querystring" => Self::QueryString,
             "header" => Self::Header,
             "cookie" => Self::Cookie,
             _ => return None,
@@ -151,6 +154,7 @@ impl std::fmt::Debug for Credential {
 /// Per-call data. No schema defaults are applied and no credentials are acquired.
 #[derive(Default)]
 pub(crate) struct Input {
+    pub whole_query: Option<(String, Vec<crate::form::ReadyField<'static>>)>,
     /// Explicit elections.
     pub selection: Selection,
     /// Parameter values distinguished by name and location.
@@ -176,6 +180,7 @@ pub struct Parameter {
     unsupported: Option<&'static DiagnosticReason>,
     content: Option<crate::style::ContentCodec>,
     fixed: bool,
+    pub(crate) query_form: Option<Box<MediaDeclaration>>,
     collection: Option<String>,
     schema_context: Option<SchemaDeclaration>,
 }
@@ -506,6 +511,7 @@ pub struct EffectiveOperationDescription {
 }
 
 pub(crate) struct Compiled {
+    default_target: OnceLock<Result<String, Diagnostic>>,
     parameters: Arc<[Parameter]>,
     usage: DescriptorUsage,
     path: String,
@@ -1706,11 +1712,19 @@ fn security_mechanism(scheme: &Value, edition: Edition) -> Result<SecurityMechan
             }
         }
         "apiKey" => {
-            string_value(scheme, "name")?;
+            let name = string_value(scheme, "name")?;
+            let name = name.as_str().unwrap();
             let location = string_value(scheme, "in")?;
+            if location.as_str() == Some("header")
+                && ["accept", "content-length", "host", "content-type"]
+                    .iter()
+                    .any(|h| name.eq_ignore_ascii_case(h))
+            {
+                return Ok(SecurityMechanism::Unsupported);
+            }
             ParameterLocation::parse(location.as_str().unwrap())
                 .filter(|l| {
-                    *l != ParameterLocation::Path
+                    !matches!(l, ParameterLocation::Path | ParameterLocation::QueryString)
                         && (edition != Edition::Swagger20 || *l != ParameterLocation::Cookie)
                 })
                 .ok_or_else(|| scheme.error(Code::InvalidDeclaration))?;
@@ -1909,6 +1923,31 @@ impl Operation {
             let name = work.required(&p, "name")?;
             let location = ParameterLocation::parse(&work.required(&p, "in")?)
                 .ok_or_else(|| p.error(Code::UnsupportedParameter))?;
+            let query_form = if location == ParameterLocation::QueryString {
+                if edition != Edition::OpenApi32
+                    || ["schema", "style", "explode", "allowReserved"]
+                        .iter()
+                        .any(|key| p.get(key).is_some())
+                {
+                    return Err(p.error(Code::InvalidDeclaration));
+                }
+                let content = p
+                    .get("content")
+                    .ok_or_else(|| p.error(Code::InvalidDeclaration))?;
+                let mut entries = content
+                    .members()
+                    .ok_or_else(|| content.error(Code::InvalidDeclaration))?;
+                if entries.len() != 1 {
+                    return Err(content.error(Code::InvalidDeclaration));
+                }
+                let (key, value) = entries.next().unwrap();
+                if parse_media(key, false)?.essence != "application/x-www-form-urlencoded" {
+                    return Err(content.error(Code::UnsupportedMedia));
+                }
+                Some(Box::new(self.media_declaration(key, value, work)?))
+            } else {
+                None
+            };
             let ignored = edition != Edition::Swagger20
                 && location == ParameterLocation::Header
                 && ["accept", "content-type", "authorization"]
@@ -1988,6 +2027,16 @@ impl Operation {
                     Some(self.schema_description(p.clone(), work)?),
                     None,
                 )
+            } else if query_form.is_some() {
+                (
+                    false,
+                    crate::style::Style::Form,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
             } else if let Some(content) = p.get("content") {
                 if p.get("schema").is_some() {
                     return Err(p.error(Code::InvalidDeclaration));
@@ -2048,6 +2097,9 @@ impl Operation {
                     ("form", ParameterLocation::Query | ParameterLocation::Cookie) => {
                         Some(crate::style::Style::Form)
                     }
+                    ("cookie", ParameterLocation::Cookie) if edition == Edition::OpenApi32 => {
+                        Some(crate::style::Style::Form)
+                    }
                     ("deepObject", ParameterLocation::Query) => {
                         Some(crate::style::Style::DeepObject)
                     }
@@ -2064,7 +2116,8 @@ impl Operation {
                 let deep = style_kind == Some(crate::style::Style::DeepObject);
                 let unsupported = style_kind.is_none()
                     || location == ParameterLocation::Header && name.eq_ignore_ascii_case("cookie");
-                let explode = bool_field(&p, "explode", style == "form")?;
+                let explode =
+                    bool_field(&p, "explode", matches!(style.as_str(), "form" | "cookie"))?;
                 if edition == Edition::OpenApi32
                     && location == ParameterLocation::Cookie
                     && matches!(style.as_str(), "form" | "cookie")
@@ -2108,6 +2161,7 @@ impl Operation {
             let param = Parameter {
                 resolved,
                 node: p.clone(),
+                query_form,
                 fixed: location == ParameterLocation::Query
                     && !key_query.is_empty()
                     && crate::paths_key::fixed(key_query, &name),
@@ -2125,6 +2179,20 @@ impl Operation {
             // The effective reference list has already merged all identities.
             parameters.push(param);
         }
+        if parameters.iter().any(|p| p.query_form.is_some())
+            && parameters
+                .iter()
+                .filter(|p| {
+                    matches!(
+                        p.location,
+                        ParameterLocation::Query | ParameterLocation::QueryString
+                    )
+                })
+                .count()
+                != 1
+        {
+            return Err(self.value().error(Code::InvalidDeclaration));
+        }
         Ok(parameters)
     }
     fn compile(&self, cancellation: &crate::Cancellation) -> Result<Arc<Compiled>, Diagnostic> {
@@ -2139,6 +2207,7 @@ impl Operation {
         }
         let (path, query) = crate::paths_key::components(self.path());
         Ok(Arc::new(Compiled {
+            default_target: OnceLock::new(),
             path: crate::paths_key::literal(path, false),
             query: query.to_owned(),
             parameters: parameters.into(),
@@ -2190,7 +2259,13 @@ impl Operation {
                     responses.push((key, value.target));
                 }
                 work.checkpoint()?;
-                let accept = accept_header(&responses, None, &[], &self.store.limits)?;
+                let accept = accept_header(
+                    &responses,
+                    None,
+                    &[],
+                    &self.store.limits,
+                    self.store.edition == Ok(Edition::OpenApi32),
+                )?;
                 Ok(RequestDeclarations {
                     body,
                     responses,
@@ -2227,6 +2302,7 @@ impl Operation {
             media,
             failure_statuses,
             &self.store.limits,
+            self.store.edition == Ok(Edition::OpenApi32),
         )
     }
     /// Prepare supported parameters, body and scoped credentials into a finite immutable request.
@@ -2273,13 +2349,19 @@ impl Operation {
         let root = self.store.json.root();
         let desc = self.inspect();
         let limits = self.store.limits.clone();
-        let mut target = self
-            .choose_target(&input.selection)
-            .map_err(|e| e.election(SelectionKind::Server, input.selection.server, None))?;
-        let mut path = compiled.path.clone();
-        if self.path().contains('\\') || !path.starts_with('/') {
-            return Err(self.value().error(Code::InvalidDeclaration));
+        let mut target = if input.selection.server.is_none()
+            && input.selection.base_url.is_none()
+            && input.selection.variables.is_empty()
+        {
+            compiled
+                .default_target
+                .get_or_init(|| self.choose_target(&Selection::default()))
+                .clone()
+        } else {
+            self.choose_target(&input.selection)
         }
+        .map_err(|e| e.election(SelectionKind::Server, input.selection.server, None))?;
+        let mut path = compiled.path.clone();
         if path.len() > limits.target_bytes {
             return Err(Diagnostic::limited(
                 LimitKind::TargetBytes,
@@ -2294,10 +2376,50 @@ impl Operation {
         let mut used = HashSet::new();
         let mut parameter_target_bytes = 0usize;
         let mut parameter_header_bytes = 0usize;
+        let mut whole_present = false;
         let mut placed = Vec::new();
-        let mut query_names = HashMap::new();
+        let mut query_names = None;
         for (pi, p) in compiled.parameters.iter().enumerate() {
             cancellation.check()?;
+            if let Some(media) = p.query_form.as_ref() {
+                if let Some((name, fields)) = &input.whole_query {
+                    if &p.name != name {
+                        return Err(p.node.error(Code::InvalidSelection));
+                    }
+                    whole_present = true;
+                    crate::form::admit_ready(fields, &limits, cancellation)?;
+                    let mut bounds = limits.clone();
+                    bounds.body_bytes = bounds.body_bytes.min(bounds.target_bytes);
+                    let (wire, _) = crate::form::encode(
+                        &self.store.graph,
+                        fields,
+                        media,
+                        &media.media_type,
+                        Edition::OpenApi32,
+                        &bounds,
+                        cancellation,
+                    )?;
+                    let text =
+                        std::str::from_utf8(&wire).map_err(|_| p.node.error(Code::InvalidQuery))?;
+                    for pair in text.split('&').filter(|s| !s.is_empty()) {
+                        let (key, value) = pair
+                            .split_once('=')
+                            .ok_or_else(|| p.node.error(Code::InvalidQuery))?;
+                        if !compiled.query.is_empty()
+                            && crate::paths_key::fixed(
+                                &compiled.query,
+                                &uri::percent_decode(&key.replace('+', " "))?,
+                            )
+                        {
+                            return Err(p.node.error(Code::InvalidQuery));
+                        }
+                        query.push((key.to_owned(), value.to_owned()));
+                    }
+                } else if p.required {
+                    return Err(p.node.error(Code::MissingInput));
+                }
+                continue;
+            }
             let values: Vec<_> = input
                 .parameters
                 .iter()
@@ -2379,12 +2501,17 @@ impl Operation {
                     p.location,
                     ParameterLocation::Query | ParameterLocation::Path
                 );
-            if p.location == ParameterLocation::Query && input.parameters.len() > 1 {
+            if p.location == ParameterLocation::Query
+                && (input.parameters.len() > 1 || !compiled.query.is_empty())
+            {
                 for (name, _) in &scalar.pairs {
                     let decoded = uri::percent_decode(&name.replace('+', " "))?;
-                    if query_names
-                        .insert(decoded, pi)
-                        .is_some_and(|previous| previous != pi)
+                    if !compiled.query.is_empty()
+                        && crate::paths_key::fixed(&compiled.query, &decoded)
+                        || query_names
+                            .get_or_insert_with(HashMap::new)
+                            .insert(decoded, pi)
+                            .is_some_and(|previous| previous != pi)
                     {
                         return Err(p
                             .node
@@ -2439,6 +2566,7 @@ impl Operation {
                     Header::new(&p.name, scalar.value.as_bytes())
                 }),
                 ParameterLocation::Query => query.extend(scalar.pairs),
+                ParameterLocation::QueryString => unreachable!("handled as a form"),
                 ParameterLocation::Cookie => cookies.extend(scalar.pairs),
             }
         }
@@ -2453,6 +2581,10 @@ impl Operation {
             bare = no_equal;
             prefix.append(&mut query);
             query = prefix;
+        }
+        if input.whole_query.is_some() && !whole_present {
+            return Err(Diagnostic::new(Code::InvalidSelection)
+                .reasoned(DiagnosticReason::UnknownParameter));
         }
         if used.len() != input.parameters.len() {
             let (index, value) = input
@@ -2564,6 +2696,10 @@ impl Operation {
             &target,
             input,
             SecurityFields {
+                whole_query: compiled
+                    .parameters
+                    .iter()
+                    .any(|p| p.location == ParameterLocation::QueryString),
                 headers: &mut headers,
                 query: &mut query,
                 cookies: &mut cookies,
@@ -2614,7 +2750,7 @@ impl Operation {
                 Diagnostic::new(Code::InvalidHeader).contextual(DiagnosticContext::PreparedRequest)
             );
         }
-        if !query.is_empty() {
+        if !query.is_empty() || whole_present {
             let size = pair_bytes(&query, 1, cancellation)?;
             let target_size = target.len().saturating_add(1).saturating_add(size);
             if target_size > limits.target_bytes {
@@ -3145,7 +3281,14 @@ fn serialize_style(
     let cookie = location == ParameterLocation::Cookie;
     // A cookie content parameter's representation is checked whole below.
     let form_cookie = cookie && parameter.content.is_none();
-    let mode = if location == ParameterLocation::Header || cookie && parameter.content.is_some() {
+    let mode = if location == ParameterLocation::Header
+        || cookie
+            && (parameter.content.is_some()
+                || parameter
+                    .node
+                    .get("style")
+                    .is_some_and(|v| v.as_str() == Some("cookie")))
+    {
         Escape::Literal
     } else if parameter.content.is_some() && location == ParameterLocation::Query {
         Escape::FormContent
@@ -3262,6 +3405,25 @@ fn serialize_style(
                     Atom::Separator(s) => (s, Escape::Literal),
                     Atom::Delimiter(s) => (s, mode.delimiter(s)),
                 };
+                if parameter.content.is_none()
+                    && matches!(value.kind(), ValueKind::Array | ValueKind::Object)
+                    && matches!(atom, Atom::Key(_) | Atom::Scalar(_))
+                {
+                    let ambiguous = if location == ParameterLocation::Header {
+                        bytes.iter().any(|b| matches!(b, b',' | b'='))
+                    } else {
+                        cfg.reserved
+                            && matches!(atom, Atom::Scalar(_))
+                            && cfg.style == crate::style::Style::Form
+                            && !cfg.explode
+                            && bytes.contains(&b',')
+                    };
+                    if ambiguous {
+                        return Err(value
+                            .error(Code::UnsupportedValue)
+                            .reasoned(DiagnosticReason::AmbiguousStyleDelimiter));
+                    }
+                }
                 crate::style::encode(bytes, escaping, |chunk| {
                     cancel.check()?;
                     // A cookie value is cookie-octets (RFC 6265 §4.1.1). Percent-encoded
@@ -3437,7 +3599,8 @@ pub(crate) fn parse_media(s: &str, ranges: bool) -> Result<Media, Diagnostic> {
         rest = after.strip_prefix(';').ok_or_else(bad)?;
     }
     // RFC 6839 §3.1: the +json suffix names JSON under any top-level type.
-    let json = ty.eq_ignore_ascii_case("application") && sub.eq_ignore_ascii_case("json")
+    let json = (ty.eq_ignore_ascii_case("application") || ty.eq_ignore_ascii_case("text"))
+        && sub.eq_ignore_ascii_case("json")
         || sub.to_ascii_lowercase().ends_with("+json");
     Ok(Media {
         essence: essence.to_ascii_lowercase(),
@@ -3462,11 +3625,22 @@ pub(crate) fn ignored_media(
     }
     Ok(ignored)
 }
+fn excluded_sequence(essence: &str) -> bool {
+    matches!(
+        essence,
+        "application/jsonl"
+            | "application/x-ndjson"
+            | "application/json-seq"
+            | "text/event-stream"
+            | "multipart/mixed"
+    ) || essence.ends_with("+json-seq")
+}
 fn accept_header(
     responses: &[(String, Value)],
     selected: Option<&str>,
     failures: &[u16],
     limits: &Limits,
+    openapi32: bool,
 ) -> Result<Option<Header>, Diagnostic> {
     use std::collections::BTreeSet;
     let selected = selected.map(|s| parse_media(s, false)).transpose()?;
@@ -3508,6 +3682,9 @@ fn accept_header(
             let Ok(mut range) = parse_media(name, true) else {
                 continue;
             };
+            if openapi32 && excluded_sequence(&range.essence) {
+                continue;
+            }
             success_range |= success;
             if range.parameters.contains_key("q") {
                 return Err(content.error(Code::InvalidMedia));
@@ -3660,6 +3837,12 @@ fn prepare_body(
             ));
         }
     }
+    if edition == Edition::OpenApi32 && media.len() > 1 {
+        let mut keys = HashSet::new();
+        if media.iter().any(|(_, m, _)| !keys.insert(m.canonical())) {
+            return Err(source.error(Code::InvalidDeclaration));
+        }
+    }
     let completed = if media.is_empty()
         && let Some(selected) = input.selection.media.as_deref()
     {
@@ -3704,34 +3887,63 @@ fn prepare_body(
         let _ = value;
         s.trim_matches([' ', '\t']).to_owned()
     } else {
-        let concrete = media
+        if edition == Edition::Swagger20
+            && matches!(body, AdmittedBody::Json(_))
+            && !media.iter().any(|(_, m, _)| m.json)
+        {
+            return Err(source.error(Code::UnsupportedMedia));
+        }
+        let candidates: Vec<_> = media
             .iter()
-            .filter(|(_, m, _)| !m.essence.contains('*'))
-            .collect::<Vec<_>>();
-        let usable = concrete
-            .iter()
-            .filter(|(_, m, _)| {
-                (!matches!(body, AdmittedBody::Json(_)) || m.json)
-                    && (!matches!(body, AdmittedBody::Form(_))
-                        || m.essence.starts_with("multipart/")
-                        || m.essence == "application/x-www-form-urlencoded")
+            .filter(|(_, m, v)| {
+                edition != Edition::OpenApi32
+                    || !excluded_sequence(&m.essence) && v.get("itemSchema").is_none()
             })
-            .collect::<Vec<_>>();
-        match usable.len() {
-            0 => {
-                if !concrete.is_empty() {
-                    return Err(source.error(Code::UnsupportedMedia));
-                }
-                return Err(content.error(if media.is_empty() {
+            .collect();
+        if let [entry] = candidates.as_slice() {
+            if !entry.1.essence.contains('*') {
+                entry.0.clone()
+            } else if matches!(entry.1.essence.as_str(), "*/*" | "application/*")
+                && entry.1.parameters.is_empty()
+            {
+                "application/json".to_owned()
+            } else {
+                return Err(content.error(Code::InvalidSelection));
+            }
+        } else {
+            let prefer_application = candidates
+                .iter()
+                .any(|(_, m, _)| m.essence == "application/json");
+            let mut json = candidates.iter().filter(|(_, m, _)| {
+                m.json
+                    && !m.essence.contains('*')
+                    && !(prefer_application && m.essence == "text/json")
+            });
+            let Some(entry) = json.next() else {
+                return Err(content.error(if candidates.is_empty() {
                     Code::InvalidMedia
                 } else {
-                    Code::InvalidSelection
+                    Code::AmbiguousSelection
                 }));
+            };
+            if json.next().is_some() {
+                return Err(content.error(Code::AmbiguousSelection));
             }
-            1 => usable[0].0.clone(),
-            _ => return Err(content.error(Code::AmbiguousSelection)),
+            entry.0.clone()
         }
     };
+    if edition == Edition::OpenApi32 {
+        let elected = parse_media(&selected, false)?;
+        if excluded_sequence(&elected.essence)
+            || media
+                .iter()
+                .filter_map(|(_, m, value)| media_matches(m, &elected).map(|rank| (rank, value)))
+                .max_by_key(|(rank, _)| *rank)
+                .is_some_and(|(_, value)| value.get("itemSchema").is_some())
+        {
+            return Err(content.error(Code::UnsupportedMedia));
+        }
+    }
     if edition == Edition::Swagger20
         && source
             .get("in")
@@ -3794,6 +4006,7 @@ fn prepare_body(
     Ok((Some(bytes), kind, Some(selected)))
 }
 struct SecurityFields<'a> {
+    whole_query: bool,
     headers: &'a mut Vec<Header>,
     query: &'a mut Vec<(String, String)>,
     cookies: &'a mut Vec<(String, String)>,
@@ -3839,6 +4052,7 @@ fn apply_security(
     limits: &Limits,
 ) -> Result<Vec<AppliedCredential>, Diagnostic> {
     let SecurityFields {
+        whole_query,
         headers,
         query,
         cookies,
@@ -4006,6 +4220,9 @@ fn apply_security(
                 Carrier::Header(name)
             }
             ParameterLocation::Query => {
+                if whole_query {
+                    return Err(scheme.error(Code::CredentialCollision));
+                }
                 if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
                     return Err(scheme.error(Code::InvalidQuery));
                 }
@@ -4016,6 +4233,9 @@ fn apply_security(
                     uri::percent_decode(&n.replace('+', " ")).is_ok_and(|n| n == name)
                 }) {
                     return Err(scheme.error(Code::CredentialCollision));
+                }
+                if !name.bytes().all(token) {
+                    return Err(scheme.error(Code::InvalidQuery));
                 }
                 query.push((uri::encode(&name), uri::encode(&value)));
                 Carrier::Query { name, value }
@@ -4032,7 +4252,7 @@ fn apply_security(
                 cookies.push((name, value));
                 Carrier::Cookie
             }
-            ParameterLocation::Path => unreachable!(),
+            ParameterLocation::Path | ParameterLocation::QueryString => unreachable!(),
         };
         applied.push(AppliedCredential {
             scheme: scheme_name.to_owned(),

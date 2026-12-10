@@ -63,8 +63,11 @@ fn deep_object_errors_point_to_exact_and_generated_caller_values() {
                 parameter_document(version, yaml, "p", "query", Some("deepObject"), true, false);
             let op = d.operation_id("send").unwrap();
             for (text, child, reason) in [
-                (r#"["x"]"#, "", DiagnosticReason::UnsupportedStyleValue),
-                (r#""scalar""#, "", DiagnosticReason::UnsupportedStyleValue),
+                (
+                    r#"["x"]"#,
+                    "",
+                    DiagnosticReason::ArrayFormatRequired { field: "p".into() },
+                ),
                 (
                     r#"{"x[y]":1}"#,
                     "/x[y]",
@@ -73,7 +76,7 @@ fn deep_object_errors_point_to_exact_and_generated_caller_values() {
                 (
                     r#"{"x":{"y":1}}"#,
                     "/x",
-                    DiagnosticReason::UnsupportedStyleValue,
+                    DiagnosticReason::ArrayFormatRequired { field: "p".into() },
                 ),
             ] {
                 let value = exact(text);
@@ -95,7 +98,7 @@ fn deep_object_errors_point_to_exact_and_generated_caller_values() {
                 (
                     TestValue::Array(&array),
                     "/0",
-                    DiagnosticReason::UnsupportedStyleValue,
+                    DiagnosticReason::ArrayFormatRequired { field: "p".into() },
                 ),
                 (
                     TestValue::Object(&members),
@@ -137,20 +140,8 @@ fn deep_object_errors_point_to_exact_and_generated_caller_values() {
 #[test]
 fn authored_deep_object_configuration_stays_at_the_declaration() {
     for yaml in [false, true] {
-        for (version, name, explode, reason) in [
-            (
-                "3.1.2",
-                "p",
-                false,
-                DiagnosticReason::UnsupportedStyleCombination,
-            ),
-            (
-                "3.2.1",
-                "p[x]",
-                true,
-                DiagnosticReason::AmbiguousStyleDelimiter,
-            ),
-        ] {
+        for version in ["3.0.4", "3.1.2", "3.2.1"] {
+            let (name, explode, reason) = ("p[x]", true, DiagnosticReason::AmbiguousStyleDelimiter);
             let d = parameter_document(
                 version,
                 yaml,

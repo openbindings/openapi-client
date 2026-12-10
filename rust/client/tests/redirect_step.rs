@@ -549,9 +549,9 @@ fn cross_origin_redirect_removes_every_cookie_field() {
 #[test]
 fn serializing_a_redirect_does_not_widen_the_original_origin_grant() {
     let document = parse(Limits::default());
-    // A custom host can admit this spelling as prepared.
+    // This grant names the encoded host. The serialized destination has a different origin key.
     let origin = "https://%61pi.example";
-    let original = request(&document, "secured")
+    let error = request(&document, "secured")
         .base_url(origin)
         .credential("bearer", Credential::bearer("TOKEN", vec![origin.into()]))
         .credential("header", Credential::api_key("HEADER", vec![origin.into()]))
@@ -561,16 +561,8 @@ fn serializing_a_redirect_does_not_widen_the_original_origin_grant() {
             Credential::api_key("SESSION", vec![origin.into()]),
         )
         .prepare()
-        .unwrap();
-    let derived = next(&original, 307, "/next");
-    assert_eq!(derived.target(), "https://api.example/next");
-    assert!(derived.credential_schemes().is_empty());
-    assert_eq!(value(&derived, "authorization"), None);
-    assert_eq!(value(&derived, "x-api-key"), None);
-    assert_eq!(value(&derived, "cookie"), None);
-    // The grant names the prepared spelling, so the query key cannot follow either.
-    let error = follow(&original, 307, "/next?api_key=KEY").unwrap_err();
-    credential_refusal(&error, "key");
+        .unwrap_err();
+    assert_eq!(error.code(), Code::CredentialOrigin);
 }
 
 #[test]
