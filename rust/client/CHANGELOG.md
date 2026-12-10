@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- List OpenAPI 3.x header parameters named Accept, Content-Type or Authorization
+  with the reason `IgnoredHeaderParameter`. A supplied parameter value reports that reason.
+
 - Preserve JSON syntax reasons and locate raw control characters at the offending byte.
 
 - Point YAML indentation and block sequence separator diagnostics at the

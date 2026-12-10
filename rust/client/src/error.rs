@@ -257,6 +257,8 @@ pub enum DiagnosticReason {
         /// Intentional numerical policy that refused the input.
         reason: NumericReason,
     },
+    /// OpenAPI 3.x ignores header parameter declarations for Accept, Content-Type and Authorization.
+    IgnoredHeaderParameter,
     /// No declared parameter matches this caller entry.
     UnknownParameter,
     /// A security requirement names a scheme absent from the edition's definitions.
@@ -863,6 +865,9 @@ impl fmt::Display for Diagnostic {
                 Code::UnsupportedParameter,
                 Some(DiagnosticReason::MissingParameterValueDescription),
             ) => "the parameter declares neither schema nor content to describe its value",
+            (Code::UnsupportedParameter, Some(DiagnosticReason::IgnoredHeaderParameter)) => {
+                "this header parameter declaration is ignored by OpenAPI"
+            }
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"
             }
