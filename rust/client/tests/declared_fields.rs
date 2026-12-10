@@ -311,3 +311,38 @@ fn generated_accept_skips_weighted_ranges() {
         b"text/plain"
     );
 }
+
+#[test]
+fn limit_diagnostics_keep_the_configured_maximum() {
+    use dynamic_openapi_client::diagnostics::{DiagnosticReason, LimitKind};
+    let path = format!("/?a=1234567890&b={}", " ".repeat(12));
+    let doc = json!({"openapi":"3.1.2","servers":[{"url":"https://api.example"}],"paths":{path:{"get":{}}}});
+    let limits = Limits {
+        target_bytes: 32,
+        ..Limits::default()
+    };
+    let op = Document::parse(doc.to_string(), None, limits)
+        .unwrap()
+        .operations()
+        .next()
+        .unwrap();
+    let err = op.request().prepare().unwrap_err();
+    assert!(
+        matches!(err.reason(),Some(DiagnosticReason::Limit{kind:LimitKind::TargetBytes,maximum:32,actual}) if *actual>32)
+    );
+    let op = operation(
+        "/",
+        json!({"parameters":[{"in":"query","name":"q","schema":{"type":"number"}}]}),
+    );
+    let n =
+        dynamic_openapi_client::exact::Value::parse("1e99999999999999999999999", Limits::default())
+            .unwrap();
+    let err = op
+        .request()
+        .parameter_exact(Query, "q", &n)
+        .prepare()
+        .unwrap_err();
+    assert!(
+        matches!(err.reason(),Some(DiagnosticReason::Limit{maximum,actual,..}) if *actual==maximum.saturating_add(1))
+    );
+}
