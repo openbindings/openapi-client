@@ -21,6 +21,51 @@ fn empty_description_input_has_its_own_reason() {
 }
 
 #[test]
+fn yaml_tab_diagnostics_point_to_the_offending_byte() {
+    let indentation = DiagnosticReason::Yaml(YamlReason::TabIndentation);
+    let sequence_entry = DiagnosticReason::YamlSyntax {
+        message: "'-' must be followed by a valid YAML whitespace".to_owned(),
+    };
+    for (source, line, column, reason) in [
+        ("openapi: 3.1.0\ninfo:\n\ttitle: t\n", 3, 1, &indentation),
+        (
+            "openapi: 3.1.0\r\ninfo:\r\n    title: ''\r\n  \tversion: '1'\r\n",
+            4,
+            3,
+            &indentation,
+        ),
+        ("info:\n  title: [\"café\n \tbad\"]\n", 3, 2, &indentation),
+        ("info:\n  title: |\n\ttext\n", 3, 1, &indentation),
+        (
+            "info:\n  title: ok\n   \tallowed\n \t \n \tbad\n",
+            5,
+            2,
+            &indentation,
+        ),
+        ("info:\n  title: ''\n \t  title: T\n", 3, 2, &indentation),
+        ("items:\n  - \t  - value\n", 2, 5, &sequence_entry),
+    ] {
+        let error = Document::parse(source, None, Limits::default()).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidYaml, "{source:?}");
+        assert_eq!(error.reason(), Some(reason), "{source:?}");
+        assert_eq!(error.source_bytes(), source.as_bytes(), "{source:?}");
+        let location = error.location().unwrap();
+        let before = &source[..location.start];
+        let actual_line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let actual_column = before.rsplit('\n').next().unwrap().chars().count() + 1;
+        assert_eq!(
+            (
+                actual_line,
+                actual_column,
+                &source[location.start..location.end]
+            ),
+            (line, column, "\t"),
+            "{source:?}",
+        );
+    }
+}
+
+#[test]
 fn yaml_reports_the_under_indented_line_in_a_quoted_scalar() {
     let source = "openapi: 3.0.0\ninfo:\n  title: T\n  version: \"1\"\n  description: 'one\n\n    xx\ntwo at column zero'\npaths: {}\n";
     let error = Document::parse(source, None, Limits::default()).unwrap_err();

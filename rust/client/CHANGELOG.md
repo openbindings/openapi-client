@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Point YAML indentation and block sequence separator diagnostics at the
+  offending tab byte.
+
 - Add native `SendProgress`, `Client::send_tracked` and `advanced::execute_tracked`.
   After a caller's deadline drops the future, `may_have_been_sent()` distinguishes
   an unsent request from a possible send, including across explicit redirect steps.

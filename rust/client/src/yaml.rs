@@ -6,7 +6,7 @@ use crate::graph::YamlKeys;
 use crate::source::{AuthoredEntry, PendingMap};
 use crate::source::{SourceContext, SourceOrigin};
 use crate::{Cancellation, Diagnostic, Limits};
-use granit_parser::{ErrorKind, Event, Parser, ScalarStyle, Tag};
+use granit_parser::{ErrorKind, Event, Parser, ScalarStyle, Scanner, StrInput, Tag};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -84,7 +84,7 @@ pub(crate) fn parse(
     let mut texts: HashMap<usize, String> = HashMap::new();
     let mut documents = 0;
     let mut root = None;
-    for event in Parser::new_from_str_with_options(source, options) {
+    for event in Parser::new_from_str_with_options(source, options.clone()) {
         cancellation.check().map_err(|e| e.sourced(context))?;
         let (event, span) = event.map_err(|e| {
             let offset = e
@@ -106,7 +106,31 @@ pub(crate) fn parse(
                     message: format!("unexpected character U+{:04X}{class}", u32::from(*character)),
                 });
             }
-            let span = offset..offset;
+            let tab = match e.kind() {
+                ErrorKind::TabInIndentation
+                | ErrorKind::TabInBlockIndentation
+                | ErrorKind::InvalidBlockEntryWhitespace => Some(offset),
+                ErrorKind::TabAtBlockScalarStart | ErrorKind::TabInPlainScalar => {
+                    // These errors mark the scalar's start. Replay the scanner to recover
+                    // its cursor on the offending line without inferring YAML indentation.
+                    let mut scanner = Scanner::with_options(StrInput::new(source), options.clone());
+                    scanner
+                        .find_map(Result::err)
+                        .filter(|error| error == &e)
+                        .and_then(|_| scanner.mark().byte_offset())
+                }
+                _ => None,
+            }
+            .and_then(|cursor| {
+                if source.as_bytes().get(cursor) == Some(&b'\t') {
+                    return Some(cursor);
+                }
+                // Some errors consume the whole run of spaces and tabs before reporting it.
+                let prefix = source.get(..cursor)?;
+                let start = prefix.trim_end_matches([' ', '\t']).len();
+                prefix[start..].find('\t').map(|index| start + index)
+            });
+            let span = tab.map_or(offset..offset, |start| start..start + 1);
             let diagnostic = at(Code::InvalidYaml, &span, context);
             match e.kind() {
                 ErrorKind::RecursionLimitExceeded => limited(
