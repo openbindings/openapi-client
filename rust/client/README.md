@@ -112,6 +112,12 @@ appended to it, credential origins and redirects are checked against it, and
 `.server` or `.server_variable` alongside it refuse. `.default_server(index)` and
 `.default_base_url(url)` elect the same way only when the request makes no `.server`
 or `.base_url` election of its own, so a transport can apply one default to every call.
+Read `Parameter::api_keys` to find the schemes that share a parameter's wire
+field. Supply the parameter once, or let an origin-granted credential supply a
+required parameter. A literal query pair can also supply it. For multiple
+security alternatives, select the desired alternative with `security(index)`.
+A parameter or literal supplied by the caller is scoped to the request origin.
+
 Configure shared credentials, a default server or base URL, deadlines, TLS roots, a
 default User-Agent and an explicit proxy in the [native companion](../reqwest/README.md). A prepared
 request's `credential_schemes()` names the schemes whose credentials it carries.

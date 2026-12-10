@@ -17,13 +17,14 @@ The implemented style profile is:
 | Named forms | `form`, `deepObject`, and `spaceDelimited`/`pipeDelimited`, subject to edition applicability |
 
 `deepObject` always expands its members. A scalar uses the parameter name.
-For nested query or form data, `query_with_format`, `query_exact_with_format` and
+For nested query or form data, `RequestBuilder::array_format` (immediately after the query input) and
 `FormField::array_format` accept `ArrayFormat::{Brackets, Indices, Repeat, Comma}`.
 Brackets and indices preserve nested records. Repeat and comma require scalar items.
 The field name follows the selected style, then each nested object member adds
 `[key]`. Object members are ordered by UTF-16 code units. Styled numbers use
-plain decimal notation. A nested null or empty collection with no representation
-and a collision between two supplied field names both refuse.
+plain decimal notation. A nested null or empty collection with no representation refuses.
+OpenAPI 3.0 and 3.1 preserve repeated emitted names in order. OpenAPI 3.2 refuses
+a name emitted by different fields.
 
 A style parameter value that is null, an empty array or an empty object is
 undefined ([RFC6570 §2.3](https://www.rfc-editor.org/rfc/rfc6570#section-2.3)),
@@ -36,8 +37,10 @@ refuses, since its member has no expansion. Empty form collections emit nothing.
 Completed path segments equal to `.` or `..` still refuse before dispatch. A content
 parameter's value is its representation, so JSON `null`, `[]` and `{}` are sent.
 
-Use `Operation::query_array_formats`, `form_array_formats` and
-`querystring_array_formats` to read the choice allowed by the declared shapes.
+Read `Parameter::array_formats`, `BodyFieldDescription::array_formats` or
+`Operation::querystring_array_formats` to offer choices for the declared shapes.
+A fixed style refuses a choice. Otherwise a flat value uses its own style even
+when the caller selected a format for a nested value of the same field.
 `RequestBuilder::querystring_fields` supplies a complete OpenAPI 3.2 whole query.
 See [the serialization policies](../../docs/policies.md#cp27).
 

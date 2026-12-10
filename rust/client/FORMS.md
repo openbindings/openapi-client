@@ -15,7 +15,8 @@ representation when all entries write the value alike. Use `Part::media_type`
 for a range or for alternatives with different representations. Multipart parts
 with a declared transfer coding carry the supplied text and one
 `Content-Transfer-Encoding` header. The identity codings `7bit`, `8bit` and
-`binary` take canonical Base64 and send its decoded octets.
+`binary` send a `Part::bytes` payload unchanged. For a text value, supply canonical Base64.
+For example, `"dGVzdA=="` sends the four bytes of `test`.
 
 ## Edition interpretation
 

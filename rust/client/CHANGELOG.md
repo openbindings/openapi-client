@@ -12,6 +12,15 @@
 - Supply one credential for security schemes that use the same credential
   form and field. Conflicting values identify both scheme names.
 
+- Supply a declared API key as a parameter, as a credential for the destination,
+  or as a literal query pair. Inspect matching scheme names on the parameter.
+  Preparation uses its declared serialization and records the origin for redirects.
+- Elect request media according to the supplied body. Finished bytes support
+  OpenAPI 3.2 sequential media. An explicit Accept keeps its place.
+- Preserve repeated query and form names in 3.0 and 3.1. Refuse a partial query
+  expression or a path substitution selecting a fixed sibling for the same method.
+  Inspect literal query names in one pass. Multipart identity coding accepts bytes.
+
 - Send named multipart and URL-encoded fields declared through root `allOf`,
   `anyOf` and `oneOf`, and read compatible representation facts through a
   member's own `allOf`. Use an agreed wire form among matching combinations.
