@@ -77,3 +77,5 @@ for the `wasm-bindgen` CLI.
 When a path template expands to a concrete path for the same method and server, request preparation returns `InvalidDestination`. Its `ConcretePath` reason identifies both declared Paths keys.
 
 Two embedded schemas can claim the same normalized identifier. Resolving that identifier or a fragment under it returns `IdentityCollision` with both declaration positions. Other schema references in the document remain usable.
+
+A relative OpenAPI 3.2 `$self` without a retrieval URI identifies the document privately. Local references resolve against that identity. References to unknown resources under it have no retrieval URI.

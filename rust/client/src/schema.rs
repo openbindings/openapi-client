@@ -762,16 +762,19 @@ impl SchemaIndex {
         cancellation: &Cancellation,
     ) -> Result<(), Diagnostic> {
         let owner = graph.owner(&seed.value)?;
-        let base_len = owner.base.as_ref().map_or(0, String::len);
+        let base_len = owner.reference_base().map_or(0, |base| base.text.len());
         let owner_id = owner.id;
         Self::charge(graph, base_len, 0, &seed.value)?;
         let owner = graph.resource(owner_id).expect("source resource");
-        let base = owner.base.as_deref().map(Arc::<str>::from);
+        let base = owner.reference_base().map(|base| ScopedUri {
+            text: Arc::<str>::from(base.text),
+            private: base.private,
+        });
         let initial = Scope {
             root: (owner.id.0, 0),
             profile: seed.profile,
             fallback: seed.fallback,
-            base: base.map(ScopedUri::public),
+            base,
         };
         let mut queue = VecDeque::new();
         queue.push_back((seed.value, initial, true));

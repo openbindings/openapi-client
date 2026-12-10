@@ -382,7 +382,7 @@ fn conflicting_identity_and_unrelated_malformed_input_do_not_replace_existing_so
 }
 
 #[test]
-fn empty_self_uses_real_retrieval_base_or_reports_located_missing_base() {
+fn relative_self_keeps_private_addresses_local_without_a_retrieval_uri() {
     let source = br#"{"openapi":"3.2.1","$self":"","paths":{}}"#;
     let doc =
         Document::parse(source, Some("https://docs.example/root"), Limits::default()).unwrap();
@@ -390,9 +390,21 @@ fn empty_self_uses_real_retrieval_base_or_reports_located_missing_base() {
         doc.entry_resource().description_base(),
         Some("https://docs.example/root")
     );
-    let error = Document::parse(source, None, Limits::default()).unwrap_err();
-    assert_eq!(error.code(), Code::MissingResourceBase);
-    assert_eq!(error.location().unwrap().pointer, "/$self");
+    for canonical in ["", "sub/api.json", "sub/api.json#identity"] {
+        let source = serde_json::json!({"openapi":"3.2.1", "$self":canonical, "paths":{
+            "/local":{"$ref":"#/components/pathItems/items"},
+            "/unknown":{"$ref":"other.json#/components/pathItems/items"}
+        }, "components":{"pathItems":{"items":{"get":{}}}}});
+        let doc = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+        assert_eq!(doc.entry_resource().description_base(), None);
+        assert!(doc.operation("/local", Method::Get).is_ok());
+        let site = doc
+            .protocol_at("/paths/~1unknown", ReferenceKind::PathItem)
+            .unwrap();
+        let error = doc.resolve_protocol(&site).unwrap_err();
+        assert_eq!(error.code(), Code::MissingReference);
+        assert!(error.resource_need().is_none());
+    }
 }
 
 #[test]
