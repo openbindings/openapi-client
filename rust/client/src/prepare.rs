@@ -35,6 +35,7 @@ impl ParameterLocation {
 /// An exact dynamic parameter value.
 #[derive(Clone, Debug)]
 pub(crate) struct ParameterInput {
+    pub format: Option<crate::ArrayFormat>,
     /// Parameter namespace.
     pub location: ParameterLocation,
     /// Authored name; header lookup is case-insensitive.
@@ -1345,6 +1346,35 @@ impl Operation {
             _ => Err(root.error(Code::AmbiguousSelection)),
         }
     }
+    /// Inspect which array conventions can carry a query parameter's declared shapes.
+    pub fn query_array_formats(&self, name: &str) -> Result<crate::ArrayFormats, Diagnostic> {
+        let cancel = crate::Cancellation::default();
+        let compiled = self.compiled(&cancel)?;
+        let p = compiled
+            .parameters
+            .iter()
+            .find(|p| p.location == ParameterLocation::Query && p.name == name)
+            .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
+        let Some(schema) = &p.schema_context else {
+            return Ok(crate::array_format::NONE);
+        };
+        if self.store.edition == Ok(Edition::Swagger20) || p.unsupported.is_some() || p.fixed {
+            return Ok(crate::array_format::NONE);
+        }
+        crate::array_format::inspect(
+            &self.store.graph,
+            &crate::schema_facts::SchemaSelection(vec![crate::graph::key(&schema.value)]),
+            crate::style::Config {
+                style: p.style,
+                explode: p.explode,
+                reserved: p.reserved,
+            },
+            false,
+            &self.store.limits,
+            &cancel,
+        )
+        .map_err(|e| e.bind_graph(&self.store))
+    }
     /// Inspect effective edition-independent inputs, representations and security.
     /// Target choices are separate: see `servers`. This performs no request preparation,
     /// credential acquisition or schema evaluation.
@@ -2046,11 +2076,7 @@ impl Operation {
                         .reasoned(DiagnosticReason::UnsupportedStyleCombination));
                 }
                 (
-                    if deep && edition == Edition::OpenApi32 {
-                        true
-                    } else {
-                        explode
-                    },
+                    deep || explode,
                     style_kind.unwrap_or(crate::style::Style::Form),
                     bool_field(&p, "allowReserved", false)?
                         && (location == ParameterLocation::Query
@@ -2105,6 +2131,12 @@ impl Operation {
         let mut work = DescriptorWork::with_cancellation(&self.store.limits, cancellation);
         let parameters = self.parameter_declarations(&mut work)?;
         work.checkpoint()?;
+        if !crate::paths_key::valid_template(
+            self.path(),
+            self.store.edition == Ok(Edition::OpenApi32),
+        ) {
+            return Err(self.value().error(Code::InvalidDeclaration));
+        }
         let (path, query) = crate::paths_key::components(self.path());
         Ok(Arc::new(Compiled {
             path: crate::paths_key::literal(path, false),
@@ -2257,19 +2289,13 @@ impl Operation {
             .contextual(DiagnosticContext::PreparedRequest));
         }
         let mut headers = input.headers.clone();
-        if let Some(accept) = &declarations.accept
-            && !headers
-                .iter()
-                .any(|h| h.name().eq_ignore_ascii_case("accept"))
-        {
-            headers.push(accept.clone());
-        }
         let mut query: Vec<(String, String)> = vec![];
         let mut cookies: Vec<(String, String)> = vec![];
         let mut used = HashSet::new();
         let mut parameter_target_bytes = 0usize;
         let mut parameter_header_bytes = 0usize;
         let mut placed = Vec::new();
+        let mut query_names = HashMap::new();
         for (pi, p) in compiled.parameters.iter().enumerate() {
             cancellation.check()?;
             let values: Vec<_> = input
@@ -2335,6 +2361,7 @@ impl Operation {
                 );
                 serialize_style(
                     &value.value,
+                    value.format,
                     p,
                     &limits,
                     cancellation,
@@ -2352,6 +2379,20 @@ impl Operation {
                     p.location,
                     ParameterLocation::Query | ParameterLocation::Path
                 );
+            if p.location == ParameterLocation::Query && input.parameters.len() > 1 {
+                for (name, _) in &scalar.pairs {
+                    let decoded = uri::percent_decode(&name.replace('+', " "))?;
+                    if query_names
+                        .insert(decoded, pi)
+                        .is_some_and(|previous| previous != pi)
+                    {
+                        return Err(p
+                            .node
+                            .error(Code::InvalidQuery)
+                            .reasoned(DiagnosticReason::DuplicateParameter));
+                    }
+                }
+            }
             if in_query && p.location == ParameterLocation::Query {
                 placed.push((pi, &value.value, scalar.pairs));
                 continue;
@@ -2363,7 +2404,10 @@ impl Operation {
                     }
                     let marker = format!("{{{}}}", p.name);
                     let count = path.matches(&marker).count();
-                    if count != 0 && scalar.value.is_empty() {
+                    if count != 0
+                        && scalar.value.is_empty()
+                        && self.store.edition != Ok(Edition::Swagger20)
+                    {
                         return Err(Diagnostic::new(Code::InvalidDestination));
                     }
                     let extra = scalar.value.len().saturating_sub(marker.len());
@@ -2498,15 +2542,6 @@ impl Operation {
             cancellation,
         )
         .map_err(|e| e.election(SelectionKind::Media, None, None))?;
-        if let Some(media) = media {
-            if headers
-                .iter()
-                .any(|h| h.name().eq_ignore_ascii_case("content-type"))
-            {
-                return Err(Diagnostic::new(Code::InvalidHeader));
-            }
-            headers.push(Header::new("Content-Type", media.as_bytes()));
-        }
         let security =
             |e: Diagnostic| e.election(SelectionKind::Security, input.selection.security, None);
         let alternative = elect_security(&root, desc.security.as_ref(), input.selection.security)
@@ -2555,6 +2590,24 @@ impl Operation {
             let mut value = String::with_capacity(size);
             append_pairs(&mut value, &cookies, "; ", cancellation)?;
             headers.push(Header::sensitive("Cookie", value.as_bytes()));
+        }
+        if let Some(i) = headers
+            .iter()
+            .position(|h| h.name().eq_ignore_ascii_case("accept"))
+        {
+            let accept = headers.remove(i);
+            headers.push(accept);
+        } else if let Some(accept) = &declarations.accept {
+            headers.push(accept.clone());
+        }
+        if let Some(media) = media {
+            if headers
+                .iter()
+                .any(|h| h.name().eq_ignore_ascii_case("content-type"))
+            {
+                return Err(Diagnostic::new(Code::InvalidHeader));
+            }
+            headers.push(Header::new("Content-Type", media.as_bytes()));
         }
         if trace && headers.iter().any(Header::carries_credentials) {
             return Err(
@@ -3031,27 +3084,39 @@ fn serialize(
 fn walk_parameter(
     value: &Value,
     parameter: &Parameter,
+    format: Option<crate::ArrayFormat>,
+    max: usize,
     emit: impl FnMut(crate::style::Event<'_>) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
     if let Some(codec) = parameter.content {
-        crate::style::walk_content(value, &parameter.name, codec, emit)
-    } else {
-        crate::style::walk(
+        if format.is_some() {
+            return Err(parameter.node.error(Code::InvalidSelection));
+        }
+        return crate::style::walk_content(value, &parameter.name, codec, emit);
+    }
+    let config = crate::style::Config {
+        style: parameter.style,
+        explode: parameter.explode,
+        reserved: parameter.reserved,
+    };
+    if parameter.location == ParameterLocation::Query {
+        crate::array_format::walk(
             value,
             &parameter.name,
-            crate::style::Config {
-                style: parameter.style,
-                explode: parameter.explode,
-                reserved: parameter.reserved,
-            },
+            config,
             &parameter.node,
+            format,
+            max,
             emit,
         )
+    } else {
+        crate::style::walk(value, &parameter.name, config, &parameter.node, emit)
     }
 }
 
 fn serialize_style(
     value: &Value,
+    format: Option<crate::ArrayFormat>,
     parameter: &Parameter,
     limits: &Limits,
     cancel: &crate::Cancellation,
@@ -3138,7 +3203,7 @@ fn serialize_style(
     // The count vector has one entry per emitted pair, bounded independently by nodes.
     let mut lengths: Vec<(usize, usize)> = Vec::new();
     let mut total = *aggregate;
-    walk_parameter(value, parameter, |event| {
+    walk_parameter(value, parameter, format, maximum, |event| {
         cancel.check()?;
         let mut add = |n: usize| -> Result<(), Diagnostic> {
             total = total
@@ -3180,8 +3245,18 @@ fn serialize_style(
                 lengths.push((size, 0));
             }
             Event::Atom(atom) => {
+                let decimal;
                 let (bytes, escaping) = match atom {
-                    Atom::Scalar(v) => (crate::style::bytes(v)?, mode),
+                    Atom::Scalar(v) => {
+                        decimal = crate::style::decimal(v, maximum)?;
+                        (
+                            decimal
+                                .as_deref()
+                                .map(str::as_bytes)
+                                .unwrap_or(crate::style::bytes(v)?),
+                            mode,
+                        )
+                    }
                     Atom::Json(v) => (v.raw().as_bytes(), mode),
                     Atom::Key(k) => (k.as_bytes(), mode.name()),
                     Atom::Separator(s) => (s, Escape::Literal),
@@ -3206,7 +3281,7 @@ fn serialize_style(
     })?;
     let mut output = Vec::with_capacity(lengths.len());
     let mut ordinal = 0;
-    walk_parameter(value, parameter, |event| {
+    walk_parameter(value, parameter, format, maximum, |event| {
         cancel.check()?;
         match event {
             Event::Begin(name) => {
@@ -3225,8 +3300,18 @@ fn serialize_style(
                 output.push((encoded, String::with_capacity(v)));
             }
             Event::Atom(atom) => {
+                let decimal;
                 let (bytes, escaping) = match atom {
-                    Atom::Scalar(v) => (crate::style::bytes(v)?, mode),
+                    Atom::Scalar(v) => {
+                        decimal = crate::style::decimal(v, maximum)?;
+                        (
+                            decimal
+                                .as_deref()
+                                .map(str::as_bytes)
+                                .unwrap_or(crate::style::bytes(v)?),
+                            mode,
+                        )
+                    }
                     Atom::Json(v) => (v.raw().as_bytes(), mode),
                     Atom::Key(k) => (k.as_bytes(), mode.name()),
                     Atom::Separator(s) => (s, Escape::Literal),

@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod array_format;
+pub use array_format::{ArrayFormat, ArrayFormatNeed, ArrayFormats};
 mod cancellation;
 mod deserialize;
 mod document;

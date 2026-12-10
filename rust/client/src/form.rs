@@ -173,10 +173,16 @@ impl fmt::Debug for FormValue<'_> {
 /// One unique logical field in a form, preserving caller order.
 #[derive(Clone)]
 pub struct FormField<'a> {
+    format: Option<crate::ArrayFormat>,
     pub(crate) name: Cow<'a, str>,
     value: FormValue<'a>,
 }
 impl<'a> FormField<'a> {
+    /// Choose a convention for a value outside the declared style's table.
+    pub fn array_format(mut self, format: crate::ArrayFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
     /// Construct a reusable checked logical value. Builder aggregate limits still apply.
     pub fn value<T: serde::Serialize + ?Sized>(
         name: impl Into<Cow<'a, str>>,
@@ -189,6 +195,7 @@ impl<'a> FormField<'a> {
     pub fn exact(name: impl Into<Cow<'a, str>>, value: Value) -> Self {
         Self {
             name: name.into(),
+            format: None,
             value: FormValue::Value(value),
         }
     }
@@ -196,6 +203,7 @@ impl<'a> FormField<'a> {
     pub fn part(name: impl Into<Cow<'a, str>>, part: Part<'a>) -> Self {
         Self {
             name: name.into(),
+            format: None,
             value: FormValue::Part(part),
         }
     }
@@ -203,6 +211,7 @@ impl<'a> FormField<'a> {
     pub fn parts(name: impl Into<Cow<'a, str>>, parts: &'a [Part<'a>]) -> Self {
         Self {
             name: name.into(),
+            format: None,
             value: FormValue::Parts(parts),
         }
     }
@@ -371,6 +380,7 @@ impl<'a> FormField<'a> {
         };
         cancel.check()?;
         Ok(ReadyField {
+            format: self.format,
             name: self.name,
             content,
         })
@@ -441,6 +451,7 @@ impl Payload<'_> {
 }
 #[derive(Clone)]
 pub(crate) struct ReadyField<'a> {
+    format: Option<crate::ArrayFormat>,
     pub(crate) name: Cow<'a, str>,
     content: ReadyValue<'a>,
 }
@@ -480,6 +491,7 @@ impl ReadyField<'_> {
         cancel: &Cancellation,
     ) -> Result<ReadyField<'static>, Diagnostic> {
         Ok(ReadyField {
+            format: self.format,
             name: owned_text(self.name, cancel)?,
             content: match self.content {
                 ReadyValue::One(p) => ReadyValue::One(p.into_owned(cancel)?),
@@ -607,6 +619,12 @@ enum Piece<'a> {
     Separator(&'static [u8]),
     Delimiter(&'static [u8]),
     Key(Arc<str>),
+}
+fn scalar_piece(value: &Value, limit: usize) -> Result<Piece<'static>, Diagnostic> {
+    Ok(match crate::style::decimal(value, limit)? {
+        Some(text) => Piece::Key(text.into()),
+        None => Piece::Scalar(value.clone()),
+    })
 }
 impl Piece<'_> {
     fn bytes(&self) -> Result<&[u8], Diagnostic> {
@@ -767,7 +785,9 @@ pub(crate) fn encode<'a>(
             return Err(declared.authored.error(Code::MissingInput));
         }
     }
+    let mut emitted = std::collections::HashMap::new();
     for (index, field) in fields.iter().enumerate() {
+        let first = out.len();
         work.visit()?;
         let result = (|| {
             let mut desc = None;
@@ -786,6 +806,9 @@ pub(crate) fn encode<'a>(
                 .and_then(|d| d.encoding.clone())
                 .or_else(|| media.encoding.as_ref().and_then(|e| e.get(&field.name)));
             let styled = style(encoding.as_ref(), edition, multipart)?.is_some();
+            if field.format.is_some() && !styled {
+                return Err(media.authored.error(Code::InvalidSelection));
+            }
             let selection = if edition != Edition::Swagger20 && (!styled || multipart) {
                 Some(composition::property(
                     graph,
@@ -808,6 +831,7 @@ pub(crate) fn encode<'a>(
                     &field.name,
                     part,
                     Rules {
+                        format: field.format,
                         schema: schema.as_ref(),
                         selection: selection.as_ref(),
                         encoding: encoding.as_ref(),
@@ -853,6 +877,7 @@ pub(crate) fn encode<'a>(
                             part,
                             &part.payload,
                             Rules {
+                                format: field.format,
                                 schema: item.as_ref(),
                                 selection: item_selection.as_ref(),
                                 encoding: encoding.as_ref(),
@@ -870,6 +895,22 @@ pub(crate) fn encode<'a>(
             }
         })();
         result.map_err(|e| field_context(e, index, &field.name, None))?;
+        if fields.len() > 1 {
+            for part in &out[first..] {
+                if emitted
+                    .insert(part.name.clone(), index)
+                    .is_some_and(|other| other != index)
+                {
+                    return Err(field_context(
+                        Diagnostic::new(Code::InvalidSelection)
+                            .reasoned(DiagnosticReason::DuplicateParameter),
+                        index,
+                        &field.name,
+                        None,
+                    ));
+                }
+            }
+        }
     }
     finish(out, selected, multipart, &mut work)
 }
@@ -919,13 +960,13 @@ pub(crate) fn style(
     let explode = bool_field(e, "explode", kind == crate::style::Style::Form)?;
     Ok(Some(crate::style::Config {
         style: kind,
-        explode: explode
-            || kind == crate::style::Style::DeepObject && edition == Edition::OpenApi32,
+        explode: explode || kind == crate::style::Style::DeepObject,
         reserved: bool_field(e, "allowReserved", false)? && !multipart,
     }))
 }
 #[derive(Clone, Copy)]
 struct Rules<'s> {
+    format: Option<crate::ArrayFormat>,
     schema: Option<&'s Value>,
     selection: Option<&'s SchemaSelection>,
     encoding: Option<&'s Value>,
@@ -947,6 +988,7 @@ fn plan<'a>(
         source,
         edition,
         multipart,
+        ..
     } = rules;
     work.visit()?;
     let styled = style(encoding, edition, multipart)?;
@@ -1050,6 +1092,7 @@ fn plan<'a>(
             } else {
                 for value in value.elements().unwrap() {
                     work.visit()?;
+                    let first = out.len();
                     let payload = Payload::Value(value);
                     plan_one(
                         name,
@@ -1063,6 +1106,16 @@ fn plan<'a>(
                         out,
                         work,
                     )?;
+                    if styled.is_some()
+                        && edition == Edition::OpenApi32
+                        && (out.len() != first + 1 || out[first].name != name)
+                    {
+                        return Err(located(
+                            source,
+                            Code::UnsupportedValue,
+                            FormReason::ValueShape,
+                        ));
+                    }
                 }
             }
             return Ok(());
@@ -1088,58 +1141,66 @@ fn plan_style<'a>(
     };
     let mut emitted_name = String::new();
     let mut pieces = Vec::new();
-    crate::style::walk(value, name, config, rules.source, |event| {
-        work.visit()?;
-        match event {
-            Event::Check => {}
-            Event::Begin(name) => {
-                add(
-                    &mut work.metadata,
-                    name.len(),
-                    work.limits.form_metadata_bytes,
-                    LimitKind::FormMetadataBytes,
-                )?;
-                emitted_name = String::with_capacity(name.len());
-                for text in name.pieces() {
-                    emitted_name.push_str(text);
+    crate::array_format::walk(
+        value,
+        name,
+        config,
+        rules.source,
+        rules.format,
+        work.limits.form_metadata_bytes,
+        |event| {
+            work.visit()?;
+            match event {
+                Event::Check => {}
+                Event::Begin(name) => {
+                    add(
+                        &mut work.metadata,
+                        name.len(),
+                        work.limits.form_metadata_bytes,
+                        LimitKind::FormMetadataBytes,
+                    )?;
+                    emitted_name = String::with_capacity(name.len());
+                    for text in name.pieces() {
+                        emitted_name.push_str(text);
+                    }
+                }
+                Event::Atom(atom) => {
+                    let piece = match atom {
+                        Atom::Scalar(value) => scalar_piece(value, work.limits.body_bytes)?,
+                        Atom::Json(value) => Piece::Json(value.clone()),
+                        Atom::Delimiter(bytes) => Piece::Delimiter(bytes),
+                        Atom::Separator(bytes) => Piece::Separator(bytes),
+                        Atom::Key(key) => {
+                            add(
+                                &mut work.key_data,
+                                key.len(),
+                                work.limits.body_bytes,
+                                LimitKind::BodyBytes,
+                            )?;
+                            // Form's accepted styles emit Key only for a member of
+                            // this object. Keep the logical key-byte admission above
+                            // even though its immutable ownership can now be shared.
+                            Piece::Key(value.member_name_owner(key).expect("form style object key"))
+                        }
+                    };
+                    push_piece(&mut pieces, piece, work)?;
+                }
+                Event::End => {
+                    emit_named(
+                        std::mem::take(&mut emitted_name),
+                        part,
+                        None,
+                        std::mem::take(&mut pieces),
+                        rules.multipart,
+                        out,
+                        work,
+                    )?;
+                    out.last_mut().unwrap().style = Some(mode);
                 }
             }
-            Event::Atom(atom) => {
-                let piece = match atom {
-                    Atom::Scalar(value) => Piece::Scalar(value.clone()),
-                    Atom::Json(value) => Piece::Json(value.clone()),
-                    Atom::Delimiter(bytes) => Piece::Delimiter(bytes),
-                    Atom::Separator(bytes) => Piece::Separator(bytes),
-                    Atom::Key(key) => {
-                        add(
-                            &mut work.key_data,
-                            key.len(),
-                            work.limits.body_bytes,
-                            LimitKind::BodyBytes,
-                        )?;
-                        // Form's accepted styles emit Key only for a member of
-                        // this object. Keep the logical key-byte admission above
-                        // even though its immutable ownership can now be shared.
-                        Piece::Key(value.member_name_owner(key).expect("form style object key"))
-                    }
-                };
-                push_piece(&mut pieces, piece, work)?;
-            }
-            Event::End => {
-                emit_named(
-                    std::mem::take(&mut emitted_name),
-                    part,
-                    None,
-                    std::mem::take(&mut pieces),
-                    rules.multipart,
-                    out,
-                    work,
-                )?;
-                out.last_mut().unwrap().style = Some(mode);
-            }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
 fn push_piece<'a>(
@@ -1258,6 +1319,7 @@ fn plan_one<'a>(
         source,
         edition,
         multipart,
+        ..
     } = rules;
     work.visit()?;
     let styled = style(encoding, edition, multipart)?;
@@ -1419,16 +1481,20 @@ fn plan_one<'a>(
         }
         Payload::Value(v) if parsed.json => Piece::Json(v.clone()),
         Payload::Value(v) if parsed.essence.starts_with("text/") => {
-            let piece = Piece::Scalar(v.clone());
+            let piece = scalar_piece(v, work.limits.body_bytes)?;
             piece.bytes()?;
             piece
         }
-        Payload::Value(v) if !multipart && v.as_str().is_some() => {
+        Payload::Value(v) if binary_media && v.as_str().is_some() => {
             use base64::Engine;
-            base64::engine::general_purpose::STANDARD
+            let bytes = base64::engine::general_purpose::STANDARD
                 .decode(v.as_str().unwrap())
                 .map_err(|_| located(source, Code::UnsupportedValue, FormReason::ValueShape))?;
-            Piece::Scalar(v.clone())
+            if multipart {
+                Piece::Bytes(AdmittedBytes::Owned(Arc::new(bytes)))
+            } else {
+                Piece::Scalar(v.clone())
+            }
         }
         Payload::Value(_) => {
             return Err(located(
@@ -1446,7 +1512,11 @@ fn plan_one<'a>(
     let media = styled.is_none().then_some(content_type);
     emit(name, part, media, vec![piece], multipart, out, work)?;
     let emission = out.last_mut().unwrap();
-    if multipart && coding.is_some() && binary_media && emission.filename.is_none() {
+    if multipart
+        && matches!(payload, Payload::Value(_))
+        && binary_media
+        && emission.filename.is_none()
+    {
         emission.filename = Some(work.text("blob")?);
     }
     if transfer.is_some() {

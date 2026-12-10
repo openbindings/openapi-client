@@ -235,6 +235,11 @@ pub enum DiagnosticReason {
     /// A nested value, a null member or a value the style cannot carry, such as a
     /// scalar for `deepObject`, requires a separately selected serialization convention.
     UnsupportedStyleValue,
+    /// This field needs an explicit serialization convention.
+    ArrayFormatRequired {
+        /// Name of the query parameter or form field.
+        field: String,
+    },
     /// A data delimiter needs an explicit interoperability convention.
     AmbiguousStyleDelimiter,
     /// A named YAML syntax or profile refusal.
@@ -882,6 +887,9 @@ impl fmt::Display for Diagnostic {
             }
             (Code::AmbiguousSelection, Some(DiagnosticReason::FormBranchConflict { .. })) => {
                 "supply a body that satisfies one of the listed branches without also satisfying a branch with a different representation"
+            }
+            (_, Some(DiagnosticReason::ArrayFormatRequired { .. })) => {
+                "choose brackets, indices, repeat or comma for this field"
             }
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"

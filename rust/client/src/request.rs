@@ -6,6 +6,7 @@ use crate::{Cancellation, Credential, Diagnostic, Header, Limits, Operation, Par
 use serde::Serialize;
 use std::{collections::HashSet, fmt, sync::Arc};
 struct ParameterDraft {
+    format: Option<crate::ArrayFormat>,
     location: ParameterLocation,
     name: String,
     value: Value,
@@ -387,6 +388,32 @@ impl RequestBuilder {
         }
         self.serde_parameter(location, name.as_ref(), value, false)
     }
+    /// Supply a query value whose style needs an explicit array convention.
+    pub fn query_with_format<T: Serialize + ?Sized>(
+        self,
+        name: impl AsRef<str>,
+        value: &T,
+        format: crate::ArrayFormat,
+    ) -> Self {
+        let mut request = self.parameter(ParameterLocation::Query, name, value);
+        if request.failure.is_none() {
+            request.parameters.last_mut().unwrap().format = Some(format);
+        }
+        request
+    }
+    /// Supply an exact query value with its array convention.
+    pub fn query_exact_with_format(
+        self,
+        name: impl AsRef<str>,
+        value: &Value,
+        format: crate::ArrayFormat,
+    ) -> Self {
+        let mut request = self.parameter_exact(ParameterLocation::Query, name, value);
+        if request.failure.is_none() {
+            request.parameters.last_mut().unwrap().format = Some(format);
+        }
+        request
+    }
     /// As [`parameter`](Self::parameter), for a value that is a secret, such as an API
     /// token in a declared `X-Auth-Token` header. The header parameter's field is then
     /// sensitive, as [`Header::sensitive`] makes a field: the redirect step removes it on
@@ -430,6 +457,7 @@ impl RequestBuilder {
             && let Some(value) = self.encode(value, false, false)
         {
             self.parameters.push(ParameterDraft {
+                format: None,
                 location,
                 name: name.to_owned(),
                 value,
@@ -454,6 +482,7 @@ impl RequestBuilder {
             && self.exact(value, false)
         {
             self.parameters.push(ParameterDraft {
+                format: None,
                 location,
                 name: name.to_owned(),
                 value: value.clone(),
@@ -809,6 +838,7 @@ impl RequestBuilder {
         let mut input = Input::default();
         for p in self.parameters {
             input.parameters.push(ParameterInput {
+                format: p.format,
                 location: p.location,
                 name: p.name,
                 value: p.value,

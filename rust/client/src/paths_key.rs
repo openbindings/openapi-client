@@ -22,6 +22,34 @@ fn split(key: &str, query: Option<usize>) -> (&str, &str) {
     query.map_or((key, ""), |i| (&key[..i], &key[i + 1..]))
 }
 
+pub(crate) fn valid_template(key: &str, strict: bool) -> bool {
+    let (path, query) = components(key);
+    if !path.starts_with('/') || key.contains('\\') || strict && path.contains("//") {
+        return false;
+    }
+    let mut names = std::collections::HashSet::new();
+    for component in [path, query] {
+        let mut rest = component;
+        while let Some((literal, tail)) = rest.split_once('{') {
+            let Some((name, after)) = tail.split_once('}') else {
+                return false;
+            };
+            if literal.contains('}')
+                || name.is_empty()
+                || name.contains(['{', '?', '#', '/'])
+                || strict && !names.insert(name)
+            {
+                return false;
+            }
+            rest = after;
+        }
+        if rest.contains('}') {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn literal(text: &str, query: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut expr = false;

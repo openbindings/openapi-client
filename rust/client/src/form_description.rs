@@ -295,6 +295,81 @@ pub(crate) fn default_media(
     Ok((Some(media), sites))
 }
 impl Operation {
+    fn select_form_media(
+        &self,
+        body: BodyDeclaration,
+        media_type: &str,
+        selected: &crate::prepare::Media,
+        work: &mut DescriptorWork<'_>,
+    ) -> Result<MediaDeclaration, Diagnostic> {
+        let completed = self.complete_media(&body, media_type, work)?;
+        let mut matching = body
+            .media
+            .into_iter()
+            .filter_map(|m| {
+                crate::prepare::parse_media(&m.media_type, true)
+                    .ok()
+                    .and_then(|key| {
+                        crate::prepare::media_matches(&key, selected).map(|rank| (rank, m))
+                    })
+            })
+            .collect::<Vec<_>>();
+        matching.sort_by_key(|(rank, _)| *rank);
+        let Some((rank, media)) = matching.pop() else {
+            return completed.ok_or_else(|| self.value().error(Code::InvalidSelection));
+        };
+        if matching
+            .last()
+            .is_some_and(|(previous, _)| previous == &rank)
+        {
+            return Err(media.authored.error(Code::AmbiguousSelection));
+        }
+        Ok(media)
+    }
+
+    /// Inspect array conventions for one styled named field of a concrete form.
+    pub fn form_array_formats(
+        &self,
+        media_type: &str,
+        name: &str,
+    ) -> Result<crate::ArrayFormats, Diagnostic> {
+        let cancel = crate::Cancellation::default();
+        let mut work = DescriptorWork::with_cancellation(&self.store.limits, &cancel);
+        let body = self
+            .body_description(&mut work)?
+            .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
+        let selected = crate::prepare::parse_media(media_type, false)?;
+        let media = self.select_form_media(body, media_type, &selected, &mut work)?;
+        let edition = self.store.edition.clone()?;
+        let encoding = media.encoding.as_ref().and_then(|v| v.get(name));
+        let Some(cfg) = crate::form::style(
+            encoding.as_ref(),
+            edition,
+            selected.essence == "multipart/form-data",
+        )?
+        else {
+            return Ok(crate::array_format::NONE);
+        };
+        let mut facts = FactWork::new(&self.store.limits, &cancel);
+        let roots = crate::form::composition::property(
+            &self.store.graph,
+            &root_selection(&media),
+            name,
+            &mut facts,
+            &media.authored,
+            encoding.as_ref(),
+            None,
+        )?;
+        crate::array_format::inspect(
+            &self.store.graph,
+            &roots,
+            cfg,
+            edition == Edition::OpenApi32,
+            &self.store.limits,
+            &cancel,
+        )
+        .map_err(|e| e.bind_graph(&self.store))
+    }
     pub(crate) fn describe_body(
         &self,
         body: BodyDeclaration,
@@ -563,29 +638,8 @@ impl Operation {
         ) {
             return Err(self.value().error(Code::UnsupportedMedia));
         }
-        let completed = self.complete_media(&body, media_type, &mut work)?;
-        let mut matching = body
-            .media
-            .iter()
-            .chain(completed.as_ref())
-            .filter_map(|m| {
-                crate::prepare::parse_media(&m.media_type, true)
-                    .ok()
-                    .and_then(|key| {
-                        crate::prepare::media_matches(&key, &selected).map(|rank| (rank, m))
-                    })
-            })
-            .collect::<Vec<_>>();
-        matching.sort_by_key(|(rank, _)| *rank);
-        let Some((rank, media)) = matching.pop() else {
-            return Err(self.value().error(Code::InvalidSelection));
-        };
-        if matching
-            .last()
-            .is_some_and(|(previous, _)| previous == &rank)
-        {
-            return Err(media.authored.error(Code::AmbiguousSelection));
-        }
+        let media = self.select_form_media(body, media_type, &selected, &mut work)?;
+        let media = &media;
         let edition = self.store.edition.clone()?;
         let encoding = media.encoding.as_ref().and_then(|e| e.get(name));
         let styled = crate::form::style(

@@ -106,11 +106,6 @@ pub(crate) fn walk(
                     .reasoned(DiagnosticReason::AmbiguousStyleDelimiter));
             }
         }
-        if v.kind() != ValueKind::Object {
-            return Err(v
-                .error(Code::UnsupportedValue)
-                .reasoned(DiagnosticReason::UnsupportedStyleValue));
-        }
     }
     let delimiter = match cfg.style {
         Style::SpaceDelimited => Some(b' '),
@@ -164,7 +159,7 @@ pub(crate) fn walk(
             }
         }
         ValueKind::Object => {
-            for (i, (key, value)) in v.members().unwrap().enumerate() {
+            for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
                 bytes(&value)?;
                 if let Some(delimiter) = delimiter {
                     check_delimiter(key.as_bytes(), delimiter, false, &value, &mut emit)?;
@@ -286,7 +281,7 @@ fn walk_path(
             }
         }
         ValueKind::Object => {
-            for (i, (key, value)) in v.members().unwrap().enumerate() {
+            for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
                 let data = bytes(&value)?;
                 if !matrix && cfg.explode {
                     check_delimiter(key.as_bytes(), b'.', false, &value, &mut emit)?;
@@ -434,7 +429,7 @@ pub(crate) fn encode(
                 } else if cookie {
                     b";,=".contains(&b)
                 } else {
-                    b"#[]&=+".contains(&b)
+                    b"#[]&=+'".contains(&b)
                 };
                 (
                     b.is_ascii_alphanumeric()
@@ -473,4 +468,63 @@ pub(crate) fn encode(
         put(&buf[..len])?;
     }
     Ok(())
+}
+
+/// A styled number is its exact decimal value. Check the expanded length before
+/// allocating zeros for an exponent supplied by the caller.
+pub(crate) fn decimal(v: &Value, limit: usize) -> Result<Option<String>, Diagnostic> {
+    let raw = v.raw();
+    if v.kind() != ValueKind::Number || !(raw.contains(['.', 'e', 'E']) || raw == "-0") {
+        return Ok(None);
+    }
+    let magnitude = raw.trim_start_matches('-');
+    let (coef, exp) = magnitude.split_once(['e', 'E']).unwrap_or((magnitude, "0"));
+    let digits = coef.replace('.', "");
+    let significand = digits.trim_start_matches('0').trim_end_matches('0');
+    if significand.is_empty() {
+        return Ok(Some("0".into()));
+    }
+    let too_long = || {
+        v.locate(Diagnostic::limited(
+            crate::diagnostics::LimitKind::InputBytes,
+            limit,
+            usize::MAX,
+        ))
+    };
+    let exp = exp.parse::<i64>().map_err(|_| too_long())?;
+    let point = (coef.find('.').unwrap_or(coef.len()) as i64)
+        .checked_sub((digits.len() - digits.trim_start_matches('0').len()) as i64)
+        .and_then(|n| n.checked_add(exp))
+        .ok_or_else(too_long)?;
+    let len = significand.len();
+    let sign = usize::from(raw.starts_with('-'));
+    let size = if point <= 0 {
+        len.saturating_add(2)
+            .saturating_add(usize::try_from(point.unsigned_abs()).unwrap_or(usize::MAX))
+    } else {
+        len.max(usize::try_from(point).unwrap_or(usize::MAX))
+            .saturating_add(usize::from((point as u64) < len as u64))
+    }
+    .saturating_add(sign);
+    if size > limit {
+        return Err(too_long());
+    }
+    let mut out = String::with_capacity(size);
+    if sign != 0 {
+        out.push('-');
+    }
+    if point <= 0 {
+        out.push_str("0.");
+        out.extend(std::iter::repeat_n('0', point.unsigned_abs() as usize));
+        out.push_str(significand);
+    } else if (point as usize) < len {
+        let (left, right) = significand.split_at(point as usize);
+        out.push_str(left);
+        out.push('.');
+        out.push_str(right);
+    } else {
+        out.push_str(significand);
+        out.extend(std::iter::repeat_n('0', point as usize - len));
+    }
+    Ok(Some(out))
 }
