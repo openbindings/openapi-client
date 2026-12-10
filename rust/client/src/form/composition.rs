@@ -226,8 +226,14 @@ fn wire(
     field: Option<&ReadyField<'_>>,
 ) -> Result<Wire, Diagnostic> {
     let field = field.map(|f| &f.content);
-    let array = matches!(field, Some(ReadyValue::Many(_)))
-        || matches!(field, Some(ReadyValue::One(p)) if matches!(&p.payload, Payload::Value(v) if v.kind() == ValueKind::Array));
+    let values = match field {
+        Some(ReadyValue::One(part)) => match &part.payload {
+            Payload::Value(value) => value.elements(),
+            Payload::Bytes(_) => None,
+        },
+        _ => None,
+    };
+    let array = values.is_some() || matches!(field, Some(ReadyValue::Many(_)));
     let items;
     let s = if array {
         items = selected_items(graph, s, facts, source)?;
@@ -235,6 +241,14 @@ fn wire(
     } else {
         s
     };
+    if values.as_ref().is_some_and(|values| values.len() == 0)
+        || matches!(field, Some(ReadyValue::Many(parts)) if parts.is_empty())
+    {
+        return Ok(Wire {
+            media: Vec::new(),
+            coding: None,
+        });
+    }
     let coding = effective_coding(graph, s, facts, source)?.0;
     let declared = match fixed {
         Some(v) => Some(
@@ -255,10 +269,8 @@ fn wire(
     match field {
         None => record("media determined by the supplied value")?,
         Some(ReadyValue::One(p)) => {
-            if let Payload::Value(v) = &p.payload
-                && let Some(items) = v.elements()
-            {
-                for item in items {
+            if let Some(values) = values {
+                for item in values {
                     record(value_media(item.kind()).unwrap_or("no part"))?;
                 }
             } else {

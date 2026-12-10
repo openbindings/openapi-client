@@ -1301,6 +1301,34 @@ fn flat_and_composed_forms_use_the_same_null_and_empty_collection_rules() {
 }
 
 #[test]
+fn empty_form_collections_do_not_need_a_branch_to_choose_item_coding() {
+    let doc = composed_form(
+        json!({"anyOf":[
+            {"properties":{"p":{"type":"array","items":{"type":"string"}}}},
+            {"properties":{"p":{"type":"array","items":{"type":"string","contentEncoding":"base64"}}}}
+        ]}),
+        "application/x-www-form-urlencoded",
+        "3.1.2",
+    );
+    for field in [
+        FormField::exact("p", Value::parse("[]", Limits::default()).unwrap()),
+        FormField::parts("p", &[]),
+    ] {
+        let request = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([
+                FormField::value("other", "data", Limits::default()).unwrap(),
+                field,
+            ])
+            .prepare()
+            .unwrap();
+        assert_eq!(request.body().unwrap().as_ref(), b"other=data");
+    }
+}
+
+#[test]
 fn unrelated_alternatives_do_not_multiply_form_choices() {
     let mut branches = vec![json!({"oneOf":[
         {"required":["url"],"properties":{"p":{"type":"string"}}},
