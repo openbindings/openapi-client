@@ -89,7 +89,7 @@ fn media_type_reference_recovery_is_protocol_owned_and_schema_independent() {
 #[test]
 fn credential_collision_keeps_external_scheme_source_after_parent_drop() {
     for yaml in [false, true] {
-        let root=json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/send":{"get":{"operationId":"send","parameters":[{"name":"token","in":"query","content":{"text/plain":{}}}]}}},"security":[{"key":[]}],"components":{"securitySchemes":{"key":{"$ref":"security#/components/securitySchemes/External"}}}}).to_string();
+        let root=json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/send":{"get":{"operationId":"send","parameters":[{"name":"object","in":"query","schema":{"type":"object"}}]}}},"security":[{"key":[]}],"components":{"securitySchemes":{"key":{"$ref":"security#/components/securitySchemes/External"}}}}).to_string();
         let external = if yaml {
             "openapi: 3.2.1\npaths: {}\ncomponents:\n  securitySchemes:\n    External:\n      type: apiKey\n      in: query\n      name: token\n".to_owned()
         } else {
@@ -112,7 +112,11 @@ fn credential_collision_keeps_external_scheme_source_after_parent_drop() {
         let operation = document.operation_id("send").unwrap();
         let error = operation
             .request()
-            .parameter(ParameterLocation::Query, "token", &"caller-private-value")
+            .parameter(
+                ParameterLocation::Query,
+                "object",
+                &json!({"token":"caller-private-value"}),
+            )
             .credential(
                 "key",
                 Credential::api_key(

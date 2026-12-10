@@ -703,7 +703,7 @@
       "group": "P05",
       "action": "prepare",
       "document": "{\"openapi\":\"3.1.2\",\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items/{p}/tail\":{\"get\":{\"operationId\":\"items\",\"parameters\":[{\"name\":\"p\",\"in\":\"path\",\"required\":true,\"schema\":{}}]}}}}",
-      "authority": "RFC 3986 sections 3.3 and 5.2.4. A path parameter cannot expand to an empty segment.",
+      "authority": "Client path expansion policy P08.",
       "expected": {
         "error": "InvalidDestination"
       },

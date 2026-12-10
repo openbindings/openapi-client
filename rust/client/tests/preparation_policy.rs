@@ -163,6 +163,11 @@ fn automatic_media_election_counts_body_compatible_choices() {
         (
             json!({"text/plain": {}, "application/xml": {}}),
             json_body(),
+            Code::UnsupportedMedia,
+        ),
+        (
+            json!({"application/json": {}, "text/plain": {}}),
+            CaseBody::Raw(b"raw".as_slice().into()),
             Code::AmbiguousSelection,
         ),
         (

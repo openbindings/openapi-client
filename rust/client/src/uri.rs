@@ -159,7 +159,10 @@ pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, 
     // Read the authority using the host URL rules. Preserve the path so a host's
     // dot-segment handling still goes through its normal admission checks.
     let normalized;
-    let server = if let Some((scheme, rest)) = server.split_once("://") {
+    let server = if let Some((scheme, rest)) = server
+        .split_once("://")
+        .filter(|(s, _)| !s.contains(['/', '?', '#']))
+    {
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let authority = &rest[..end];
         if authority.contains(['@', '\\']) || authority.chars().any(char::is_control) {
@@ -201,6 +204,10 @@ pub(crate) fn base_target(base: &str) -> Result<String, Diagnostic> {
     server_target(base, None)
 }
 pub(crate) fn percent_decode(value: &str) -> Result<String, Diagnostic> {
+    String::from_utf8(percent_decode_bytes(value)?)
+        .map_err(|_| Diagnostic::new(Code::InvalidReference))
+}
+pub(crate) fn percent_decode_bytes(value: &str) -> Result<Vec<u8>, Diagnostic> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -221,7 +228,7 @@ pub(crate) fn percent_decode(value: &str) -> Result<String, Diagnostic> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| Diagnostic::new(Code::InvalidReference))
+    Ok(out)
 }
 pub(crate) fn encode(value: &str) -> String {
     const HEX: &[u8] = b"0123456789ABCDEF";

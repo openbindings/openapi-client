@@ -402,31 +402,20 @@ impl RequestBuilder {
         }
         self.serde_parameter(location, name.as_ref(), value, false)
     }
-    /// Supply a query value whose style needs an explicit array convention.
-    pub fn query_with_format<T: Serialize + ?Sized>(
-        self,
-        name: impl AsRef<str>,
-        value: &T,
-        format: crate::ArrayFormat,
-    ) -> Self {
-        let mut request = self.parameter(ParameterLocation::Query, name, value);
-        if request.failure.is_none() {
-            request.parameters.last_mut().unwrap().format = Some(format);
+    /// Set the array convention on the preceding query parameter, including an exact value.
+    pub fn array_format(mut self, format: crate::ArrayFormat) -> Self {
+        if self.failure.is_none() {
+            if let Some(p) = self.parameters.last_mut().filter(|p| {
+                p.location == ParameterLocation::Query
+                    && p.event + 1 == self.next_event
+                    && p.format.is_none()
+            }) {
+                p.format = Some(format);
+            } else {
+                self.latch(Diagnostic::new(Code::InvalidSelection));
+            }
         }
-        request
-    }
-    /// Supply an exact query value with its array convention.
-    pub fn query_exact_with_format(
-        self,
-        name: impl AsRef<str>,
-        value: &Value,
-        format: crate::ArrayFormat,
-    ) -> Self {
-        let mut request = self.parameter_exact(ParameterLocation::Query, name, value);
-        if request.failure.is_none() {
-            request.parameters.last_mut().unwrap().format = Some(format);
-        }
-        request
+        self
     }
     /// As [`parameter`](Self::parameter), for a value that is a secret, such as an API
     /// token in a declared `X-Auth-Token` header. The header parameter's field is then
@@ -470,27 +459,7 @@ impl RequestBuilder {
         if let Some(event) = self.parameter_slot(location, name)
             && let Some(value) = self.encode(value, false, false)
         {
-            if location == ParameterLocation::QueryString {
-                if let Some(members) = value.members() {
-                    if let Some(fields) = self.admitted_fields(
-                        members.map(|(k, v)| crate::form::FormField::exact(k, v)),
-                        false,
-                    ) {
-                        self.whole_query = Some((name.to_owned(), fields, event));
-                    }
-                } else {
-                    self.latch(value.error(Code::UnsupportedValue));
-                }
-                return self;
-            }
-            self.parameters.push(ParameterDraft {
-                format: None,
-                location,
-                name: name.to_owned(),
-                value,
-                sensitive,
-                event,
-            });
+            self.store_parameter(location, name, value, sensitive, event);
         }
         self
     }
@@ -508,29 +477,39 @@ impl RequestBuilder {
         if let Some(event) = self.parameter_slot(location, name)
             && self.exact(value, false)
         {
-            if location == ParameterLocation::QueryString {
-                if let Some(members) = value.members() {
-                    if let Some(fields) = self.admitted_fields(
-                        members.map(|(k, v)| crate::form::FormField::exact(k, v)),
-                        false,
-                    ) {
-                        self.whole_query = Some((name.to_owned(), fields, event));
-                    }
-                } else {
-                    self.latch(value.error(Code::UnsupportedValue));
-                }
-                return self;
-            }
-            self.parameters.push(ParameterDraft {
-                format: None,
-                location,
-                name: name.to_owned(),
-                value: value.clone(),
-                sensitive: false,
-                event,
-            });
+            self.store_parameter(location, name, value.clone(), false, event);
         }
         self
+    }
+    fn store_parameter(
+        &mut self,
+        location: ParameterLocation,
+        name: &str,
+        value: Value,
+        sensitive: bool,
+        event: usize,
+    ) {
+        if location == ParameterLocation::QueryString {
+            if let Some(members) = value.members() {
+                if let Some(fields) = self.admitted_fields(
+                    members.map(|(k, v)| crate::form::FormField::exact(k, v)),
+                    false,
+                ) {
+                    self.whole_query = Some((name.to_owned(), fields, event));
+                }
+            } else {
+                self.latch(value.error(Code::UnsupportedValue));
+            }
+            return;
+        }
+        self.parameters.push(ParameterDraft {
+            format: None,
+            location,
+            name: name.to_owned(),
+            value,
+            sensitive,
+            event,
+        });
     }
     /// Immediately check a Serde JSON body. Media election remains explicit when ambiguous.
     pub fn json<T: Serialize + ?Sized>(mut self, value: &T) -> Self {

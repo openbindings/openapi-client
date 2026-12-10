@@ -1,7 +1,5 @@
 //! Paths Object keys retain their authored identity for lookup.
-use crate::{
-    Diagnostic, ParameterLocation, diagnostics::Code, exact::Value, prepare::Parameter, uri,
-};
+use crate::{Diagnostic, ParameterLocation, diagnostics::Code, prepare::Parameter, uri};
 
 pub(crate) fn components(key: &str) -> (&str, &str) {
     let mut expression = false;
@@ -51,9 +49,20 @@ pub(crate) fn valid_template(key: &str, strict: bool) -> bool {
 }
 
 pub(crate) fn literal(text: &str, query: bool, limit: usize) -> Result<String, Diagnostic> {
+    let mut out = String::new();
     let mut remaining = limit;
-    charge(&mut remaining, text.len(), limit)?;
-    let mut out = String::with_capacity(text.len());
+    append_literal(&mut out, text, query, &mut remaining, limit)?;
+    Ok(out)
+}
+fn append_literal(
+    out: &mut String,
+    text: &str,
+    query: bool,
+    remaining: &mut usize,
+    limit: usize,
+) -> Result<(), Diagnostic> {
+    charge(remaining, text.len(), limit)?;
+    out.reserve(text.len());
     let mut expr = false;
     for (i, c) in text.char_indices() {
         if c == '{' {
@@ -70,20 +79,22 @@ pub(crate) fn literal(text: &str, query: bool, limit: usize) -> Result<String, D
         if valid || expr {
             out.push(c);
         } else {
-            charge(&mut remaining, 2 * c.len_utf8(), limit)?;
+            charge(remaining, 2 * c.len_utf8(), limit)?;
             out.push_str(&uri::encode(c.encode_utf8(&mut [0; 4])));
         }
         if c == '}' {
             expr = false;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
-pub(crate) fn fixed(query: &str, name: &str) -> bool {
+pub(crate) fn fixed_names(query: &str) -> std::collections::HashSet<String> {
     query
         .split('&')
-        .any(|pair| !pair.contains('{') && decoded_name(pair) == name)
+        .filter(|pair| !pair.is_empty() && !pair.contains('{'))
+        .map(decoded_name)
+        .collect()
 }
 fn decoded_name(pair: &str) -> String {
     let name = pair.split_once('=').map_or(pair, |(n, _)| n);
@@ -96,8 +107,9 @@ type Pairs = Vec<(String, String)>;
 pub(crate) fn expand(
     query: &str,
     parameters: &[Parameter],
-    inputs: &[(usize, &Value, crate::prepare::Serialized)],
+    inputs: &[(usize, crate::prepare::Serialized)],
     limit: usize,
+    mut carry: impl FnMut(usize, &(String, String)),
 ) -> Result<(Pairs, Vec<usize>), Diagnostic> {
     let mut result = Vec::new();
     let mut bare = Vec::new();
@@ -106,6 +118,9 @@ pub(crate) fn expand(
         let mut rest = original;
         let mut pair = String::new();
         let mut omitted = false;
+        let mut embedded = Vec::new();
+        let mut present = false;
+        let mut placed = false;
         while let Some((before, tail)) = rest.split_once('{') {
             let (name, after) = tail
                 .split_once('}')
@@ -123,7 +138,8 @@ pub(crate) fn expand(
             if candidates.next().is_some() {
                 return Err(Diagnostic::new(Code::InvalidDeclaration));
             }
-            if let Some((_, value, serialized)) = inputs.iter().find(|(i, _, _)| *i == index) {
+            if let Some((_, serialized)) = inputs.iter().find(|(i, _)| *i == index) {
+                present = true;
                 if param.location() == ParameterLocation::Query
                     && decoded_name(original) == name
                     && original
@@ -134,40 +150,32 @@ pub(crate) fn expand(
                         charge(&mut remaining, k.len() + v.len() + 1, limit)?;
                         result.push((k.clone(), v.clone()));
                     }
-                    omitted = true;
+                    placed = true;
                 } else {
-                    let literal = literal(before, true, remaining)?;
-                    charge(&mut remaining, literal.len(), limit)?;
-                    pair.push_str(&literal);
-                    let decimal = crate::style::decimal(value, remaining)?;
-                    let expansion;
-                    let text = if let Some(text) = decimal.as_deref().or_else(|| value.as_str()) {
-                        text
-                    } else if matches!(
-                        value.kind(),
-                        crate::exact::ValueKind::Array | crate::exact::ValueKind::Object
-                    ) {
-                        // Inline expansions occupy one component. Preserve each emitted name and value
-                        // when the declared style produces more than one pair.
-                        if param.location() == ParameterLocation::Path {
-                            expansion = uri::percent_decode(&serialized.value)?;
-                        } else {
-                            let mut text = String::new();
-                            for (i, (k, v)) in serialized.pairs.iter().enumerate() {
-                                if i > 0 {
-                                    text.push('&');
-                                }
-                                if serialized.pairs.len() != 1 || decoded_name(k) != param.name() {
-                                    text.push_str(&uri::percent_decode(k)?);
-                                    text.push('=');
-                                }
-                                text.push_str(&uri::percent_decode(v)?);
-                            }
-                            expansion = text;
-                        }
-                        &expansion
+                    embedded.push(index);
+                    append_literal(&mut pair, before, true, &mut remaining, limit)?;
+                    let text = if param.location() == ParameterLocation::Path {
+                        uri::percent_decode(&serialized.value)?
                     } else {
-                        value.raw()
+                        let mut text = String::new();
+                        for (i, (k, v)) in serialized.pairs.iter().enumerate() {
+                            if i > 0 {
+                                text.push('&');
+                            }
+                            let decode = |s: &str| {
+                                if param.content_encoded() {
+                                    uri::percent_decode(&s.replace('+', " "))
+                                } else {
+                                    uri::percent_decode(s)
+                                }
+                            };
+                            if serialized.pairs.len() != 1 || decoded_name(k) != param.name() {
+                                text.push_str(&decode(k)?);
+                                text.push('=');
+                            }
+                            text.push_str(&decode(v)?);
+                        }
+                        text
                     };
                     crate::style::encode(
                         text.as_bytes(),
@@ -177,7 +185,7 @@ pub(crate) fn expand(
                             cookie: false,
                             protected: crate::style::Protection::None,
                         },
-                        |chunk| {
+                        &mut |chunk| {
                             charge(&mut remaining, chunk.len(), limit)?;
                             pair.push_str(
                                 std::str::from_utf8(chunk).expect("URI encoding is ASCII"),
@@ -191,17 +199,21 @@ pub(crate) fn expand(
             }
             rest = after;
         }
-        if omitted {
+        if omitted && present {
+            return Err(Diagnostic::new(Code::MissingInput));
+        }
+        if omitted || placed {
             continue;
         }
-        let tail = literal(rest, true, remaining)?;
-        charge(&mut remaining, tail.len(), limit)?;
-        pair.push_str(&tail);
+        append_literal(&mut pair, rest, true, &mut remaining, limit)?;
         if let Some((name, value)) = pair.split_once('=') {
             result.push((name.into(), value.into()));
         } else {
             bare.push(result.len());
             result.push((pair, String::new()));
+        }
+        for i in embedded {
+            carry(i, result.last().unwrap());
         }
     }
     Ok((result, bare))

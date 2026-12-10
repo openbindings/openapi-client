@@ -19,6 +19,7 @@ pub(crate) struct Config {
     pub style: Style,
     pub explode: bool,
     pub reserved: bool,
+    pub multipart: bool,
 }
 impl Config {
     pub fn protected(self, value: &Value) -> Protection {
@@ -63,6 +64,7 @@ pub(crate) enum Atom<'a> {
     Separator(&'static [u8]),
     Delimiter(&'static [u8]),
 }
+pub(crate) type Emit<'a> = dyn FnMut(Event<'_>) -> Result<(), Diagnostic> + 'a;
 pub(crate) enum Event<'a> {
     Check,
     Begin(Name<'a>),
@@ -91,7 +93,7 @@ pub(crate) fn walk(
     name: &str,
     cfg: Config,
     source: &Value,
-    mut emit: impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
+    emit: &mut Emit<'_>,
 ) -> Result<(), Diagnostic> {
     emit(Event::Check)?;
     if cfg.style == Style::DeepObject {
@@ -110,6 +112,13 @@ pub(crate) fn walk(
     let delimiter = match cfg.style {
         Style::SpaceDelimited => Some(b' '),
         Style::PipeDelimited => Some(b'|'),
+        Style::Form
+            if cfg.multipart
+                && !cfg.explode
+                && matches!(v.kind(), ValueKind::Object | ValueKind::Array) =>
+        {
+            Some(b',')
+        }
         _ => None,
     };
     if delimiter.is_some() {
@@ -145,7 +154,7 @@ pub(crate) fn walk(
             for (i, value) in v.elements().unwrap().enumerate() {
                 bytes(&value)?;
                 if let Some(delimiter) = delimiter {
-                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, &mut emit)?;
+                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, emit)?;
                 }
                 if expanded {
                     emit(Event::Begin(Name::Plain(name)))?;
@@ -162,8 +171,8 @@ pub(crate) fn walk(
             for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
                 bytes(&value)?;
                 if let Some(delimiter) = delimiter {
-                    check_delimiter(key.as_bytes(), delimiter, false, &value, &mut emit)?;
-                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, &mut emit)?;
+                    check_delimiter(key.as_bytes(), delimiter, false, &value, emit)?;
+                    check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, emit)?;
                 }
                 if cfg.style == Style::DeepObject {
                     for chunk in key.as_bytes().chunks(4096) {
@@ -213,7 +222,7 @@ fn check_delimiter(
     delimiter: u8,
     preserved_triplets: bool,
     value: &Value,
-    emit: &mut impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
+    emit: &mut Emit<'_>,
 ) -> Result<(), Diagnostic> {
     let encoded = match delimiter {
         b' ' => b"20",
@@ -239,12 +248,7 @@ fn check_delimiter(
     }
     Ok(())
 }
-fn walk_path(
-    v: &Value,
-    name: &str,
-    cfg: Config,
-    mut emit: impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
-) -> Result<(), Diagnostic> {
+fn walk_path(v: &Value, name: &str, cfg: Config, emit: &mut Emit<'_>) -> Result<(), Diagnostic> {
     let matrix = cfg.style == Style::Matrix;
     emit(Event::Begin(Name::Plain(name)))?;
     if !matrix {
@@ -262,7 +266,7 @@ fn walk_path(
             for (i, value) in v.elements().unwrap().enumerate() {
                 let data = bytes(&value)?;
                 if !matrix && cfg.explode {
-                    check_delimiter(data, b'.', false, &value, &mut emit)?;
+                    check_delimiter(data, b'.', false, &value, emit)?;
                 }
                 if matrix && cfg.explode {
                     emit(Event::Atom(Atom::Separator(b";")))?;
@@ -284,8 +288,8 @@ fn walk_path(
             for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
                 let data = bytes(&value)?;
                 if !matrix && cfg.explode {
-                    check_delimiter(key.as_bytes(), b'.', false, &value, &mut emit)?;
-                    check_delimiter(data, b'.', false, &value, &mut emit)?;
+                    check_delimiter(key.as_bytes(), b'.', false, &value, emit)?;
+                    check_delimiter(data, b'.', false, &value, emit)?;
                 }
                 if matrix && cfg.explode {
                     emit(Event::Atom(Atom::Separator(b";")))?;
@@ -325,7 +329,7 @@ pub(crate) fn walk_content(
     value: &Value,
     name: &str,
     codec: ContentCodec,
-    mut emit: impl FnMut(Event<'_>) -> Result<(), Diagnostic>,
+    emit: &mut Emit<'_>,
 ) -> Result<(), Diagnostic> {
     emit(Event::Check)?;
     let atom = match codec {
@@ -394,7 +398,7 @@ impl Escape {
 pub(crate) fn encode(
     bytes: &[u8],
     mode: Escape,
-    mut put: impl FnMut(&[u8]) -> Result<(), Diagnostic>,
+    put: &mut dyn FnMut(&[u8]) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
     if matches!(mode, Escape::Literal) {
         for chunk in bytes.chunks(4096) {
@@ -496,7 +500,7 @@ pub(crate) fn decimal(v: &Value, limit: usize) -> Result<Option<String>, Diagnos
         v.locate(Diagnostic::limited(
             crate::diagnostics::LimitKind::InputBytes,
             limit,
-            usize::MAX,
+            limit.saturating_add(1),
         ))
     };
     let exp = exp.parse::<i64>().map_err(|_| too_long())?;
@@ -515,7 +519,11 @@ pub(crate) fn decimal(v: &Value, limit: usize) -> Result<Option<String>, Diagnos
     }
     .saturating_add(sign);
     if size > limit {
-        return Err(too_long());
+        return Err(v.locate(Diagnostic::limited(
+            crate::diagnostics::LimitKind::InputBytes,
+            limit,
+            size,
+        )));
     }
     let mut out = String::with_capacity(size);
     if sign != 0 {

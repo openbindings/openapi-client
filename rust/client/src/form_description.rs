@@ -49,6 +49,8 @@ pub struct FormRepresentationDescription {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct BodyFieldDescription {
+    /// Array conventions for this field. Partial inventories retain only known source facts.
+    pub array_formats: crate::ArrayFormats,
     /// Exact decoded logical name.
     pub name: String,
     /// Protocol obligation or an inspection-only schema hint.
@@ -427,26 +429,6 @@ impl Operation {
         Ok(media)
     }
 
-    /// Inspect array conventions for one styled named field of a concrete form.
-    pub fn form_array_formats(
-        &self,
-        media_type: &str,
-        name: &str,
-    ) -> Result<crate::ArrayFormats, Diagnostic> {
-        let cancel = crate::Cancellation::default();
-        let mut work = DescriptorWork::with_cancellation(&self.store.limits, &cancel);
-        let body = self
-            .body_description(&mut work)?
-            .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
-        let selected = crate::prepare::parse_media(media_type, false)?;
-        let media = self.select_form_media(body, media_type, &selected, &mut work)?;
-        self.field_array_formats(
-            &media,
-            name,
-            selected.essence == "multipart/form-data",
-            &cancel,
-        )
-    }
     /// Inspect the array conventions for one member of a 3.2 whole-query form.
     pub fn querystring_array_formats(
         &self,
@@ -461,26 +443,30 @@ impl Operation {
             })
             .and_then(|p| p.query_form.as_ref())
             .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
-        self.field_array_formats(media, field, false, &crate::Cancellation::default())
+        self.field_array_formats(
+            media,
+            field,
+            false,
+            &mut FactWork::new(&self.store.limits, &crate::Cancellation::default()),
+        )
     }
     fn field_array_formats(
         &self,
         media: &MediaDeclaration,
         name: &str,
         multipart: bool,
-        cancel: &crate::Cancellation,
+        facts: &mut FactWork<'_>,
     ) -> Result<crate::ArrayFormats, Diagnostic> {
         let edition = self.store.edition.clone()?;
         let encoding = media.encoding.as_ref().and_then(|v| v.get(name));
         let Some(cfg) = crate::form::style(encoding.as_ref(), edition, multipart)? else {
             return Ok(crate::array_format::NONE);
         };
-        let mut facts = FactWork::new(&self.store.limits, cancel);
         let roots = crate::form::composition::property(
             &self.store.graph,
             &root_selection(media),
             name,
-            &mut facts,
+            facts,
             &media.authored,
             encoding.as_ref(),
             None,
@@ -490,8 +476,7 @@ impl Operation {
             &roots,
             cfg,
             edition == Edition::OpenApi32,
-            &self.store.limits,
-            cancel,
+            facts,
         )
         .map_err(|e| e.bind_graph(&self.store))
     }
@@ -597,6 +582,7 @@ impl Operation {
             for f in fields {
                 work.entry(&f.authored)?;
                 output.push(BodyFieldDescription {
+                    array_formats: crate::array_format::NONE,
                     name: work.text(&f.authored, &f.name)?,
                     requirement: f.requirement,
                     schemas: vec![f.schema.describe()],
@@ -637,7 +623,7 @@ impl Operation {
                 },
             ),
             Fact::Known { .. } => {
-                return self.partial_inventory(media, FieldShapeReason::SchemaShape, work);
+                return self.partial_inventory(media, FieldShapeReason::SchemaShape, work, facts);
             }
             Fact::Indeterminate { reason, .. } => {
                 return self.partial_inventory(
@@ -648,6 +634,7 @@ impl Operation {
                         FieldShapeReason::SchemaShape
                     },
                     work,
+                    facts,
                 );
             }
             other => {
@@ -668,6 +655,12 @@ impl Operation {
                 .unwrap_or_else(|| schema.value.clone());
             let requirement = self.hint(&roots, &name, facts, &schema.value)?;
             fields.push(BodyFieldDescription {
+                array_formats: self.field_array_formats(
+                    media,
+                    &name,
+                    parsed.essence == "multipart/form-data",
+                    facts,
+                )?,
                 name,
                 requirement,
                 schemas: self.field_sources(&selection, work)?,
@@ -685,6 +678,7 @@ impl Operation {
         media: &MediaDeclaration,
         reason: FieldShapeReason,
         work: &mut DescriptorWork<'_>,
+        facts: &mut FactWork<'_>,
     ) -> Result<BodyFields, Diagnostic> {
         let schema = media.schema.as_ref().expect("schema checked");
         let mut fields = Vec::new();
@@ -700,6 +694,13 @@ impl Operation {
                     continue;
                 }
                 fields.push(BodyFieldDescription {
+                    array_formats: self.field_array_formats(
+                        media,
+                        name,
+                        crate::prepare::parse_media(&media.media_type, true)?.essence
+                            == "multipart/form-data",
+                        facts,
+                    )?,
                     name: work.text(&property, name)?,
                     requirement: FieldRequirement::UnknownHint,
                     schemas: vec![
@@ -838,6 +839,12 @@ impl Operation {
             &mut facts,
         )?;
         Ok(BodyFieldDescription {
+            array_formats: self.field_array_formats(
+                media,
+                name,
+                selected.essence == "multipart/form-data",
+                &mut facts,
+            )?,
             name: work.text(&authored, name)?,
             requirement,
             schemas,

@@ -947,3 +947,41 @@ fn a_base_url_decides_which_redirects_keep_credentials() {
     assert_eq!(value(&other, "x-api-key"), None);
     assert_eq!(value(&other, "cookie"), None);
 }
+
+#[test]
+fn declared_keys_follow_the_pair_written_by_the_paths_key() {
+    for (path, query) in [
+        ("/?x=pre-{k}", "x=pre-private"),
+        ("/?k=private", "k=private"),
+    ] {
+        let doc = serde_json::json!({"openapi":"3.1.2","servers":[{"url":ORIGIN}],
+            "components":{"securitySchemes":{"login":{"type":"apiKey","in":"query","name":"k"}}},
+            "paths":{path:{"get":{"parameters":[{"in":"query","name":"k","required":true,"schema":{}}],
+            "security":[{"login":[]}]}}}});
+        let op = Document::parse(doc.to_string(), None, Limits::default())
+            .unwrap()
+            .operations()
+            .next()
+            .unwrap();
+        let parameter = op.parameters().unwrap().remove(0);
+        assert_eq!(parameter.api_keys, ["login"]);
+        let mut b = op.request();
+        if !parameter.supplied_by_key() {
+            b = b.parameter(ParameterLocation::Query, "k", &"private");
+        }
+        let p = b.prepare().unwrap();
+        assert_eq!(p.credential_schemes(), ["login"]);
+        let location = format!("https://other.example/next?{query}");
+        let e = follow(&p, 307, &location).unwrap_err();
+        assert!(!format!("{e:?} {e}").contains("private"));
+        assert!(
+            next(&p, 307, "https://other.example/next")
+                .credential_schemes()
+                .is_empty()
+        );
+        assert_eq!(
+            next(&p, 307, &format!("/next?{query}")).credential_schemes(),
+            ["login"]
+        );
+    }
+}

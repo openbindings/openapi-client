@@ -25,7 +25,7 @@ fn explicit_formats_extend_only_undefined_shapes() {
         json!({"parameters":[{"in":"query","name":"q","style":"deepObject",
         "schema":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"string"}]}}]}),
     );
-    let formats = op.query_array_formats("q").unwrap();
+    let formats = op.parameters().unwrap()[0].array_formats;
     assert_eq!(formats.need, ArrayFormatNeed::Required);
     for (f, text) in [
         (Brackets, "q%5B%5D=a&q%5B%5D=b"),
@@ -36,7 +36,8 @@ fn explicit_formats_extend_only_undefined_shapes() {
         assert!(formats.formats.contains(&f));
         assert_eq!(
             op.request()
-                .query_with_format("q", &["a", "b"], f)
+                .parameter(ParameterLocation::Query, "q", &["a", "b"])
+                .array_format(f)
                 .prepare()
                 .unwrap()
                 .target(),
@@ -45,9 +46,10 @@ fn explicit_formats_extend_only_undefined_shapes() {
     }
     assert!(
         op.request()
-            .query_with_format("q", &"flat", Repeat)
+            .parameter(ParameterLocation::Query, "q", &"flat")
+            .array_format(Repeat)
             .prepare()
-            .is_err()
+            .is_ok()
     );
     let error = op
         .request()
@@ -69,7 +71,7 @@ fn indexed_form_records_keep_order_and_empty_members_refuse() {
         json!({"type":"array","items":{"type":"object","properties":{"price":{"type":"string"}}}}),
         json!({"style":"deepObject"}),
     );
-    let formats = op.form_array_formats(media, "icon").unwrap();
+    let formats = op.describe_form_field(media, "icon").unwrap().array_formats;
     assert_eq!(formats.need, ArrayFormatNeed::Required);
     assert_eq!(formats.formats, &[Brackets, Indices]);
     let send = |v| {
@@ -97,7 +99,7 @@ fn all_of_combines_the_type_with_member_declarations() {
         json!({"parameters":[{"in":"query","name":"q","style":"deepObject","schema":{"allOf":[{"type":"object"},{"properties":{"label":{"type":"string"}}}]}}]}),
     );
     assert_eq!(
-        op.query_array_formats("q").unwrap().need,
+        op.parameters().unwrap()[0].array_formats.need,
         ArrayFormatNeed::None
     );
 }

@@ -1904,10 +1904,8 @@
       }
     },
     "input": "x",
-    "expected_reason_contract": "FinalCredentialNameCollision",
-    "transport_attempts": 0,
-    "diagnostic_owner": "authored parameter",
-    "note": "Configure query API-key credential name token. Refuse before adding credential; Display/Debug reveal neither value nor credential.",
+    "expected_fragment_utf8": "token=x",
+    "note": "The query parameter supplies the API key. Send its value once.",
     "origin": "serialization-s2-review/ADDITIVE-VECTORS.json",
     "origin_sha256": "17d8e5be5edd9ef3f2695221041a84d4e5df341615dd2c596c3c9cef38bb7955",
     "parameter": {
