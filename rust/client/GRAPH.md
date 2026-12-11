@@ -33,6 +33,8 @@ A pointer into an untyped bundle requires an explicit `ResourceLayout`; arbitrar
 payload fields are never guessed to be declarations. This is an explicit current
 compatibility limitation. Repair a layout need with
 `builder.apply_layout(need, ResourceLayout::new().protocol(pointer, kind, edition))`.
+`document.untyped_targets()` lists the objects that references within their own
+resource name this way, with the kind those references give them.
 `enrich_layout(resource_id, layout)` also supports deliberate compatible enrichment
 before publication. It shares the original bytes, source arena and ResourceId.
 Conflicting interpretation or byte/identity replacement refuses.

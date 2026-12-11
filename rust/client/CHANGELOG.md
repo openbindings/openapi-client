@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- List the objects that local references name outside the standard protocol
+  positions, with the kind each reference gives, so a caller can add the layout
+  they need.
 - Choose brackets, indices, repeat or comma for a nested query parameter or
   named form field. Inspect the declared shapes before offering a choice.
   OpenAPI 3.2 whole-query forms accept the same field values and choices.
