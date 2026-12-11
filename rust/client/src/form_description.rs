@@ -429,20 +429,6 @@ impl Operation {
         Ok(media)
     }
 
-    /// Whether the whole-query form explicitly declares this member.
-    pub fn querystring_declares(&self, field: &str) -> Result<bool, Diagnostic> {
-        let parameters = self.parameters()?;
-        let Some(media) = parameters.iter().find_map(|p| p.query_form.as_ref()) else {
-            return Ok(false);
-        };
-        crate::form::composition::declares_property(
-            &self.store.graph,
-            media,
-            field,
-            &mut FactWork::new(&self.store.limits, &crate::Cancellation::default()),
-        )
-    }
-
     /// Inspect the array conventions for one member of a 3.2 whole-query form.
     pub fn querystring_array_formats(
         &self,

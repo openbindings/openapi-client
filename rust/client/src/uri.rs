@@ -155,23 +155,76 @@ pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Di
     next.set_fragment(None);
     Ok(next.into())
 }
-/// Check the expanded server text before resolving its reference or parsing it as a URL.
-pub fn server_expansion_is_safe(template: &str, expanded: &str) -> bool {
+/// A variable substitution changed the meaning of a server URL.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServerExpansionDefect {
+    /// A path segment containing a substitution became a dot segment.
+    DotSegment,
+    /// A single leading slash became an authority delimiter.
+    LeadingSlash,
+    /// A variable introduced an unescaped space in the path.
+    PathSpace,
+}
+
+/// Identify the first variable responsible for an invalid expansion, before URL parsing.
+/// `length` provides the byte length of each substituted value in `expanded`.
+pub fn server_expansion_defect<'a>(
+    template: &'a str,
+    expanded: &str,
+    length: impl Fn(&str) -> Option<usize>,
+) -> Option<(&'a str, ServerExpansionDefect)> {
+    let mut offset = 0;
+    let length = &length;
+    let mut spans = template
+        .split_inclusive('}')
+        .filter_map(move |part| {
+            let (literal, name) = part.strip_suffix('}')?.split_once('{')?;
+            let start = offset + literal.len();
+            offset = start + length(name)?;
+            Some((start, offset, name))
+        })
+        .peekable();
     if template.starts_with('/') && !template.starts_with("//") && expanded.starts_with("//") {
-        return false;
+        return spans
+            .next()
+            .map(|(_, _, name)| (name, ServerExpansionDefect::LeadingSlash));
     }
-    let path = expanded.split(['?', '#']).next().unwrap_or(expanded);
-    let authority = path.strip_prefix("//").or_else(|| {
-        path.split_once("://")
-            .filter(|(scheme, _)| !scheme.contains('/'))
-            .map(|(_, authority)| authority)
-    });
-    let path = authority.map_or(path, |rest| rest.find('/').map_or("", |at| &rest[at..]));
-    !path.split('/').any(|segment| {
-        [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
-            .iter()
-            .any(|dot| segment.eq_ignore_ascii_case(dot))
-    })
+    let head = expanded.split(['?', '#']).next()?;
+    let path = head
+        .strip_prefix("//")
+        .or_else(|| {
+            head.split_once("://")
+                .filter(|(scheme, _)| !scheme.contains('/'))
+                .map(|(_, tail)| tail)
+        })
+        .map_or(head, |tail| tail.find('/').map_or("", |at| &tail[at..]));
+    let mut start = head.len() - path.len();
+    if path.contains(' ')
+        && let Some((_, _, name)) = spans.clone().find(|&(first, last, _)| {
+            first.max(start) < last.min(head.len())
+                && head.as_bytes()[first.max(start)..last.min(head.len())].contains(&b' ')
+        })
+    {
+        return Some((name, ServerExpansionDefect::PathSpace));
+    }
+    for segment in path.split('/') {
+        let end = start + segment.len();
+        if dot_segment(segment) {
+            while spans
+                .peek()
+                .is_some_and(|&(first, last, _)| last < start || last == start && first != last)
+            {
+                spans.next();
+            }
+            if let Some(&(first, last, name)) = spans.peek()
+                && (first < end || first == end && first == last)
+            {
+                return Some((name, ServerExpansionDefect::DotSegment));
+            }
+        }
+        start = end + 1;
+    }
+    None
 }
 
 pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, Diagnostic> {
@@ -267,11 +320,16 @@ pub(crate) fn encode(value: &str) -> String {
 /// Host adapters that normalize these segments must refuse the target.
 pub fn has_encoded_dot_segment(target: &str) -> bool {
     UriRef::parse(target).ok().is_some_and(|u| {
-        u.path().as_str().split('/').any(|s| {
-            s.contains('%')
-                && percent_decode(s)
-                    .ok()
-                    .is_some_and(|d| d == "." || d == "..")
-        })
+        u.path()
+            .as_str()
+            .split('/')
+            .any(|s| s.contains('%') && dot_segment(s))
     })
+}
+
+/// Whether a segment is a literal or percent-encoded single or double dot.
+pub fn dot_segment(segment: &str) -> bool {
+    [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
+        .iter()
+        .any(|dot| segment.eq_ignore_ascii_case(dot))
 }

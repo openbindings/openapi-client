@@ -125,6 +125,26 @@ fn redirect_refusal(error: &Diagnostic, code: Code, reason: RedirectRefusal) {
 }
 
 #[test]
+fn required_length_leaves_framing_to_the_transport() {
+    let document = parse(Limits::default());
+    let mut fetch = HostCapabilities::programmable();
+    fetch.forbidden_headers.push("content-length".into());
+    for request in [
+        request(&document, "put").prepare().unwrap(),
+        request(&document, "put").json(&"data").prepare().unwrap(),
+    ] {
+        assert!(request.requires_content_length());
+        assert!(
+            !request
+                .headers()
+                .iter()
+                .any(|h| h.name().eq_ignore_ascii_case("content-length"))
+        );
+        fetch.admit(&request).unwrap();
+    }
+}
+
+#[test]
 fn each_redirect_status_sets_method_and_content() {
     let document = parse(Limits::default());
     let prepare = |operation: &str| {
@@ -167,11 +187,10 @@ fn each_redirect_status_sets_method_and_content() {
         ("head", 308, Head, true),
     ] {
         let original = prepare(operation);
-        if operation == "put" {
-            assert_eq!(value(&original, "content-length"), Some(b"7".as_slice()));
-        }
+        assert_eq!(original.requires_content_length(), operation == "put");
+        assert_eq!(value(&original, "content-length"), None);
         let derived = next(&original, status, "/v1/moved");
-        assert_eq!(value(&derived, "content-length"), None);
+        assert!(!derived.requires_content_length());
         assert_eq!(derived.method(), method, "{operation} {status}");
         assert_eq!(derived.target(), "https://api.example/v1/moved");
         match (original.body(), content) {
@@ -420,6 +439,48 @@ fn cross_origin_redirect_removes_header_and_cookie_credentials_and_targets_the_l
     assert_eq!(names(&derived), ["x-trace", "content-type"]);
     let same = next(&original, 308, "/v2");
     assert_eq!(same.headers(), original.headers());
+}
+
+#[test]
+fn a_whole_query_key_stays_at_its_origin() {
+    let document = Document::parse(r#"{
+        "openapi":"3.2.1", "servers":[{"url":"https://api.example"}],
+        "components":{"securitySchemes":{"key":{"type":"apiKey","in":"query","name":"ticket"}}},
+        "paths":{"/items":{"get":{"operationId":"items","security":[{"key":[]},{}],
+            "parameters":[{"name":"filter","in":"querystring","content":{"application/x-www-form-urlencoded":{
+                "schema":{"type":"object","properties":{"ticket":{"type":"string"}}}
+            }}}]}}}
+    }"#, None, Limits::default()).unwrap();
+    let operation = document.operation_id("items").unwrap();
+    for (supplied, election) in [(false, 0), (true, 0), (true, 1)] {
+        let field = form::FormField::value("ticket", &"key-value", Limits::default()).unwrap();
+        let builder = operation.request().security(election);
+        let builder = if supplied {
+            builder.querystring_fields("filter", [field])
+        } else {
+            builder.querystring_fields("filter", []).credential(
+                "key",
+                Credential::api_key("key-value", vec![ORIGIN.to_owned()]),
+            )
+        };
+        let original = builder.prepare().unwrap();
+        assert_eq!(
+            original.target(),
+            "https://api.example/items?ticket=key-value"
+        );
+        assert!(
+            follow(&original, 307, "https://other.example/moved")
+                .unwrap()
+                .is_some()
+        );
+        let error = follow(
+            &original,
+            307,
+            "https://other.example/moved?ticket=key-value",
+        )
+        .unwrap_err();
+        credential_refusal(&error, "key");
+    }
 }
 
 /// The scheme named by a credential-origin refusal.

@@ -1356,21 +1356,32 @@ fn unrelated_alternatives_do_not_multiply_form_choices() {
 fn named_properties_only_read_applicable_dynamic_declarations() {
     let doc = composed_form(
         json!({
-            "allOf":[{"properties":{"fixed":{"type":"string"}},"patternProperties":{"^other":{}}}],
-            "patternProperties":{"^dynamic":{"type":"string"}}
+            "properties":{"fixed":{"type":"object"}},
+            "patternProperties":{"^dynamic":{"type":"object"}},
+            "additionalProperties":{"type":"string","contentEncoding":"base64"}
         }),
-        "application/x-www-form-urlencoded",
+        "multipart/form-data",
         "3.2.1",
     );
-    let op = doc.operation_id("send").unwrap();
-    for name in ["fixed", "other", "free", "dynamic1"] {
-        let field = FormField::value(name, &"abc", Limits::default()).unwrap();
-        let request = op.request().form_fields([field]).prepare().unwrap();
-        assert_eq!(
-            request.body().unwrap().as_ref(),
-            format!("{name}=abc").as_bytes()
+    // The same JSON string becomes JSON text for the exact and pattern entries,
+    // and decoded octets for the additional schema.
+    let fields = ["fixed", "dynamic1", "other"].map(|name| {
+        FormField::value(name, &"YWJj", Limits::default())
+            .unwrap()
+            .named_properties()
+    });
+    let body = multipart_body(&doc, fields.into());
+    for name in ["fixed", "dynamic1"] {
+        assert!(
+            body.contains(&format!(
+                "name=\"{name}\"\r\nContent-Type: application/json\r\n\r\n\"YWJj\""
+            )),
+            "{body}"
         );
     }
+    assert!(body.contains(
+        "name=\"other\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj"
+    ), "{body}");
 }
 
 #[test]

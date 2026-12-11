@@ -53,31 +53,21 @@ pub(crate) fn property(
         .get(&key(source))
         .is_some_and(|ctx| ctx.edition == Edition::OpenApi32);
     if !edition32 || input.is_some_and(|(field, _)| !field.named_properties) {
-        let selection = crate::form_description::selected_property(
-            graph, roots, name, facts, source,
-        )
-        .or_else(|error| {
-            if error.reason() == Some(&DiagnosticReason::Schema(SchemaReason::Composition)) {
-                composed_property(graph, roots, name, facts, source, encoding, input)
-            } else {
-                Err(error)
-            }
-        });
-        match selection {
-            Err(e)
-                if edition32
-                    && e.reason()
-                        == Some(&DiagnosticReason::Schema(
-                            SchemaReason::DynamicPropertyFacts,
-                        )) => {}
-            other => return other,
-        }
+        return crate::form_description::selected_property(graph, roots, name, facts, source)
+            .or_else(|error| {
+                if error.reason() == Some(&DiagnosticReason::Schema(SchemaReason::Composition)) {
+                    composed_property(graph, roots, name, facts, source, encoding, input)
+                } else {
+                    Err(error)
+                }
+            });
     }
     let Reading::Nodes(nodes) = composition::read_branches(graph, roots, None, facts, false)?
     else {
         unreachable!()
     };
     let mut properties = Vec::new();
+    let mut matched_pattern = false;
     for node in nodes {
         let schema = graph.value(node);
         let property = schema.get("properties").and_then(|p| p.get(name));
@@ -87,21 +77,30 @@ pub(crate) fn property(
                 .members()
                 .ok_or_else(|| patterns.error(Code::InvalidDeclaration))?
             {
-                facts.charge(pattern.len().saturating_add(name.len()), &declaration)?;
+                facts.charge(name.len().saturating_add(1), &declaration)?;
                 let pattern_error = || {
                     patterns
                         .error(Code::UnsupportedValue)
                         .reasoned(DiagnosticReason::Form(FormReason::PropertyPattern))
                 };
-                let regex =
-                    jsonschema_regex::to_rust_regex(pattern).map_err(|_| pattern_error())?;
-                let regex = fancy_regex::RegexBuilder::new(&regex)
-                    .backtrack_limit(facts.limits.schema_fact_work)
-                    .delegate_size_limit(facts.limits.document_bytes)
-                    .build()
-                    .map_err(|_| pattern_error())?;
-                if regex.is_match(name).map_err(|_| pattern_error())? {
+                let identity = key(&declaration);
+                if !facts.form_patterns.contains_key(&identity) {
+                    facts.charge(pattern.len().saturating_add(1), &declaration)?;
+                    let regex =
+                        jsonschema_regex::to_rust_regex(pattern).map_err(|_| pattern_error())?;
+                    let regex = fancy_regex::RegexBuilder::new(&regex)
+                        .backtrack_limit(10_000)
+                        .delegate_size_limit(facts.limits.document_bytes)
+                        .build()
+                        .map_err(|_| pattern_error())?;
+                    facts.form_patterns.insert(identity, regex);
+                }
+                if facts.form_patterns[&identity]
+                    .is_match(name)
+                    .map_err(|_| pattern_error())?
+                {
                     matched = true;
+                    matched_pattern = true;
                     if declaration.members().is_some_and(|m| m.len() > 0) {
                         properties.push(key(&declaration));
                     }
@@ -117,7 +116,20 @@ pub(crate) fn property(
             properties.push(key(&extra));
         }
     }
-    Ok(SchemaSelection(properties))
+    let selection = SchemaSelection(properties);
+    if matched_pattern
+        && let Err(error) =
+            crate::form_description::fact(graph, &selection, FactQuery::Types, facts, source)
+    {
+        return Err(
+            if error.reason() == Some(&DiagnosticReason::Schema(SchemaReason::ConflictingFacts)) {
+                error.reasoned(DiagnosticReason::Form(FormReason::TypeIntersection))
+            } else {
+                error
+            },
+        );
+    }
+    Ok(selection)
 }
 
 fn composed_property(

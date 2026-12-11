@@ -7,7 +7,7 @@ use crate::exact::Value;
 use crate::graph::{Graph, NeedFact, NodeKey, bound, key};
 use crate::schema::{SchemaProfile, SchemaReason, SchemaReferenceKind};
 use crate::{Cancellation, Diagnostic, Limits};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SchemaSelection(pub Vec<NodeKey>);
@@ -77,6 +77,7 @@ pub(crate) struct FactWork<'a> {
     hints: usize,
     required: HashMap<NodeKey, HashSet<String>>,
     traversal: Traversal,
+    pub(crate) form_patterns: BTreeMap<NodeKey, fancy_regex::Regex>,
 }
 impl<'a> FactWork<'a> {
     pub fn new(limits: &'a Limits, cancellation: &'a Cancellation) -> Self {
@@ -87,6 +88,7 @@ impl<'a> FactWork<'a> {
             hints: 0,
             required: HashMap::new(),
             traversal: Traversal::default(),
+            form_patterns: BTreeMap::new(),
         }
     }
     /// Run an optional inspection under its own equal allowance, so a heavy field

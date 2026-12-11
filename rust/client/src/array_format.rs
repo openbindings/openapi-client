@@ -196,8 +196,13 @@ pub(crate) fn members(value: &Value) -> Vec<(&str, Value)> {
     entries
 }
 
-pub(crate) fn undefined(value: &Value, style: Style) -> bool {
-    let omitted = |child: &Value| style != Style::DeepObject && child.kind() == ValueKind::Null;
+pub(crate) fn keeps_nulls(cfg: Config) -> bool {
+    cfg.style == Style::DeepObject
+        || matches!(cfg.style, Style::PipeDelimited | Style::SpaceDelimited) && cfg.explode
+}
+
+pub(crate) fn undefined(value: &Value, cfg: Config) -> bool {
+    let omitted = |child: &Value| !keeps_nulls(cfg) && child.kind() == ValueKind::Null;
     match value.kind() {
         ValueKind::Null => true,
         ValueKind::Array => value
@@ -227,7 +232,7 @@ pub(crate) fn walk(
     limit: usize,
     emit: &mut style::Emit<'_>,
 ) -> Result<(), Diagnostic> {
-    if undefined(v, cfg.style) {
+    if undefined(v, cfg) {
         return Ok(());
     }
     if matches!(cfg.style, Style::PipeDelimited | Style::SpaceDelimited) && !collection(v) {

@@ -38,8 +38,8 @@ impl PreparedRequest {
     /// 303 turns every method but GET and HEAD into GET without content, and a GET
     /// keeps any content it has; 307 and 308 keep the method and content. Dropping
     /// content also removes `Content-Type`, `Content-Encoding`, `Content-Language`
-    /// and `Content-Location`. A `Content-Length` generated for the first request
-    /// is omitted so that the transport frames the redirect. The step resolves
+    /// and `Content-Location`. First-request length requirements do not carry
+    /// over. The step resolves
     /// `Location` against this request's target and serializes it using the URL
     /// Standard, omitting the fragment.
     /// This includes shortening literal and percent-encoded dot segments.
@@ -137,7 +137,6 @@ impl PreparedRequest {
             .iter()
             .filter(|h| {
                 (same_origin || !h.carries_credentials())
-                    && !(self.generated_content_length && named(h, "content-length"))
                     && !(without_content && CONTENT_HEADERS.iter().any(|name| named(h, name)))
             })
             .cloned()
@@ -175,7 +174,7 @@ impl PreparedRequest {
             headers,
             body,
             body_kind,
-            generated_content_length: false,
+            requires_content_length: false,
             limits: self.limits.clone(),
             redirects: self.redirects + 1,
             applied: self.applied.clone(),

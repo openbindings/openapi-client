@@ -132,7 +132,7 @@ pub(crate) fn walk(
         }
     }
     let expanded = matches!(cfg.style, Style::Form | Style::DeepObject) && cfg.explode;
-    if crate::array_format::undefined(v, cfg.style) {
+    if crate::array_format::undefined(v, cfg) {
         // RFC 6570 §2.3 calls an empty collection undefined, and §3.2.1 leaves it out.
         return Ok(());
     }
