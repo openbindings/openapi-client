@@ -2,7 +2,11 @@
 
 - Form fields retain their part metadata through admission and serialization. Field, part and writer limits use the same counters across those stages.
 - Stream a URL-encoded form component with the same escaping rules as request preparation using `form::UrlEncoding`.
-
+- Read a media type or range with `inspect::MediaType`, and write it in one
+  spelling.
+- List the objects that local references name outside the standard protocol
+  positions, with the kind each reference gives, so a caller can add the layout
+  they need.
 - Choose brackets, indices, repeat or comma for a nested query parameter or
   named form field. Inspect the declared shapes before offering a choice.
   OpenAPI 3.2 whole-query forms accept the same field values and choices.

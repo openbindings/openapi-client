@@ -819,3 +819,53 @@ fn security_uri_edges_consume_graph_quota_but_exact_names_do_not() {
             .is_ok()
     );
 }
+
+#[test]
+fn local_references_name_the_targets_that_need_a_layout() {
+    let source = br##"{"openapi":"3.1.2","info":{"title":"Local","version":"1"},"paths":{"/x":{"get":{
+        "parameters":[{"$ref":"#/x-shared/p"},{"$ref":"#/x-shared/both"},{"$ref":"#/components/schemas/s"},
+            {"$ref":"#/x-shared/text"},{"$ref":"#/x-shared/absent"}],
+        "responses":{"200":{"$ref":"#/x-shared/both"},"204":{"$ref":"#/x-shared/r"}}}}},
+        "components":{"schemas":{"s":{"name":"s","in":"query"}}},
+        "x-shared":{"p":{"name":"p","in":"query","schema":{"type":"string"}},"text":"no object",
+            "both":{},"r":{"$ref":"#/x-shared/next"},"next":{"description":"ok"}}}"##;
+    let build = |limits: GraphLimits| {
+        let mut builder = DocumentBuilder::new(Limits::default(), limits);
+        let id = builder
+            .add(input("https://docs.example/local", source))
+            .unwrap();
+        (builder.build(id).unwrap(), id)
+    };
+    let named = |document: &Document| -> Vec<_> {
+        document
+            .untyped_targets()
+            .into_iter()
+            .map(|target| (target.pointer, target.kind))
+            .collect()
+    };
+    let (document, id) = build(GraphLimits::default());
+    // Two kinds for one place, a schema, a string and a missing target name no layout.
+    assert_eq!(
+        named(&document),
+        [
+            ("/x-shared/p".to_owned(), ReferenceKind::Parameter),
+            ("/x-shared/r".to_owned(), ReferenceKind::Response),
+        ]
+    );
+    let layout = document
+        .untyped_targets()
+        .iter()
+        .fold(ResourceLayout::new(), |layout, target| {
+            layout.protocol(&*target.pointer, target.kind, target.edition)
+        });
+    let mut builder = DocumentBuilder::from_document(&document);
+    builder.enrich_layout(id, layout).unwrap();
+    // A typed target can name the next one.
+    assert_eq!(
+        named(&builder.build(id).unwrap()),
+        [("/x-shared/next".to_owned(), ReferenceKind::Response)]
+    );
+    let mut limits = GraphLimits::default();
+    limits.layout_roots = 1;
+    assert_eq!(named(&build(limits).0).len(), 1);
+}
