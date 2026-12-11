@@ -1,5 +1,7 @@
 # Unreleased (0.0.0)
 
+- Stream a URL-encoded form component with the same escaping rules as request preparation using `form::UrlEncoding`.
+
 - Choose brackets, indices, repeat or comma for a nested query parameter or
   named form field. Inspect the declared shapes before offering a choice.
   OpenAPI 3.2 whole-query forms accept the same field values and choices.

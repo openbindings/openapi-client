@@ -8,6 +8,41 @@ use crate::schema_facts::{FactWork, SchemaSelection};
 use crate::{Cancellation, Diagnostic, Limits};
 use std::{borrow::Cow, fmt, sync::Arc};
 
+/// How a name or value is percent-encoded in a URL-encoded request body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UrlEncoding {
+    /// Form content encoding, with a space written as `+`.
+    Form,
+    /// Query parameter encoding used by the Encoding Object's style branch.
+    Query {
+        /// Whether reserved value characters and existing percent triples may pass through.
+        allow_reserved: bool,
+    },
+}
+
+impl UrlEncoding {
+    /// Write ASCII chunks using the request writer's escaping rules. A sink error stops encoding.
+    pub fn write<E>(
+        self,
+        bytes: &[u8],
+        mut put: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        use crate::style::{self, Escape, Protection};
+        let mode = match self {
+            Self::Form => Escape::FormContent,
+            Self::Query { allow_reserved } => Escape::Style {
+                reserved: allow_reserved,
+                path: false,
+                cookie: false,
+                protected: Protection::None,
+            },
+        };
+        style::encode_to(bytes, mode, &mut |chunk| {
+            put(std::str::from_utf8(chunk).expect("percent encoding is ASCII"))
+        })
+    }
+}
+
 /// One possible representation in a form branch conflict.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
