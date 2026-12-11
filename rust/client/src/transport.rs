@@ -443,7 +443,7 @@ impl ReceivedResponse {
         }
         let media = std::str::from_utf8(types[0].value())
             .map_err(|_| Diagnostic::new(Code::InvalidMedia))?;
-        if !crate::prepare::media_type(media)?.1 {
+        if !crate::media::parse_media(media, false)?.is_json() {
             return Err(Diagnostic::new(Code::UnsupportedMedia));
         }
         if matches!(self.provenance(), Provenance::Wire | Provenance::Unknown) {

@@ -761,18 +761,14 @@ pub(crate) fn encode<'a>(
             FormReason::StructuredMultipart,
         ));
     }
-    if parsed.parameters.contains_key("boundary") {
+    if parsed.parameter("boundary").is_some() {
         return Err(located(
             &media.authored,
             Code::InvalidSelection,
             FormReason::FramingConflict,
         ));
     }
-    if parsed
-        .parameters
-        .get("charset")
-        .is_some_and(|v| !v.eq_ignore_ascii_case("utf-8"))
-    {
+    if parsed.parameter("charset").is_some_and(|v| v != "utf-8") {
         return Err(media.authored.error(Code::UnsupportedMedia));
     }
     let positional = media.prefix_encoding.is_some() || media.item_encoding.is_some();
@@ -1581,11 +1577,7 @@ fn plan_one<'a>(
         ));
     }
     let parsed = crate::prepare::parse_media(&content_type, false)?;
-    if parsed
-        .parameters
-        .get("charset")
-        .is_some_and(|v| !v.eq_ignore_ascii_case("utf-8"))
-    {
+    if parsed.parameter("charset").is_some_and(|v| v != "utf-8") {
         return Err(located(
             source,
             Code::UnsupportedMedia,
@@ -1599,7 +1591,7 @@ fn plan_one<'a>(
             FormReason::StructuredMultipart,
         ));
     }
-    let binary_media = !parsed.json && !parsed.essence.starts_with("text/");
+    let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
     let identity = multipart
         && coding.as_ref().is_some_and(|c| {
             ["7bit", "8bit", "binary"]
@@ -1654,7 +1646,7 @@ fn plan_one<'a>(
             }
             Piece::Bytes(b.clone())
         }
-        Payload::Value(v) if parsed.json => Piece::Json(v.clone()),
+        Payload::Value(v) if parsed.is_json() => Piece::Json(v.clone()),
         Payload::Value(v) if parsed.essence.starts_with("text/") => {
             let piece = scalar_piece(v, work.limits.body_bytes)?;
             piece.bytes()?;
@@ -1850,13 +1842,12 @@ fn choose_part_media(
         for entry in &entries {
             let key = crate::prepare::parse_media(entry, true)?;
             let charset = key
-                .parameters
-                .get("charset")
-                .is_none_or(|v| v.eq_ignore_ascii_case("utf-8"));
+                .parameter("charset")
+                .is_none_or(|charset| charset == "utf-8");
             let codec = (
                 charset,
                 coded,
-                !coded && key.json,
+                !coded && key.is_json(),
                 !coded && key.essence.starts_with("text/"),
             );
             compatible &= !key.essence.contains('*') && *first.get_or_insert(codec) == codec;

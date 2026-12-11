@@ -401,7 +401,7 @@ impl Operation {
         &self,
         body: BodyDeclaration,
         media_type: &str,
-        selected: &crate::prepare::Media,
+        selected: &crate::media::MediaType,
         work: &mut DescriptorWork<'_>,
     ) -> Result<MediaDeclaration, Diagnostic> {
         let completed = self.complete_media(&body, media_type, work)?;

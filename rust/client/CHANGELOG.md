@@ -1,5 +1,7 @@
 # Unreleased (0.0.0)
 
+- Read a media type or range with `inspect::MediaType`, and write it in one
+  spelling.
 - List the objects that local references name outside the standard protocol
   positions, with the kind each reference gives, so a caller can add the layout
   they need.

@@ -3,6 +3,7 @@ use crate::diagnostics::{DiagnosticContext, DiagnosticReason, LimitKind, Selecti
 use crate::exact::{Value, ValueKind};
 use crate::graph::ReferenceKind;
 use crate::inspect::{Edition, Method};
+pub(crate) use crate::media::{MediaType, media_matches, parse_media, specificity};
 use crate::uri;
 use crate::{Diagnostic, Header, Limits, Operation};
 use base64::Engine;
@@ -2129,12 +2130,11 @@ impl Operation {
                     .map_err(|_| authored.error(Code::InvalidDeclaration))?;
                 self.resolve_media(&authored, work)?;
                 let charset_supported = parsed
-                    .parameters
-                    .get("charset")
-                    .is_none_or(|s| s.eq_ignore_ascii_case("utf-8"));
+                    .parameter("charset")
+                    .is_none_or(|charset| charset == "utf-8");
                 let codec = if !charset_supported {
                     None
-                } else if parsed.json {
+                } else if parsed.is_json() {
                     Some(crate::style::ContentCodec::Json)
                 } else if parsed.essence == "text/plain" {
                     Some(crate::style::ContentCodec::Text)
@@ -3731,94 +3731,6 @@ fn serialize_style(
     }
 }
 
-pub(crate) struct Media {
-    pub(crate) essence: String,
-    pub(crate) parameters: BTreeMap<String, String>,
-    pub(crate) json: bool,
-}
-pub(crate) fn parse_media(s: &str, ranges: bool) -> Result<Media, Diagnostic> {
-    let bad = || Diagnostic::new(Code::InvalidMedia);
-    let (head, tail) = s.split_once(';').map_or((s, ""), |(a, b)| (a, b));
-    let essence = head.trim_matches([' ', '\t']);
-    let (ty, sub) = essence.split_once('/').ok_or_else(bad)?;
-    if ty.is_empty() || sub.is_empty() || !ty.bytes().all(token) || !sub.bytes().all(token) {
-        return Err(bad());
-    }
-    if ty.contains('*') || sub.contains('*') {
-        let suffix_range = sub
-            .strip_prefix("*+")
-            .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('*'));
-        let valid_range =
-            ty == "*" && sub == "*" || !ty.contains('*') && (sub == "*" || suffix_range);
-        if !ranges || !valid_range {
-            return Err(bad());
-        }
-    }
-    let mut parameters = BTreeMap::new();
-    let mut rest = tail;
-    while !rest.is_empty() {
-        rest = rest.trim_start_matches([' ', '\t']);
-        if rest.is_empty() {
-            break;
-        }
-        if let Some(after) = rest.strip_prefix(';') {
-            rest = after;
-            continue;
-        }
-        let (name, after) = rest.split_once('=').ok_or_else(bad)?;
-        if name.is_empty() || !name.bytes().all(token) {
-            return Err(bad());
-        }
-        let (value, after) = if let Some(quoted) = after.strip_prefix('"') {
-            let mut value = String::new();
-            let mut chars = quoted.char_indices();
-            let mut end = None;
-            while let Some((i, c)) = chars.next() {
-                if c == '"' {
-                    end = Some(i + 1);
-                    break;
-                }
-                let c = if c == '\\' {
-                    chars.next().ok_or_else(bad)?.1
-                } else {
-                    c
-                };
-                if c.is_ascii_control() && c != '\t' {
-                    return Err(bad());
-                }
-                value.push(c);
-            }
-            let end = end.ok_or_else(bad)?;
-            (value, &quoted[end..])
-        } else {
-            let end = after.bytes().position(|b| !token(b)).unwrap_or(after.len());
-            if end == 0 {
-                return Err(bad());
-            }
-            (after[..end].to_owned(), &after[end..])
-        };
-        if parameters
-            .insert(name.to_ascii_lowercase(), value)
-            .is_some()
-        {
-            return Err(bad());
-        }
-        let after = after.trim_start_matches([' ', '\t']);
-        if after.is_empty() {
-            break;
-        }
-        rest = after.strip_prefix(';').ok_or_else(bad)?;
-    }
-    // RFC 6839 §3.1: the +json suffix names JSON under any top-level type.
-    let json = (ty.eq_ignore_ascii_case("application") || ty.eq_ignore_ascii_case("text"))
-        && sub.eq_ignore_ascii_case("json")
-        || sub.to_ascii_lowercase().ends_with("+json");
-    Ok(Media {
-        essence: essence.to_ascii_lowercase(),
-        parameters,
-        json,
-    })
-}
 pub(crate) fn ignored_media(
     node: &Value,
     work: &mut DescriptorWork<'_>,
@@ -3888,31 +3800,23 @@ fn accept_header(
         // A content that is no object matches nothing, as a malformed key does.
         for (name, _) in content.members().into_iter().flatten() {
             success_keys |= success;
-            let Ok(mut range) = parse_media(name, true) else {
+            let Ok(range) = parse_media(name, true) else {
                 continue;
             };
             if openapi32 && excluded_sequence(&range.essence) {
                 continue;
             }
-            if range.parameters.contains_key("q") {
+            if range.parameter("q").is_some() {
                 continue;
             }
             success_range |= success;
             if covers_success && let Some(media) = &selected {
-                let params = std::mem::take(&mut range.parameters);
-                matched |= media_matches(&range, media).is_some()
-                    && params.iter().all(|(k, v)| {
-                        media.parameters.get(k).is_none_or(|s| {
-                            if k == "charset" {
-                                v.eq_ignore_ascii_case(s)
-                            } else {
-                                s == v
-                            }
-                        })
-                    });
-                range.parameters = params;
+                matched |= specificity(&range, media).is_some()
+                    && range
+                        .parameters()
+                        .all(|(name, value)| media.parameter(name).is_none_or(|s| s == value));
             }
-            if include && ranges.insert(range.canonical()) {
+            if include && ranges.insert(range.to_string()) {
                 bytes = bytes.saturating_add(name.len() + 2);
                 if bytes > limits.document_bytes {
                     return Err(content.locate(Diagnostic::limited(
@@ -3925,71 +3829,15 @@ fn accept_header(
         }
     }
     if let Some(media) = selected {
-        if !matched || media.parameters.contains_key("q") {
+        if !matched || media.parameter("q").is_some() {
             return Err(Diagnostic::new(Code::InvalidMedia));
         }
-        ranges.insert(media.canonical());
+        ranges.insert(media.to_string());
     } else if success_keys && !success_range {
         return Ok(None);
     }
     Ok((!ranges.is_empty())
         .then(|| Header::new("Accept", ranges.into_iter().collect::<Vec<_>>().join(", "))))
-}
-impl Media {
-    fn canonical(&self) -> String {
-        let mut text = self.essence.clone();
-        for (name, value) in &self.parameters {
-            text.push_str("; ");
-            text.push_str(name);
-            text.push('=');
-            let value = if name == "charset" {
-                value.to_ascii_lowercase()
-            } else {
-                value.clone()
-            };
-            if !value.is_empty() && value.bytes().all(token) {
-                text.push_str(&value)
-            } else {
-                text.push('"');
-                for c in value.chars() {
-                    if matches!(c, '"' | '\\') {
-                        text.push('\\');
-                    }
-                    text.push(c);
-                }
-                text.push('"');
-            }
-        }
-        text
-    }
-}
-pub(crate) fn media_type(s: &str) -> Result<(String, bool), Diagnostic> {
-    let m = parse_media(s, false)?;
-    Ok((m.essence, m.json))
-}
-pub(crate) fn media_matches(key: &Media, selected: &Media) -> Option<(u8, usize)> {
-    let (ty, sub) = key.essence.split_once('/')?;
-    let (st, ss) = selected.essence.split_once('/')?;
-    let specificity = match (ty, sub) {
-        ("*", "*") => 0,
-        _ if ty != st => return None,
-        (_, "*") => 1,
-        _ if sub == ss => 3,
-        _ if sub.starts_with("*+") && ss.ends_with(&sub[1..]) => 2,
-        _ => return None,
-    };
-    if !key.parameters.iter().all(|(k, v)| {
-        selected.parameters.get(k).is_some_and(|s| {
-            if k == "charset" {
-                s.eq_ignore_ascii_case(v)
-            } else {
-                s == v
-            }
-        })
-    }) {
-        return None;
-    }
-    Some((specificity, key.parameters.len()))
 }
 pub(crate) fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
@@ -4055,13 +3903,13 @@ fn prepare_body(
     }
     if edition == Edition::OpenApi32 && entries.len() > 1 {
         let mut keys = HashSet::new();
-        if entries.iter().any(|(_, key)| !keys.insert(key.canonical())) {
+        if entries.iter().any(|(_, key)| !keys.insert(key.to_string())) {
             return Err(source.error(Code::InvalidDeclaration));
         }
     }
     let json = matches!(body, AdmittedBody::Json(_));
     let raw = matches!(body, AdmittedBody::Raw(_));
-    let sequence = |m: &MediaDeclaration, key: &Media| {
+    let sequence = |m: &MediaDeclaration, key: &MediaType| {
         edition == Edition::OpenApi32
             && !raw
             && (excluded_sequence(&key.essence) || m.item_schema.is_some())
@@ -4108,7 +3956,7 @@ fn prepare_body(
                 && !key.essence.contains('*')
                 && match body {
                     AdmittedBody::Raw(_) => true,
-                    AdmittedBody::Json(_) => key.json,
+                    AdmittedBody::Json(_) => key.is_json(),
                     _ => matches!(
                         key.essence.as_str(),
                         "multipart/form-data" | "application/x-www-form-urlencoded"
@@ -4131,7 +3979,7 @@ fn prepare_body(
             && json
             && !sequence(m, key)
             && matches!(key.essence.as_str(), "*/*" | "application/*")
-            && key.parameters.is_empty()
+            && key.parameters().next().is_none()
         {
             ("application/json".into(), Some(*m))
         } else {
@@ -4178,7 +4026,7 @@ fn prepare_body(
                     v.raw().len(),
                 )));
             }
-            if !media_type(&selected)?.1 {
+            if !parse_media(&selected, false)?.is_json() {
                 return Err(source.error(Code::UnsupportedMedia));
             }
             (Arc::<[u8]>::from(v.raw().as_bytes()), "json")
@@ -4556,40 +4404,6 @@ impl std::fmt::Debug for Body {
             Self::Json(v) => f.debug_tuple("Body::Json").field(&v.raw().len()).finish(),
             Self::Raw(b) => f.debug_tuple("Body::Raw").field(&b.len()).finish(),
             Self::Form(form) => f.debug_tuple("Form").field(&form.len()).finish(),
-        }
-    }
-}
-
-#[cfg(test)]
-mod media_tests {
-    use super::*;
-
-    #[test]
-    fn suffix_ranges_rank_between_exact_subtypes_and_wildcards() {
-        let selected = parse_media("application/vnd.example+json; profile=example", false).unwrap();
-        let ranks = [
-            "*/*; profile=example",
-            "application/*; profile=example",
-            "Application/*+JSON",
-            "application/*+json; profile=example",
-            "application/vnd.example+json",
-        ]
-        .map(|key| media_matches(&parse_media(key, true).unwrap(), &selected).unwrap());
-        assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]), "{ranks:?}");
-    }
-
-    #[test]
-    fn suffix_range_requires_a_concrete_type_and_a_nonempty_suffix() {
-        let key = "application/*+xml";
-        assert!(parse_media(key, true).is_ok());
-        assert!(parse_media(key, false).is_err());
-        for key in [
-            "*/*+xml",
-            "application/*+",
-            "application/*+x*l",
-            "application/x*+xml",
-        ] {
-            assert!(parse_media(key, true).is_err(), "{key}");
         }
     }
 }
