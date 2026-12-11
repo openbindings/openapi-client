@@ -32,9 +32,6 @@ impl MediaType {
                 break;
             }
             let (name, after) = rest.split_once('=')?;
-            if !is_token(name) {
-                return None;
-            }
             let mut value = String::new();
             if let Some(quoted) = after.strip_prefix('"') {
                 let mut chars = quoted.char_indices();
@@ -48,10 +45,6 @@ impl MediaType {
                         '\\' => chars.next()?.1,
                         c => c,
                     };
-                    // RFC 9110 section 5.6.4 allows no control character but a tab.
-                    if c.is_ascii_control() && c != '\t' {
-                        return None;
-                    }
                     value.push(c);
                 }
             } else {
@@ -66,26 +59,36 @@ impl MediaType {
             if !rest.is_empty() && !rest.starts_with(';') {
                 return None;
             }
-            let name = name.to_ascii_lowercase();
+            parameters.push((name.to_owned(), value));
+        }
+        Self::new(essence.to_ascii_lowercase(), parameters)
+    }
+    fn new(essence: String, mut parameters: Vec<(String, String)>) -> Option<Self> {
+        for (name, value) in &mut parameters {
+            // RFC 9110 section 5.6.4 allows no control character but a tab.
+            if name.is_empty()
+                || !name.bytes().all(token)
+                || value.chars().any(|c| c.is_ascii_control() && c != '\t')
+            {
+                return None;
+            }
+            name.make_ascii_lowercase();
             if name == "charset" {
                 value.make_ascii_lowercase();
             }
-            parameters.push((name, value));
         }
-        Some(Self::new(essence.to_ascii_lowercase(), parameters))
-    }
-    fn new(essence: String, mut parameters: Vec<(String, String)>) -> Self {
         parameters.sort_by(|a, b| a.0.cmp(&b.0));
-        Self {
+        Some(Self {
             essence,
             parameters,
-        }
+        })
     }
-    /// The same type and subtype with these parameters, by lowercase name.
+    /// The same type and subtype with these parameters, spelled as [`Self::parse`] spells
+    /// them. `None` when a media type cannot hold one of them.
     pub fn with_parameters<'a>(
         &self,
         parameters: impl IntoIterator<Item = (&'a str, &'a str)>,
-    ) -> Self {
+    ) -> Option<Self> {
         let parameters = parameters.into_iter();
         Self::new(
             self.essence.clone(),
@@ -225,6 +228,22 @@ mod tests {
         assert!(media.repeats_a_parameter());
         assert_eq!(media.parameter("charset"), Some("b"));
         assert_eq!(media.parameter("b"), None);
+    }
+
+    #[test]
+    fn supplied_parameters_are_read_as_the_parser_reads_them() {
+        let plain = MediaType::parse("text/plain; a=b").unwrap();
+        let with = |parameters: &[(&str, &str)]| plain.with_parameters(parameters.iter().copied());
+        let media = with(&[("Z", "a \"b\""), ("charset", "UTF-8")]).unwrap();
+        assert_eq!(
+            media.to_string(),
+            r#"text/plain; charset=utf-8; z="a \"b\"""#
+        );
+        assert_eq!(MediaType::parse(&media.to_string()), Some(media));
+        assert_eq!(with(&[]).unwrap().to_string(), "text/plain");
+        for parameter in [("a b", "c"), ("", "c"), ("a;b", "c"), ("a", "line\n")] {
+            assert_eq!(with(&[parameter]), None, "{parameter:?}");
+        }
     }
 
     #[test]
