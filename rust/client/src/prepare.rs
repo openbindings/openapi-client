@@ -2614,16 +2614,15 @@ impl Operation {
                                 .lower(&mut |v| v, cancellation)?;
                             pairs = write(std::slice::from_ref(&field), true)?;
                             let fields = fields.to_mut();
-                            fields.retain(|f| f.name != *name);
                             fields.push(field);
                             key = (scheme, origins);
                         }
                         let carrier = Carrier::Query { pairs };
                         record(ParameterLocation::Query, name, key.0, key.1, carrier);
                     }
-                    if let std::borrow::Cow::Owned(fields) = &mut fields {
-                        fields.sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
-                    }
+                    fields
+                        .to_mut()
+                        .sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
                     query.extend(write(&fields, false)?);
                 } else if p.required {
                     return Err(p.node.error(Code::MissingInput));
@@ -2800,7 +2799,11 @@ impl Operation {
                         let pairs: Vec<_> = scalar
                             .pairs
                             .iter()
-                            .filter(|(n, _)| decode_query(n).as_deref() == Some(p.name()))
+                            .filter(|(n, _)| {
+                                let name = decode_query(n).unwrap_or_default();
+                                name.strip_prefix(p.name())
+                                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
+                            })
                             .cloned()
                             .collect();
                         (!pairs.is_empty()).then_some(Carrier::Query { pairs })

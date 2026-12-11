@@ -175,15 +175,12 @@ pub fn server_expansion_defect<'a>(
 ) -> Option<(&'a str, ServerExpansionDefect)> {
     let mut offset = 0;
     let length = &length;
-    let mut spans = template
-        .split_inclusive('}')
-        .filter_map(move |part| {
-            let (literal, name) = part.strip_suffix('}')?.split_once('{')?;
-            let start = offset + literal.len();
-            offset = start + length(name)?;
-            Some((start, offset, name))
-        })
-        .peekable();
+    let mut spans = template.split_inclusive('}').filter_map(move |part| {
+        let (literal, name) = part.strip_suffix('}')?.split_once('{')?;
+        let start = offset + literal.len();
+        offset = start + length(name)?;
+        Some((start, offset, name))
+    });
     if template.starts_with('/') && !template.starts_with("//") && expanded.starts_with("//") {
         return spans
             .next()
@@ -209,18 +206,12 @@ pub fn server_expansion_defect<'a>(
     }
     for segment in path.split('/') {
         let end = start + segment.len();
-        if dot_segment(segment) {
-            while spans
-                .peek()
-                .is_some_and(|&(first, last, _)| last < start || last == start && first != last)
-            {
-                spans.next();
-            }
-            if let Some(&(first, last, name)) = spans.peek()
-                && (first < end || first == end && first == last)
-            {
-                return Some((name, ServerExpansionDefect::DotSegment));
-            }
+        if dot_segment(segment)
+            && let Some((_, _, name)) = spans.clone().find(|&(first, last, _)| {
+                first < end && start < last || first == last && (start..=end).contains(&first)
+            })
+        {
+            return Some((name, ServerExpansionDefect::DotSegment));
         }
         start = end + 1;
     }

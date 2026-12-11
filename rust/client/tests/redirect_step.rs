@@ -473,6 +473,11 @@ fn a_whole_query_key_stays_at_its_origin() {
                 .unwrap()
                 .is_some()
         );
+        assert!(
+            follow(&original, 307, "https://api.example/moved?ticket=key-value")
+                .unwrap()
+                .is_some()
+        );
         let error = follow(
             &original,
             307,

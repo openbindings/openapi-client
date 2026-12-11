@@ -95,7 +95,7 @@ pub enum FormReason {
     ValueShape,
     /// A styled array item does not produce one pair under the field name.
     ItemPair,
-    /// A form property pattern could not be evaluated.
+    /// A form property pattern is invalid, or is one that does not match in linear time.
     PropertyPattern,
     /// The applicable schema type constraints have no intersection.
     TypeIntersection,

@@ -93,7 +93,8 @@ pub struct Limits {
     pub reference_steps: usize,
     /// Aggregate effective-descriptor declarations and reference hops, independent of chain depth.
     pub descriptor_work: usize,
-    /// Aggregate schema fact traversal, query, join and result work per session.
+    /// Aggregate schema fact traversal, query, join and result work per session, with the
+    /// compiling and matching of property name patterns.
     pub schema_fact_work: usize,
     /// Active schema fact depth, independent of reference-chain hops and width.
     pub schema_fact_depth: usize,

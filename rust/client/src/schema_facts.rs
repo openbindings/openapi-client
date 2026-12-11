@@ -77,7 +77,7 @@ pub(crate) struct FactWork<'a> {
     hints: usize,
     required: HashMap<NodeKey, HashSet<String>>,
     traversal: Traversal,
-    pub(crate) form_patterns: BTreeMap<NodeKey, fancy_regex::Regex>,
+    pub(crate) form_patterns: BTreeMap<NodeKey, crate::form::composition::Pattern>,
 }
 impl<'a> FactWork<'a> {
     pub fn new(limits: &'a Limits, cancellation: &'a Cancellation) -> Self {

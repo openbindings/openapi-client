@@ -1385,6 +1385,53 @@ fn named_properties_only_read_applicable_dynamic_declarations() {
 }
 
 #[test]
+fn property_patterns_stay_within_the_work_of_one_form() {
+    let prepare = |patterns: Vec<String>| {
+        let entries = patterns
+            .into_iter()
+            .map(|pattern| (pattern, json!({"type":"string"})));
+        let schema = json!({"patternProperties":serde_json::Map::from_iter(entries)});
+        let doc = composed_form(schema, "application/x-www-form-urlencoded", "3.2.1");
+        let field = FormField::value("name", &"x", Limits::default()).unwrap();
+        let request = doc.operation_id("send").unwrap().request();
+        request.form_fields([field.named_properties()]).prepare()
+    };
+    let wide = |most: usize| format!(r"^[\p{{L}}\p{{N}}_.-]{{1,{most}}}$");
+    // A backtracking engine can take hours over the second of these.
+    for pattern in [wide(255), r"^(((\b){1000}){1000}){1000}a".to_owned()] {
+        assert_eq!(
+            prepare(vec![pattern]).unwrap().body().unwrap().as_ref(),
+            b"name=x"
+        );
+    }
+    let error = prepare((200..232).map(wide).collect()).unwrap_err();
+    assert!(
+        matches!(
+            error.reason(),
+            Some(DiagnosticReason::Limit {
+                kind: LimitKind::SchemaFactWork,
+                maximum: 500_000,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    // A lookaround and a backreference take more than linear time.
+    for (pattern, code) in [
+        ("^(?!x-)", Code::UnsupportedSchema),
+        (r"^(a)\1", Code::UnsupportedSchema),
+        ("[", Code::InvalidDeclaration),
+    ] {
+        let error = prepare(vec![pattern.to_owned()]).unwrap_err();
+        assert_eq!(error.code(), code, "{pattern}");
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Form(FormReason::PropertyPattern))
+        );
+    }
+}
+
+#[test]
 fn form_pair_visitor_agrees_with_the_prepared_body() {
     let schema = json!({"page":{"type":"object","properties":{"sort":{"type":"array","items":{"type":"string"}}}}});
     let encoding = json!({"page":{"style":"form","explode":true}});

@@ -81,6 +81,6 @@ Two embedded schemas can claim the same normalized identifier. Resolving that id
 A relative OpenAPI 3.2 `$self` without a retrieval URI identifies the document privately. Local references resolve against that identity. References to unknown resources under it have no retrieval URI.
 
 
-In OpenAPI 3.2, `FormField::named_properties()` reads applicable `properties`, `patternProperties` and `additionalProperties` entries through references and `allOf`. A pattern that cannot be evaluated reports `FormReason::PropertyPattern`. Empty and boolean dynamic declarations leave the default available. Null items keep their schema position and contribute no bytes.
+In OpenAPI 3.2, `FormField::named_properties()` reads applicable `properties`, `patternProperties` and `additionalProperties` entries through references and `allOf`. Patterns match in linear time. A pattern with a lookaround or a backreference reports `FormReason::PropertyPattern` with `Code::UnsupportedSchema`, and an invalid one with `Code::InvalidDeclaration`. Compiling and matching count against `Limits::schema_fact_work`. Empty and boolean dynamic declarations leave the default available. Null items keep their schema position and contribute no bytes.
 
 `ArrayFormats::visit_pairs` and `visit_form_pairs` expose the logical name/value pairs in request order before percent encoding or multipart framing. An item that cannot produce one styled pair carrying the original name has the reason `FormReason::ItemPair`. OpenAPI 3.2 sends pairs in order when two query or cookie parameters produce the same name.

@@ -3,7 +3,8 @@ mod support;
 use dynamic_openapi_client::{
     ArrayFormat, Credential, Document, Limits,
     ParameterLocation::{self, Query},
-    form::{FormField, Part},
+    diagnostics::DiagnosticReason,
+    form::{FormField, FormReason, Part},
     transport::Header,
 };
 use serde_json::json;
@@ -442,6 +443,69 @@ fn a_whole_query_is_supplied_as_fields() {
             .parameter(ParameterLocation::QueryString, "filter", &json!({"a":1}))
             .prepare()
             .is_err()
+    );
+}
+
+/// OpenAPI 3.2 writes a whole query as it writes a form body.
+#[test]
+fn a_whole_query_sorts_its_members_and_needs_one_type_for_each() {
+    let doc = Document::parse(json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+        "paths":{"/":{"get":{"parameters":[{"name":"filter","in":"querystring","content":{
+            "application/x-www-form-urlencoded":{"schema":{
+                "allOf":[{"properties":{"both":{"type":"string"}}},{"properties":{"both":{"type":"number"}}}],
+                "properties":{"never":false}
+            }}}}]}}}}).to_string(), None, Limits::default()).unwrap();
+    let op = doc.operations().next().unwrap();
+    let prepare = |names: &[&str]| {
+        let fields = names.iter().map(|name| {
+            FormField::value(*name, &"x", Limits::default())
+                .unwrap()
+                .named_properties()
+        });
+        op.request().querystring_fields("filter", fields).prepare()
+    };
+    assert_eq!(
+        prepare(&["z", "a"]).unwrap().target(),
+        "https://api.example/?a=x&z=x"
+    );
+    for name in ["both", "never"] {
+        assert_eq!(
+            prepare(&[name]).unwrap_err().reason(),
+            Some(&DiagnosticReason::Form(FormReason::TypeIntersection)),
+            "{name}"
+        );
+    }
+}
+
+/// A key's own query parameter can send it as several bracketed pairs.
+#[test]
+fn a_supplied_key_parameter_sends_bracketed_pairs() {
+    let doc = Document::parse(
+        json!({"openapi":"3.1.2","servers":[{"url":"https://api.example"}],
+        "components":{"securitySchemes":{"a":{"type":"apiKey","in":"query","name":"key"}}},
+        "security":[{"a":[]}],
+        "paths":{"/":{"get":{"parameters":[{"name":"key","in":"query","style":"deepObject",
+            "explode":true,"schema":{"type":"object"}}]}}}})
+        .to_string(),
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let request = doc
+        .operations()
+        .next()
+        .unwrap()
+        .request()
+        .parameter(Query, "key", &json!({"id":"1","part":"2"}))
+        .credential(
+            "a",
+            Credential::api_key("held", vec!["https://api.example".into()]),
+        )
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        request.target(),
+        "https://api.example/?key%5Bid%5D=1&key%5Bpart%5D=2"
     );
 }
 
