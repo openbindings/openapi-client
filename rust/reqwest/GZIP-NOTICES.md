@@ -1,8 +1,9 @@
-# Gzip decoder notices
+# Gzip notices
 
-The native companion uses flate2 with its default miniz_oxide backend.
+The core crate compresses requests and the native companion decompresses responses with
+flate2 and its default miniz_oxide backend.
 Cargo.lock records the crates.io source and checksum of each qualified release.
-The default decoder adds these crates to the native build.
+They add these crates to the build.
 
 | Source | License |
 | --- | --- |

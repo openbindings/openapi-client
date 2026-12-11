@@ -82,6 +82,10 @@ comma inside data is percent-encoded and stays valid. An API key's cookie value 
 unchanged, so it must be a cookie-value (cookie-octets, optionally in double quotes) or
 the request refuses with `InvalidHeader`.
 
+A header parameter or header API key named `Cookie` supplies the whole field. A request
+has one `Cookie` field ([RFC6265 §5.4](https://www.rfc-editor.org/rfc/rfc6265#section-5.4)),
+so that value goes first in it, unchanged, and any cookie pairs follow after `; `.
+
 A `simple` header value is written as it is, with no percent-encoding, in every edition.
 OAS 3.1.2 forbids percent-encoding a header value (§4.8.12.2.2), and its Appendix D.1
 records that percent-encoding was never intended to apply to headers. OAS 3.0.4 still
@@ -112,7 +116,8 @@ without that expansion the percent sign is encoded as data. Names never receive
 reserved-triplet privileges. This policy does not recursively decode percent
 triples or infer a service's custom delimiter convention.
 
-A content parameter must declare exactly one concrete media entry. JSON media
+A content parameter must declare exactly one media entry. It is a concrete type, or
+`*/*` or `text/*` without parameters, which is read as `text/plain`. JSON media
 (`application/json`, or any type whose subtype ends in the `+json` suffix such as
 `model/gltf+json`, per [RFC6839 §3.1](https://www.rfc-editor.org/rfc/rfc6839#section-3.1))
 accepts any exact JSON value, preserving

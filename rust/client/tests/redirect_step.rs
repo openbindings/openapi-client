@@ -25,7 +25,8 @@ const DOC: &str = r#"{"openapi":"3.2.1","servers":[{"url":"https://api.example/v
     {"in":"header","name":"X-Auth-Token","schema":{"type":"string"}}],
   "get":{"operationId":"get","requestBody":{"content":{"application/octet-stream":{}}}},
   "head":{"operationId":"head"},
-  "post":{"operationId":"post","requestBody":{"content":{"application/json":{}}}},
+  "post":{"operationId":"post","requestBody":{"content":{"application/json":{}}},"parameters":[
+    {"in":"header","name":"Content-Encoding","schema":{"type":"string"}}]},
   "put":{"operationId":"put","parameters":[
     {"in":"header","name":"Content-Length","required":true,"schema":{"type":"integer"}}],
     "requestBody":{"content":{"application/json":{}}}},
@@ -745,6 +746,22 @@ fn dropped_content_removes_the_headers_that_describe_it() {
     let kept = next(&original, 307, "/v1/again");
     assert_eq!(kept.headers(), original.headers());
     assert!(Arc::ptr_eq(original.body().unwrap(), kept.body().unwrap()));
+}
+
+#[test]
+fn a_declared_content_coding_stays_with_the_content() {
+    let document = parse(Limits::default());
+    let original = request(&document, "post")
+        .json(&serde_json::json!({"a": 1}))
+        .parameter(ParameterLocation::Header, "Content-Encoding", &"gzip")
+        .prepare()
+        .unwrap();
+    let away = next(&original, 307, "https://other.example/v1");
+    assert_eq!(names(&away), ["content-encoding", "content-type"]);
+    assert!(Arc::ptr_eq(original.body().unwrap(), away.body().unwrap()));
+    let dropped = next(&original, 303, "/v1/status");
+    assert!(dropped.body().is_none());
+    assert!(names(&dropped).is_empty());
 }
 
 #[test]

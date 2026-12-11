@@ -364,6 +364,86 @@ fn cache_disabled_still_merges_and_prepares() {
 }
 
 #[test]
+fn a_value_for_the_whole_cookie_field_goes_before_the_pairs() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        for key in [false, true] {
+            let mut source = json!({
+                "openapi": version,
+                "servers": [{"url": "https://api.example"}],
+                "paths": {"/": {"get": {
+                    "operationId": "read",
+                    "parameters": [parameter(version, "cookie", "a")],
+                    "security": [{"whole": [], "pair": []}]
+                }}},
+                "components": {"securitySchemes": {
+                    "whole": {"type": "apiKey", "in": "header", "name": "Cookie"},
+                    "pair": {"type": "apiKey", "in": "cookie", "name": "sid"}
+                }}
+            });
+            let operation = &mut source["paths"]["/"]["get"];
+            if !key {
+                operation["parameters"] = json!([
+                    parameter(version, "cookie", "a"),
+                    parameter(version, "header", "cookie")
+                ]);
+                operation["security"] = json!([{"pair": []}]);
+            }
+            let document = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+            let prepared = |pairs: bool, value: &str| {
+                let origins = || vec!["https://api.example".to_owned()];
+                let mut request = document.operation_id("read").unwrap().request();
+                request = if key {
+                    request.credential("whole", Credential::api_key(value, origins()))
+                } else {
+                    request.parameter(ParameterLocation::Header, "Cookie", &value)
+                };
+                if pairs {
+                    request = request.parameter(ParameterLocation::Cookie, "a", &"1");
+                }
+                let request = request
+                    .credential("pair", Credential::api_key("S", origins()))
+                    .prepare()
+                    .unwrap();
+                let [field] = request.headers() else {
+                    panic!("one field: {}", request.headers().len())
+                };
+                assert!(field.is_sensitive());
+                assert!(field.name().eq_ignore_ascii_case("cookie"));
+                String::from_utf8(field.value().to_vec()).unwrap()
+            };
+            // The value is sent as it is, whether or not it reads as cookie pairs.
+            assert_eq!(prepared(true, "b=2; c, \"d\""), "b=2; c, \"d\"; a=1; sid=S");
+            assert_eq!(prepared(false, "b=2"), "b=2; sid=S");
+            if !key {
+                assert_eq!(prepared(false, ""), "sid=S");
+            }
+        }
+        // Alone in the field, the value is just as sensitive.
+        let alone = Document::parse(
+            json!({
+                "openapi": version,
+                "servers": [{"url": "https://api.example"}],
+                "paths": {"/": {"get": {
+                    "operationId": "read",
+                    "parameters": [parameter(version, "header", "cookie")]
+                }}}
+            })
+            .to_string(),
+            None,
+            Limits::default(),
+        )
+        .unwrap()
+        .operation_id("read")
+        .unwrap()
+        .request()
+        .parameter(ParameterLocation::Header, "Cookie", &"b=2; c")
+        .prepare()
+        .unwrap();
+        assert!(matches!(alone.headers(), [field] if field.is_sensitive()));
+    }
+}
+
+#[test]
 fn query_and_cookie_pairs_follow_effective_parameters_then_api_keys_by_scheme_name() {
     for version in ["3.0.4", "3.1.2", "3.2.1"] {
         let key = |location: &str, name: &str| json!({"type":"apiKey","in":location,"name":name});

@@ -639,13 +639,23 @@ impl RequestBuilder {
         }
         Some(admitted)
     }
-    /// Assign finite raw bytes; preparation checks the elected media declaration.
-    pub fn raw_body(mut self, bytes: impl Into<Arc<[u8]>>) -> Self {
-        if let Some(event) = self.body_slot() {
-            let bytes = bytes.into();
-            if self.body_bytes(bytes.len()) {
-                self.body = Some((Body::Raw(bytes), event));
-            }
+    /// Assign finite raw bytes; preparation checks the elected media declaration. They
+    /// are sent as they are, so they already have any content coding that a declared
+    /// `Content-Encoding` parameter names.
+    pub fn raw_body(self, bytes: impl Into<Arc<[u8]>>) -> Self {
+        self.bytes_body(bytes.into(), Body::Raw)
+    }
+    /// Assign finite bytes that are serialized but not encoded, such as a line protocol.
+    /// They are elected and sent as `raw_body` sends its bytes, except that `gzip` in a
+    /// declared `Content-Encoding` parameter compresses them, as it does JSON and forms.
+    pub fn serialized_body(self, bytes: impl Into<Arc<[u8]>>) -> Self {
+        self.bytes_body(bytes.into(), Body::Serialized)
+    }
+    fn bytes_body(mut self, bytes: Arc<[u8]>, body: fn(Arc<[u8]>) -> Body) -> Self {
+        if let Some(event) = self.body_slot()
+            && self.body_bytes(bytes.len())
+        {
+            self.body = Some((body(bytes), event));
         }
         self
     }

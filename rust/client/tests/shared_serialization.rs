@@ -638,6 +638,9 @@ fn cookie_content_is_its_representation_unchanged() {
         for (media, value, expected) in [
             ("text/plain", r#""a+b/c=d%20!""#, "c=a+b/c=d%20!"),
             ("text/plain", "7", "c=7"),
+            // The two ranges that admit text are read as text/plain.
+            ("*/*", r#""abc""#, "c=abc"),
+            ("Text/*", "7", "c=7"),
             ("application/json", "42", "c=42"),
             ("application/json", "true", "c=true"),
             ("application/json", r#""abc""#, r#"c="abc""#),

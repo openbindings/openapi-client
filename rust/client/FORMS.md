@@ -10,6 +10,13 @@ bodies. Missing credentials or unsupported security still refuse before dispatch
 no retry or replay is introduced. `raw_body(..)` remains the explicit finite escape
 hatch with existing media election and final header checks.
 
+A declared `Content-Encoding` parameter applies to the content the client writes: JSON,
+forms, and the bytes given to `serialized_body(..)`. `gzip` compresses the complete
+content, with no time and no operating system in the output, and `identity` leaves it as
+it is. Another value refuses with `UnsupportedContentCoding`. Content given to
+`raw_body(..)` is already encoded, so it and the value are sent as they are. Empty or
+absent content is left alone.
+
 A URL-encoded field with a list of concrete media types uses their common
 representation when all entries write the value alike. Use `Part::media_type`
 for a range or for alternatives with different representations. Multipart parts
