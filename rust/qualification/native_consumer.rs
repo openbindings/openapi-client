@@ -1763,36 +1763,37 @@ async fn main() {
     for (label, spec, port) in [
         (
             "encoded-dot",
+            // A template expanding to a dot segment refuses during preparation.
+            // A literal URL still exercises the native transport's normalization check.
             SPEC.replace(
                 "http://127.0.0.1:{port}/v1",
-                "http://127.0.0.1:{port}/v1/%2e",
+                &format!("http://127.0.0.1:{}/v1/%2e", server.port),
             ),
-            server.port.to_string(),
+            None,
         ),
         (
             "scheme-case",
             SPEC.replace("http://127.0.0.1:{port}", "HTTP://127.0.0.1:{port}"),
-            server.port.to_string(),
+            Some(server.port.to_string()),
         ),
         (
             "ipv4-spelling",
             SPEC.replace("127.0.0.1:{port}", "127.000.000.001:{port}"),
-            server.port.to_string(),
+            Some(server.port.to_string()),
         ),
         (
             "port-spelling",
             SPEC.to_owned(),
-            format!("000{}", server.port),
+            Some(format!("000{}", server.port)),
         ),
     ] {
         let special = Document::parse(spec, None, Limits::default()).unwrap();
-        let prepared = special
-            .operation_id("ok")
-            .unwrap()
-            .request()
-            .server_variable("port", port)
-            .prepare()
-            .unwrap();
+        let builder = special.operation_id("ok").unwrap().request();
+        let builder = match port {
+            Some(port) => builder.server_variable("port", port),
+            None => builder,
+        };
+        let prepared = builder.prepare().unwrap();
         let original = prepared.target().to_owned();
         let before = server.records().len();
         let outcome = execute(&client, &prepared).await;

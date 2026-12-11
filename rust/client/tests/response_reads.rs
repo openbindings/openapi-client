@@ -310,8 +310,8 @@ fn temporary_outcome_returns_original_preparation_correction_and_retained_bytes(
         br#"{"openapi":"3.1.2","servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"operationId":"get","parameters":[{"in":"query","name":"q","schema":{"type":"integer"}}]}}}}"#,
         None, Limits::default(),
     ).unwrap();
-    // A null member has no style serialization.
-    let value = Value::parse("[null]", Limits::default()).unwrap();
+    // A nested member has no style serialization without an array convention.
+    let value = Value::parse("[{}]", Limits::default()).unwrap();
     let expected = document
         .operation_id("get")
         .unwrap()
@@ -334,8 +334,8 @@ fn temporary_outcome_returns_original_preparation_correction_and_retained_bytes(
         matches!(error.context(), Some(DiagnosticContext::Parameter { name, .. }) if name == "q")
     );
     let position = error.source_position().unwrap();
-    assert_eq!(position.source(), "[null]");
-    assert_eq!(position.raw(), "null");
+    assert_eq!(position.source(), "[{}]");
+    assert_eq!(position.raw(), "[{}]");
     let invalid = Value::parse([255], Limits::default()).unwrap_err();
     let error = Outcome::not_dispatched(invalid.clone(), true, None)
         .received_2xx_json::<()>()

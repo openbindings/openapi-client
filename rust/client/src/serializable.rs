@@ -7,7 +7,7 @@ use serde::{
     Serialize, Serializer,
     ser::{self, SerializeMap, SerializeSeq},
 };
-use std::{fmt, io, sync::Arc};
+use std::{collections::BTreeSet, fmt, io, sync::Arc};
 
 // serde_json uses this protocol when another dependency enables
 // arbitrary_precision. Its shape and number text are checked, never trusted.
@@ -63,7 +63,7 @@ struct Encoder<'a> {
     form: bool,
     form_metadata: usize,
     form_work: usize,
-    form_names: Vec<String>,
+    form_names: BTreeSet<String>,
 }
 impl<'limits> Encoder<'limits> {
     fn latch(&mut self, error: Error) -> Error {
@@ -295,7 +295,7 @@ pub(crate) fn admit<T: Serialize + ?Sized>(
         form,
         form_metadata: 0,
         form_work: 0,
-        form_names: vec![],
+        form_names: BTreeSet::new(),
     };
     encoder.child(value).map_err(|error| {
         // Release the encoder's alias before recovering the owned diagnostic.
@@ -351,18 +351,7 @@ impl Compound<'_, '_> {
         let form = self.encoder.form && self.encoder.depth == 1;
         if form {
             let limits = self.encoder.limits;
-            if self.count >= limits.form_fields {
-                return Err(self.encoder.limit(
-                    LimitKind::FormFields,
-                    limits.form_fields,
-                    self.count.saturating_add(1),
-                ));
-            }
-            let work = self
-                .encoder
-                .form_work
-                .saturating_add(self.count)
-                .saturating_add(1);
+            let work = self.encoder.form_work.saturating_add(1);
             if work > limits.form_work {
                 return Err(self
                     .encoder
@@ -392,30 +381,21 @@ impl Compound<'_, '_> {
                 ));
             }
             self.encoder.form_metadata = actual;
-            for index in 0..self.encoder.form_names.len() {
-                self.encoder.guard()?;
-                if self.encoder.form_names[index] == name {
-                    let error = Diagnostic::new(Code::InvalidSelection).reasoned(
-                        DiagnosticReason::Form(crate::form::FormReason::DuplicateField),
-                    );
-                    let error = if name.len() > self.encoder.limits.document_bytes.min(4096) {
-                        error.omit_context()
-                    } else {
-                        error.contextual(crate::diagnostics::DiagnosticContext::FormField {
-                            index: self.count,
-                            name,
-                            item: None,
-                        })
-                    };
-                    return Err(self.encoder.latch(Error::new(error)));
-                }
+            if !self.encoder.form_names.insert(name.clone()) {
+                let error = Diagnostic::new(Code::InvalidSelection).reasoned(
+                    DiagnosticReason::Form(crate::form::FormReason::DuplicateField),
+                );
+                let error = if name.len() > self.encoder.limits.document_bytes.min(4096) {
+                    error.omit_context()
+                } else {
+                    error.contextual(crate::diagnostics::DiagnosticContext::FormField {
+                        index: self.count,
+                        name,
+                        item: None,
+                    })
+                };
+                return Err(self.encoder.latch(Error::new(error)));
             }
-            self.encoder.guard()?;
-            crate::form::reserve_admitted(
-                &mut self.encoder.form_names,
-                self.encoder.limits.form_fields,
-            );
-            self.encoder.form_names.push(name);
         }
         self.encoder.write(b":")?;
         self.pending = true;

@@ -478,19 +478,21 @@ pub mod advanced {
                 let admission = dispatch.response_admission();
                 let mut request = request;
                 let body = dispatch.body();
-                // Hyper omits the length for empty bodies and for absent content.
-                let zero_length = match body {
-                    Some(body) => body.is_empty(),
-                    None => matches!(
-                        *request.method(),
-                        reqwest::Method::POST | reqwest::Method::PUT | reqwest::Method::PATCH
-                    ),
-                };
-                if zero_length {
-                    request.headers_mut().insert(
-                        reqwest::header::CONTENT_LENGTH,
-                        reqwest::header::HeaderValue::from_static("0"),
-                    );
+                // Hyper omits the length for empty bodies and absent content.
+                let length = body.map_or(0, |bytes| bytes.len());
+                if prepared.requires_content_length()
+                    || length == 0
+                        && (body.is_some()
+                            || matches!(
+                                *request.method(),
+                                reqwest::Method::POST
+                                    | reqwest::Method::PUT
+                                    | reqwest::Method::PATCH
+                            ))
+                {
+                    request
+                        .headers_mut()
+                        .insert(reqwest::header::CONTENT_LENGTH, length.into());
                 }
                 if let Some(body) = body {
                     *request.body_mut() = Some(bytes::Bytes::from_owner(body.clone()).into());

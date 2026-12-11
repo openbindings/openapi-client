@@ -8,6 +8,75 @@ use crate::schema_facts::{
     composition::{self, Reading},
 };
 
+pub(crate) fn declares_property(
+    graph: &Graph,
+    media: &MediaDeclaration,
+    name: &str,
+    facts: &mut FactWork<'_>,
+) -> Result<bool, Diagnostic> {
+    let Reading::Nodes(nodes) = composition::read_branches(
+        graph,
+        &crate::form_description::root_selection(media),
+        None,
+        facts,
+        false,
+    )?
+    else {
+        unreachable!()
+    };
+    Ok(nodes.into_iter().any(|node| {
+        graph
+            .value(node)
+            .get("properties")
+            .is_some_and(|properties| properties.get(name).is_some())
+    }))
+}
+
+/// A compiled pattern, and the work charged for each byte of a name it reads. The engine
+/// takes linear time, so a lookaround or a backreference does not compile.
+pub(crate) struct Pattern {
+    regex: regex::Regex,
+    per_byte: usize,
+}
+
+impl Pattern {
+    /// Only compiling tells how large a pattern gets, so the size it may take grows until it
+    /// fits or the form's work is spent. `None` when it is no pattern this engine evaluates.
+    fn compile(
+        pattern: &str,
+        declaration: &Value,
+        facts: &mut FactWork<'_>,
+    ) -> Result<Option<Self>, Diagnostic> {
+        // Translating takes quadratic time, and folding the case of a class walks all of it.
+        let folds = pattern.split("(?").skip(1).any(|group| {
+            let flags = group.split([':', ')']).next();
+            flags.is_some_and(|flags| flags.contains('i'))
+        });
+        let price = pattern.len() / 2 + if folds { 1500 } else { 0 };
+        let parsing = pattern.len().saturating_mul(price).saturating_add(1000);
+        let mut size: usize = 1 << 12;
+        loop {
+            facts.charge(parsing.saturating_add(size / 128), declaration)?;
+            let Ok(translated) = jsonschema_regex::to_rust_regex(pattern) else {
+                return Ok(None);
+            };
+            match regex::RegexBuilder::new(&translated)
+                .size_limit(size)
+                .build()
+            {
+                Ok(regex) => {
+                    return Ok(Some(Self {
+                        regex,
+                        per_byte: (size >> 13).max(1),
+                    }));
+                }
+                Err(regex::Error::CompiledTooBig(_)) => size = size.saturating_mul(4),
+                Err(_) => return Ok(None),
+            }
+        }
+    }
+}
+
 struct Candidate {
     property: SchemaSelection,
     nodes: Vec<NodeKey>,
@@ -23,73 +92,86 @@ pub(crate) fn property(
     encoding: Option<&Value>,
     input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
 ) -> Result<SchemaSelection, Diagnostic> {
-    if input.is_some_and(|(field, _)| field.named_properties)
-        && graph
-            .contexts
-            .get(&key(source))
-            .is_some_and(|ctx| ctx.edition == Edition::OpenApi32)
-    {
-        let Reading::Nodes(nodes) = composition::read_branches(graph, roots, None, facts, false)?
-        else {
-            unreachable!()
-        };
-        let mut properties = Vec::new();
-        for node in nodes {
-            let schema = graph.value(node);
-            let property = schema.get("properties").and_then(|p| p.get(name));
-            let mut matched = false;
-            if let Some(patterns) = schema.get("patternProperties") {
-                for (pattern, declaration) in patterns
-                    .members()
-                    .ok_or_else(|| patterns.error(Code::InvalidDeclaration))?
-                {
-                    facts.charge(pattern.len().saturating_add(name.len()), &declaration)?;
-                    let regex = jsonschema_regex::to_rust_regex(pattern)
-                        .map_err(|_| patterns.error(Code::InvalidDeclaration))?;
-                    let regex = fancy_regex::RegexBuilder::new(&regex)
-                        .backtrack_limit(facts.limits.schema_fact_work)
-                        .delegate_size_limit(facts.limits.document_bytes)
-                        .build()
-                        .map_err(|_| patterns.error(Code::UnsupportedSchema))?;
-                    if regex
-                        .is_match(name)
-                        .map_err(|_| patterns.error(Code::UnsupportedSchema))?
-                    {
-                        matched = true;
-                        if declaration.members().is_some_and(|m| m.len() > 0) {
-                            return Err(located(
-                                &declaration,
-                                Code::UnsupportedMedia,
-                                FormReason::DynamicField,
-                            ));
-                        }
+    use crate::schema::SchemaReason;
+    let edition32 = graph
+        .contexts
+        .get(&key(source))
+        .is_some_and(|ctx| ctx.edition == Edition::OpenApi32);
+    if !edition32 || input.is_some_and(|(field, _)| !field.named_properties) {
+        return crate::form_description::selected_property(graph, roots, name, facts, source)
+            .or_else(|error| {
+                if error.reason() == Some(&DiagnosticReason::Schema(SchemaReason::Composition)) {
+                    composed_property(graph, roots, name, facts, source, encoding, input)
+                } else {
+                    Err(error)
+                }
+            });
+    }
+    let Reading::Nodes(nodes) = composition::read_branches(graph, roots, None, facts, false)?
+    else {
+        unreachable!()
+    };
+    let mut properties = Vec::new();
+    for node in nodes {
+        let schema = graph.value(node);
+        let property = schema.get("properties").and_then(|p| p.get(name));
+        let mut matched = false;
+        if let Some(patterns) = schema.get("patternProperties") {
+            for (pattern, declaration) in patterns
+                .members()
+                .ok_or_else(|| patterns.error(Code::InvalidDeclaration))?
+            {
+                let identity = key(&declaration);
+                if !facts.form_patterns.contains_key(&identity) {
+                    let compiled =
+                        Pattern::compile(pattern, &declaration, facts)?.ok_or_else(|| {
+                            let code = if jsonschema_regex::is_valid_ecma_regex(pattern) {
+                                Code::UnsupportedSchema
+                            } else {
+                                Code::InvalidDeclaration
+                            };
+                            patterns
+                                .error(code)
+                                .reasoned(DiagnosticReason::Form(FormReason::PropertyPattern))
+                        })?;
+                    facts.form_patterns.insert(identity, compiled);
+                }
+                let per_byte = facts.form_patterns[&identity].per_byte;
+                let reading = name.len().saturating_add(1).saturating_mul(per_byte);
+                facts.charge(reading, &declaration)?;
+                if facts.form_patterns[&identity].regex.is_match(name) {
+                    matched = true;
+                    if declaration.members().is_some_and(|m| m.len() > 0) {
+                        properties.push(key(&declaration));
                     }
                 }
             }
-            if let Some(property) = property {
-                properties.push(key(&property));
-            } else if !matched
-                && let Some(extra) = schema.get("additionalProperties")
-                && extra.members().is_some_and(|m| m.len() > 0)
-            {
-                return Err(located(
-                    &extra,
-                    Code::UnsupportedMedia,
-                    FormReason::DynamicField,
-                ));
-            }
         }
-        return Ok(SchemaSelection(properties));
+        if let Some(property) = property {
+            properties.push(key(&property));
+        } else if !matched
+            && let Some(extra) = schema.get("additionalProperties")
+            && extra.members().is_some_and(|m| m.len() > 0)
+        {
+            properties.push(key(&extra));
+        }
     }
-    match crate::form_description::selected_property(graph, roots, name, facts, source) {
-        Err(e)
-            if e.reason()
-                == Some(&DiagnosticReason::Schema(
-                    crate::schema::SchemaReason::Composition,
-                )) => {}
-        other => return other,
+    let selection = SchemaSelection(properties);
+    if let Err(error) =
+        crate::form_description::fact(graph, &selection, FactQuery::Types, facts, source)
+    {
+        return Err(
+            if let Some(DiagnosticReason::Schema(
+                SchemaReason::ConflictingFacts | SchemaReason::ProhibitingSchema,
+            )) = error.reason()
+            {
+                error.reasoned(DiagnosticReason::Form(FormReason::TypeIntersection))
+            } else {
+                error
+            },
+        );
     }
-    composed_property(graph, roots, name, facts, source, encoding, input)
+    Ok(selection)
 }
 
 fn composed_property(

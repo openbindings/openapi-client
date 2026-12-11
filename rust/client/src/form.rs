@@ -95,8 +95,10 @@ pub enum FormReason {
     ValueShape,
     /// A styled array item does not produce one pair under the field name.
     ItemPair,
-    /// A matching dynamic property schema could change a named part.
-    DynamicField,
+    /// A form property pattern is invalid, or is one that does not match in linear time.
+    PropertyPattern,
+    /// The applicable schema type constraints have no intersection.
+    TypeIntersection,
 }
 /// Borrowed finite bytes or an existing immutable shared owner. No I/O is performed.
 #[derive(Clone)]
@@ -209,12 +211,13 @@ pub struct FormField<'a> {
     value: FormValue<'a>,
 }
 impl<'a> FormField<'a> {
-    /// Select named property declarations through references and allOf only.
-    /// With OpenAPI 3.2, a nonempty dynamic declaration then prevents serialization.
+    /// In OpenAPI 3.2, use the form schema and the schemas reached through references
+    /// and allOf when selecting the declarations of a named field.
     pub fn named_properties(mut self) -> Self {
         self.named_properties = true;
         self
     }
+
     /// Choose a convention for a value outside the declared style's table.
     pub fn array_format(mut self, format: crate::ArrayFormat) -> Self {
         self.duplicate_format |= self.format.is_some();
@@ -245,9 +248,9 @@ impl<'a> FormField<'a> {
         Self {
             name: name.into(),
             value,
+            named_properties: false,
             format: None,
             duplicate_format: false,
-            named_properties: false,
         }
     }
 }
@@ -280,27 +283,14 @@ pub(crate) struct Admission {
     bytes: usize,
 }
 impl Admission {
-    pub(crate) fn field_name(
-        &mut self,
-        name: &str,
-        index: usize,
-        limits: &Limits,
-    ) -> Result<(), Diagnostic> {
-        if index >= limits.form_fields {
-            return Err(Diagnostic::limited(
-                LimitKind::FormFields,
-                limits.form_fields,
-                index.saturating_add(1),
-            ));
-        }
+    pub(crate) fn field_name(&mut self, name: &str, limits: &Limits) -> Result<(), Diagnostic> {
         add(&mut self.work, 1, limits.form_work, LimitKind::FormWork)?;
         add(
             &mut self.metadata,
             name.len(),
             limits.form_metadata_bytes,
             LimitKind::FormMetadataBytes,
-        )?;
-        add(&mut self.work, index, limits.form_work, LimitKind::FormWork)
+        )
     }
     pub(crate) fn field(
         &mut self,
@@ -394,8 +384,8 @@ impl<'a> FormField<'a> {
         };
         cancel.check()?;
         Ok(ReadyField {
-            named_properties: self.named_properties,
             format: self.format,
+            named_properties: self.named_properties,
             name: self.name,
             content,
         })
@@ -502,8 +492,8 @@ impl ReadyField<'_> {
         cancel: &Cancellation,
     ) -> Result<ReadyField<'static>, Diagnostic> {
         Ok(ReadyField {
-            named_properties: self.named_properties,
             format: self.format,
+            named_properties: self.named_properties,
             name: owned_text(self.name, cancel)?,
             content: match self.content {
                 ReadyValue::One(p) => ReadyValue::One(p.into_owned(cancel)?),
@@ -555,7 +545,7 @@ pub(crate) fn admit_ready(
     for (index, field) in fields.iter().enumerate() {
         cancel.check()?;
         let result = (|| {
-            budget.field_name(&field.name, index, limits)?;
+            budget.field_name(&field.name, limits)?;
             match &field.content {
                 ReadyValue::One(p) => budget.part(p, false, limits, cancel),
                 ReadyValue::Many(parts) => {
@@ -656,18 +646,33 @@ struct Emission<'a> {
     transfer: Option<String>,
     style: Option<crate::style::Escape>,
 }
-struct Work<'a> {
+pub(crate) struct Work<'a> {
     graph: &'a crate::graph::Graph,
     declarations: crate::prepare::DescriptorWork<'a>,
     limits: &'a Limits,
     cancel: &'a Cancellation,
     visits: usize,
     metadata: usize,
-    headers: usize,
     key_data: usize,
     facts: FactWork<'a>,
 }
-impl Work<'_> {
+impl<'a> Work<'a> {
+    pub(crate) fn new(
+        graph: &'a crate::graph::Graph,
+        limits: &'a Limits,
+        cancel: &'a Cancellation,
+    ) -> Self {
+        Self {
+            graph,
+            limits,
+            cancel,
+            declarations: crate::prepare::DescriptorWork::new(limits),
+            visits: 0,
+            metadata: 0,
+            key_data: 0,
+            facts: FactWork::new(limits, cancel),
+        }
+    }
     fn writer<'s>(&mut self, sink: Sink<'s>) -> Writer<'s, '_> {
         Writer {
             sink,
@@ -729,14 +734,13 @@ fn field_context(error: Diagnostic, index: usize, name: &str, item: Option<usize
 }
 
 pub(crate) fn encode<'a>(
-    graph: &crate::graph::Graph,
     fields: &[ReadyField<'a>],
     media: &MediaDeclaration,
     selected: &str,
     edition: Edition,
-    limits: &Limits,
-    cancel: &Cancellation,
+    work: &mut Work<'_>,
 ) -> Result<(Arc<[u8]>, String), Diagnostic> {
+    let graph = work.graph;
     let parsed = crate::prepare::parse_media(selected, false)?;
     let multipart = parsed.essence == "multipart/form-data";
     if !multipart && parsed.essence != "application/x-www-form-urlencoded" {
@@ -775,17 +779,6 @@ pub(crate) fn encode<'a>(
         FieldDeclarations::Declared(fs) => fs.as_slice(),
         _ => &[],
     };
-    let mut work = Work {
-        graph,
-        declarations: crate::prepare::DescriptorWork::new(limits),
-        limits,
-        cancel,
-        visits: 0,
-        metadata: 0,
-        headers: 0,
-        key_data: 0,
-        facts: FactWork::new(limits, cancel),
-    };
     let mut out = Vec::new();
     for declared in known {
         work.visit()?;
@@ -801,9 +794,7 @@ pub(crate) fn encode<'a>(
             return Err(declared.authored.error(Code::MissingInput));
         }
     }
-    let mut emitted = None;
     for (index, field) in fields.iter().enumerate() {
-        let first = out.len();
         work.visit()?;
         let result = (|| {
             let mut desc = None;
@@ -821,12 +812,15 @@ pub(crate) fn encode<'a>(
             let encoding = desc
                 .and_then(|d| d.encoding.clone())
                 .or_else(|| media.encoding.as_ref().and_then(|e| e.get(&field.name)));
-            let styled = style(encoding.as_ref(), edition, multipart)?.is_some();
-            if field.format.is_some() && !styled {
+            let styled = style(encoding.as_ref(), edition, multipart)?;
+            if field.format.is_some() && styled.is_none() {
                 return Err(media.authored.error(Code::InvalidSelection));
             }
             let selection = if edition != Edition::Swagger20
-                && (!styled || multipart || field.format.is_some())
+                && (styled.is_none()
+                    || multipart
+                    || field.format.is_some()
+                    || edition == Edition::OpenApi32)
             {
                 Some(composition::property(
                     graph,
@@ -841,7 +835,7 @@ pub(crate) fn encode<'a>(
                 None
             };
             if field.format.is_some()
-                && let Some(config) = style(encoding.as_ref(), edition, multipart)?
+                && let Some(config) = styled
                 && crate::array_format::inspect(
                     graph,
                     selection.as_ref().expect("styled selection"),
@@ -854,41 +848,14 @@ pub(crate) fn encode<'a>(
             {
                 return Err(media.authored.error(Code::InvalidSelection));
             }
-            let mut selection = selection;
-            if edition == Edition::OpenApi32
-                && let Some(roots) = selection.as_mut()
-            {
-                for &node in &roots.0 {
-                    let schema = graph.value(node);
-                    if schema
-                        .parent_value()
-                        .and_then(|p| p.get("additionalProperties"))
-                        .is_some_and(|v| crate::graph::key(&v) == node)
-                        && schema.members().is_some_and(|m| m.len() > 0)
-                    {
-                        return Err(crate::schema::schema_error(
-                            &schema,
-                            Code::UnsupportedSchema,
-                            crate::schema::SchemaReason::DynamicPropertyFacts,
-                        ));
-                    }
-                }
-                roots.0.retain(|&node| {
-                    let schema = graph.value(node);
-                    !schema.members().is_some_and(|m| m.len() == 0)
-                        || !schema
-                            .parent_value()
-                            .and_then(|p| p.get("additionalProperties"))
-                            .is_some_and(|v| crate::graph::key(&v) == node)
-                });
-            }
             let source = encoding
                 .as_ref()
                 .or(schema.as_ref())
                 .unwrap_or(&media.authored);
-            let transfer = transfer_header(encoding.as_ref(), multipart, &mut work)?;
+            let transfer = transfer_header(encoding.as_ref(), multipart, work)?;
             let rules = Rules {
                 transfer: transfer.as_ref(),
+                styled,
                 format: field.format,
                 schema: schema.as_ref(),
                 selection: selection.as_ref(),
@@ -898,17 +865,10 @@ pub(crate) fn encode<'a>(
                 multipart,
             };
             match &field.content {
-                ReadyValue::One(part) => plan(&field.name, part, rules, &mut out, &mut work),
+                ReadyValue::One(part) => plan(&field.name, part, rules, &mut out, work),
                 ReadyValue::Many(parts) => {
-                    if edition == Edition::Swagger20 {
-                        return Err(located(
-                            source,
-                            Code::UnsupportedValue,
-                            FormReason::ValueShape,
-                        ));
-                    }
-                    if edition != Edition::OpenApi32
-                        && style(encoding.as_ref(), edition, multipart)?.is_some_and(|s| !s.explode)
+                    if edition == Edition::Swagger20
+                        || edition != Edition::OpenApi32 && styled.is_some_and(|s| !s.explode)
                     {
                         return Err(located(
                             source,
@@ -917,75 +877,30 @@ pub(crate) fn encode<'a>(
                         ));
                     }
                     let item = schema.as_ref().and_then(|s| s.get("items"));
-                    let item_schemas = selection
-                        .as_ref()
-                        .map(|s| {
-                            crate::form_description::form_items(
-                                graph,
-                                s,
-                                &mut work.facts,
-                                source,
-                                edition,
-                            )
-                        })
-                        .transpose()?;
+                    let item_schemas = rules.items(work)?;
                     for (i, part) in parts.iter().enumerate() {
-                        if field.named_properties
-                            && matches!(&part.payload, Payload::Value(v) if v.kind()==ValueKind::Null)
-                        {
-                            continue;
-                        }
-                        let item_selection = item_schemas.as_ref().map(|s| s.at(i));
-                        let first = out.len();
-                        plan_one(
+                        let selection = item_schemas.as_ref().map(|s| s.at(i));
+                        plan_item(
                             &field.name,
                             part,
                             &part.payload,
                             Rules {
                                 schema: item.as_ref(),
-                                selection: item_selection.as_ref(),
+                                selection: selection.as_ref(),
                                 ..rules
                             },
                             &mut out,
-                            &mut work,
+                            work,
                         )
                         .map_err(|e| field_context(e, index, &field.name, Some(i)))?;
-                        if styled
-                            && edition == Edition::OpenApi32
-                            && (out.len() != first + 1 || out[first].name != field.name)
-                        {
-                            return Err(field_context(
-                                located(source, Code::UnsupportedValue, FormReason::ItemPair),
-                                index,
-                                &field.name,
-                                Some(i),
-                            ));
-                        }
                     }
                     Ok(())
                 }
             }
         })();
         result.map_err(|e| field_context(e, index, &field.name, None))?;
-        if edition == Edition::OpenApi32 && fields.len() > 1 {
-            for part in &out[first..] {
-                if emitted
-                    .get_or_insert_with(std::collections::HashMap::new)
-                    .insert(part.name.clone(), index)
-                    .is_some_and(|other| other != index)
-                {
-                    return Err(field_context(
-                        Diagnostic::new(Code::InvalidSelection)
-                            .reasoned(DiagnosticReason::DuplicateParameter),
-                        index,
-                        &field.name,
-                        None,
-                    ));
-                }
-            }
-        }
     }
-    finish(out, selected, multipart, &mut work)
+    finish(out, selected, multipart, work)
 }
 /// Check the style, explode and allowReserved fields of a named Encoding Object.
 pub fn check_encoding_style(
@@ -1053,10 +968,29 @@ struct Rules<'s> {
     format: Option<crate::ArrayFormat>,
     schema: Option<&'s Value>,
     selection: Option<&'s SchemaSelection>,
+    styled: Option<crate::style::Config>,
     encoding: Option<&'s Value>,
     source: &'s Value,
     edition: Edition,
     multipart: bool,
+}
+impl Rules<'_> {
+    fn items(
+        self,
+        work: &mut Work<'_>,
+    ) -> Result<Option<crate::form_description::ItemSchemas>, Diagnostic> {
+        self.selection
+            .map(|s| {
+                crate::form_description::form_items(
+                    work.graph,
+                    s,
+                    &mut work.facts,
+                    self.source,
+                    self.edition,
+                )
+            })
+            .transpose()
+    }
 }
 fn plan<'a>(
     name: &str,
@@ -1068,14 +1002,13 @@ fn plan<'a>(
     let Rules {
         schema,
         selection,
-        encoding,
+        styled,
         source,
         edition,
         multipart,
         ..
     } = rules;
     work.visit()?;
-    let styled = style(encoding, edition, multipart)?;
     validate_part(part, schema, edition)?;
     if styled.is_some() && part.media.is_some() {
         return Err(located(
@@ -1129,58 +1062,35 @@ fn plan<'a>(
         if value.kind() == ValueKind::Array {
             let item = schema.and_then(|s| s.get("items"));
             let item_schemas = if styled.is_none() || multipart {
-                selection
-                    .map(|s| {
-                        crate::form_description::form_items(
-                            work.graph,
-                            s,
-                            &mut work.facts,
-                            source,
-                            edition,
-                        )
-                    })
-                    .transpose()?
+                rules.items(work)?
             } else {
                 None
             };
-            let legacy = if edition == Edition::Swagger20 {
-                let schema = schema.unwrap();
-                if schema
-                    .get("type")
-                    .is_none_or(|v| v.as_str() != Some("array"))
-                    || item.is_none()
-                {
+            let separator = if edition == Edition::Swagger20 {
+                let schema = schema.expect("declared Swagger form field");
+                let Some(item) = item.as_ref().filter(|_| {
+                    schema
+                        .get("type")
+                        .is_some_and(|v| v.as_str() == Some("array"))
+                }) else {
                     return Err(schema.error(Code::InvalidDeclaration));
+                };
+                if item.get("type").is_some_and(|v| v.as_str() == Some("file")) {
+                    return Err(item.error(Code::InvalidDeclaration));
                 }
-                if item
-                    .as_ref()
-                    .and_then(|s| s.get("type"))
-                    .is_some_and(|v| v.as_str() == Some("file"))
-                {
-                    return Err(item.as_ref().unwrap().error(Code::InvalidDeclaration));
+                let format = str_field(schema, "collectionFormat")?;
+                match format.as_ref().and_then(Value::as_str).unwrap_or("csv") {
+                    "multi" => None,
+                    name => Some(
+                        crate::prepare::collection_delimiter(name)
+                            .ok_or_else(|| schema.error(Code::InvalidDeclaration))?
+                            .as_bytes(),
+                    ),
                 }
-                str_field(schema, "collectionFormat")?
             } else {
                 None
             };
-            let join =
-                match legacy
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .or(if edition == Edition::Swagger20 {
-                        Some("csv")
-                    } else {
-                        None
-                    }) {
-                    Some("csv") => Some(b",".as_slice()),
-                    Some("ssv") => Some(b" ".as_slice()),
-                    Some("tsv") => Some(b"\t".as_slice()),
-                    Some("pipes") => Some(b"|".as_slice()),
-                    Some("multi") => None,
-                    Some(_) => return Err(schema.unwrap().error(Code::InvalidDeclaration)),
-                    None => None,
-                };
-            if let Some(separator) = join {
+            if let Some(separator) = separator {
                 if part.media.is_some() {
                     return Err(located(
                         source,
@@ -1211,16 +1121,14 @@ fn plan<'a>(
             } else {
                 for (index, value) in value.elements().unwrap().enumerate() {
                     work.visit()?;
-                    let first = out.len();
-                    let item_selection = item_schemas.as_ref().map(|s| s.at(index));
-                    let payload = Payload::Value(value);
-                    plan_one(
+                    let selection = item_schemas.as_ref().map(|s| s.at(index));
+                    plan_item(
                         name,
                         part,
-                        &payload,
+                        &Payload::Value(value),
                         Rules {
                             schema: item.as_ref(),
-                            selection: item_selection.as_ref(),
+                            selection: selection.as_ref(),
                             ..rules
                         },
                         out,
@@ -1239,16 +1147,6 @@ fn plan<'a>(
                             error
                         }
                     })?;
-                    if styled.is_some()
-                        && edition == Edition::OpenApi32
-                        && (out.len() != first + 1 || out[first].name != name)
-                    {
-                        return Err(located(
-                            source,
-                            Code::UnsupportedValue,
-                            FormReason::ItemPair,
-                        ));
-                    }
                 }
             }
             return Ok(());
@@ -1256,6 +1154,44 @@ fn plan<'a>(
     }
     plan_one(name, part, &part.payload, rules, out, work)
 }
+fn plan_item<'a>(
+    name: &str,
+    part: &ReadyPart<'_>,
+    payload: &Payload<'a>,
+    rules: Rules<'_>,
+    out: &mut Vec<Emission<'a>>,
+    work: &mut Work<'_>,
+) -> Result<(), Diagnostic> {
+    let edition32 = rules.edition == Edition::OpenApi32;
+    if edition32 && let Payload::Value(value) = payload {
+        if value.kind() == ValueKind::Null
+            && rules.styled.is_some_and(crate::array_format::keeps_nulls)
+        {
+            return Err(value
+                .error(Code::UnsupportedValue)
+                .reasoned(DiagnosticReason::UnsupportedStyleValue));
+        }
+        if rules
+            .styled
+            .map_or(value.kind() == ValueKind::Null, |config| {
+                crate::array_format::undefined(value, config)
+            })
+        {
+            return Ok(());
+        }
+    }
+    let first = out.len();
+    plan_one(name, part, payload, rules, out, work)?;
+    if edition32 && rules.styled.is_some() && (out.len() != first + 1 || out[first].name != name) {
+        return Err(located(
+            rules.source,
+            Code::UnsupportedValue,
+            FormReason::ItemPair,
+        ));
+    }
+    Ok(())
+}
+
 fn plan_style<'a>(
     name: &str,
     part: &ReadyPart<'_>,
@@ -1476,14 +1412,13 @@ fn plan_one<'a>(
     let Rules {
         schema,
         selection,
-        encoding,
+        styled,
         source,
         edition,
         multipart,
         ..
     } = rules;
     work.visit()?;
-    let styled = style(encoding, edition, multipart)?;
     validate_part(part, schema, edition)?;
     let mut coding = None;
     if let Some(selection) = selection {
@@ -1521,16 +1456,16 @@ fn plan_one<'a>(
     {
         return Ok(());
     }
+    if styled.is_some() && part.media.is_some() {
+        return Err(located(
+            source,
+            Code::InvalidSelection,
+            FormReason::PartMediaMismatch,
+        ));
+    }
     if coding.is_none()
         && let (Some(config), Payload::Value(value)) = (styled, payload)
     {
-        if part.media.is_some() {
-            return Err(located(
-                source,
-                Code::InvalidSelection,
-                FormReason::PartMediaMismatch,
-            ));
-        }
         return plan_style(name, part, value, config, rules, out, work);
     }
     let content_type = if styled.is_some() {
@@ -1546,13 +1481,6 @@ fn plan_one<'a>(
     } else {
         return Ok(());
     };
-    if styled.is_some() && part.media.is_some() {
-        return Err(located(
-            source,
-            Code::InvalidSelection,
-            FormReason::PartMediaMismatch,
-        ));
-    }
     // A style serializes values; OAS gives a file no style serialization.
     if multipart && styled.is_some() && part.filename.is_some() {
         return Err(located(
@@ -1672,12 +1600,6 @@ fn plan_one<'a>(
         emission.filename = Some(work.text("blob")?);
     }
     if transfer.is_some() {
-        add(
-            &mut work.headers,
-            1,
-            work.limits.headers,
-            LimitKind::HeaderCount,
-        )?;
         emission.transfer = transfer;
     }
     if let Some(config) = styled {
@@ -1893,12 +1815,6 @@ fn emit_named<'a>(
                 return Err(refusal(Code::InvalidHeader, FormReason::InvalidMetadata));
             }
         }
-        add(
-            &mut work.headers,
-            1 + usize::from(media.is_some()),
-            work.limits.headers,
-            LimitKind::HeaderCount,
-        )?;
     }
     reserve_admitted(out, work.limits.form_parts);
     out.push(Emission {
@@ -2305,7 +2221,6 @@ mod tests {
                 cancel: &cancel,
                 visits: 0,
                 metadata: 0,
-                headers: 0,
                 key_data: 0,
                 facts: FactWork::new(&limits, &cancel),
             };
@@ -2402,7 +2317,6 @@ mod tests {
             cancel: &cancel,
             visits: 0,
             metadata: 0,
-            headers: 0,
             key_data: 0,
             facts: FactWork::new(&limits, &cancel),
         };

@@ -314,7 +314,7 @@ fn field_iterator_stops_at_first_refusal_and_does_not_convert_later_data() {
         json!({"x":{"type":"string"}}),
         json!({}),
         Limits {
-            form_fields: 1,
+            form_metadata_bytes: 2,
             ..Limits::default()
         },
     );
@@ -331,7 +331,7 @@ fn field_iterator_stops_at_first_refusal_and_does_not_convert_later_data() {
         .prepare()
         .unwrap_err();
     assert_eq!(visits.get(), 2);
-    assert_eq!(limit_kind(&err), LimitKind::FormFields);
+    assert_eq!(limit_kind(&err), LimitKind::FormMetadataBytes);
 }
 #[test]
 fn emitted_metadata_and_complete_wire_are_independently_bounded() {
@@ -1356,31 +1356,88 @@ fn unrelated_alternatives_do_not_multiply_form_choices() {
 fn named_properties_only_read_applicable_dynamic_declarations() {
     let doc = composed_form(
         json!({
-            "allOf":[{"properties":{"fixed":{"type":"string"}},"patternProperties":{"^other":{}}}],
-            "patternProperties":{"^dynamic":{"type":"string"}}
+            "properties":{"fixed":{"type":"object"}},
+            "patternProperties":{"^dynamic":{"type":"object"}},
+            "additionalProperties":{"type":"string","contentEncoding":"base64"}
         }),
-        "application/x-www-form-urlencoded",
+        "multipart/form-data",
         "3.2.1",
     );
-    let op = doc.operation_id("send").unwrap();
-    for name in ["fixed", "other", "free"] {
-        let field = FormField::value(name, &"abc", Limits::default())
+    // The same JSON string becomes JSON text for the exact and pattern entries,
+    // and decoded octets for the additional schema.
+    let fields = ["fixed", "dynamic1", "other"].map(|name| {
+        FormField::value(name, &"YWJj", Limits::default())
             .unwrap()
-            .named_properties();
-        let request = op.request().form_fields([field]).prepare().unwrap();
-        assert_eq!(
-            request.body().unwrap().as_ref(),
-            format!("{name}=abc").as_bytes()
+            .named_properties()
+    });
+    let body = multipart_body(&doc, fields.into());
+    for name in ["fixed", "dynamic1"] {
+        assert!(
+            body.contains(&format!(
+                "name=\"{name}\"\r\nContent-Type: application/json\r\n\r\n\"YWJj\""
+            )),
+            "{body}"
         );
     }
-    let field = FormField::value("dynamic1", &"abc", Limits::default())
-        .unwrap()
-        .named_properties();
-    let error = op.request().form_fields([field]).prepare().unwrap_err();
-    assert_eq!(
-        error.reason(),
-        Some(&DiagnosticReason::Form(FormReason::DynamicField))
+    assert!(body.contains(
+        "name=\"other\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj"
+    ), "{body}");
+}
+
+#[test]
+fn property_patterns_stay_within_the_work_of_one_form() {
+    let prepare_all = |patterns: Vec<String>, names: &[String]| {
+        let entries = patterns
+            .into_iter()
+            .map(|pattern| (pattern, json!({"type":"string"})));
+        let schema = json!({"patternProperties":serde_json::Map::from_iter(entries)});
+        let doc = composed_form(schema, "application/x-www-form-urlencoded", "3.2.1");
+        let fields = names.iter().map(|name| {
+            let field = FormField::value(name, &"x", Limits::default()).unwrap();
+            field.named_properties()
+        });
+        let request = doc.operation_id("send").unwrap().request();
+        request.form_fields(fields).prepare()
+    };
+    let prepare = |patterns| prepare_all(patterns, &["name".to_owned()]);
+    let simple = (0..10).map(|i| format!("^custom_.*{i}$")).collect();
+    let names: Vec<_> = (0..1000)
+        .map(|i| format!("custom_reference_{i:03}"))
+        .collect();
+    prepare_all(simple, &names).unwrap();
+    let wide = |most: usize| format!(r"^[\p{{L}}\p{{N}}_.-]{{1,{most}}}$");
+    // The step limit of a backtracking engine does not stop the second of these.
+    for pattern in [wide(255), r"^(((\b){1000}){1000}){1000}a".to_owned()] {
+        assert_eq!(
+            prepare(vec![pattern]).unwrap().body().unwrap().as_ref(),
+            b"name=x"
+        );
+    }
+    let error = prepare((200..232).map(wide).collect()).unwrap_err();
+    assert!(
+        matches!(
+            error.reason(),
+            Some(DiagnosticReason::Limit {
+                kind: LimitKind::SchemaFactWork,
+                maximum: 500_000,
+                ..
+            })
+        ),
+        "{error:?}"
     );
+    // A lookaround and a backreference take more than linear time.
+    for (pattern, code) in [
+        ("^(?!x-)", Code::UnsupportedSchema),
+        (r"^(a)\1", Code::UnsupportedSchema),
+        ("[", Code::InvalidDeclaration),
+    ] {
+        let error = prepare(vec![pattern.to_owned()]).unwrap_err();
+        assert_eq!(error.code(), code, "{pattern}");
+        assert_eq!(
+            error.reason(),
+            Some(&DiagnosticReason::Form(FormReason::PropertyPattern))
+        );
+    }
 }
 
 #[test]

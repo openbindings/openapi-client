@@ -190,10 +190,36 @@ fn invalid(v: &Value) -> Diagnostic {
     v.error(Code::UnsupportedValue)
         .reasoned(DiagnosticReason::UnsupportedStyleValue)
 }
-pub(crate) fn members(value: &Value) -> Vec<(&str, Value)> {
+/// An array's items without its nulls, which expansion leaves out.
+pub(crate) fn items(value: &Value) -> impl Iterator<Item = Value> {
+    let items = value.elements().unwrap();
+    items.filter(|v| v.kind() != ValueKind::Null)
+}
+/// An object's members in name order, without its nulls unless the style writes them.
+pub(crate) fn members(value: &Value, nulls: bool) -> Vec<(&str, Value)> {
     let mut entries: Vec<_> = value.members().unwrap().collect();
+    entries.retain(|(_, v)| nulls || v.kind() != ValueKind::Null);
     entries.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
     entries
+}
+
+pub(crate) fn keeps_nulls(cfg: Config) -> bool {
+    cfg.style == Style::DeepObject
+        || matches!(cfg.style, Style::PipeDelimited | Style::SpaceDelimited) && cfg.explode
+}
+
+pub(crate) fn undefined(value: &Value, cfg: Config) -> bool {
+    let omitted = |child: &Value| !keeps_nulls(cfg) && child.kind() == ValueKind::Null;
+    match value.kind() {
+        ValueKind::Null => true,
+        ValueKind::Array => value
+            .elements()
+            .is_some_and(|mut items| items.all(|v| omitted(&v))),
+        ValueKind::Object => value
+            .members()
+            .is_some_and(|mut members| members.all(|(_, v)| omitted(&v))),
+        _ => false,
+    }
 }
 
 pub(crate) fn needs_format(v: &Value, cfg: Config) -> bool {
@@ -213,6 +239,9 @@ pub(crate) fn walk(
     limit: usize,
     emit: &mut style::Emit<'_>,
 ) -> Result<(), Diagnostic> {
+    if undefined(v, cfg) {
+        return Ok(());
+    }
     if matches!(cfg.style, Style::PipeDelimited | Style::SpaceDelimited) && !collection(v) {
         return Err(invalid(v));
     }
@@ -299,11 +328,14 @@ pub(crate) fn walk(
         };
         match value.kind() {
             ValueKind::Object => {
-                let members = members(&value);
+                let members = members(&value, true);
                 if members.is_empty() {
                     return Err(invalid(&value));
                 }
                 for (key, child) in members.into_iter().rev() {
+                    if exploded && root && child.kind() == ValueKind::Null {
+                        continue;
+                    }
                     pending.push(Step::Member(
                         path.len(),
                         value.member_name_owner(key).unwrap(),

@@ -132,9 +132,7 @@ pub(crate) fn walk(
         }
     }
     let expanded = matches!(cfg.style, Style::Form | Style::DeepObject) && cfg.explode;
-    if matches!(v.kind(), ValueKind::Array | ValueKind::Object)
-        && (v.elements().is_some_and(|v| v.len() == 0) || v.members().is_some_and(|v| v.len() == 0))
-    {
+    if crate::array_format::undefined(v, cfg) {
         // RFC 6570 §2.3 calls an empty collection undefined, and §3.2.1 leaves it out.
         return Ok(());
     }
@@ -151,7 +149,7 @@ pub(crate) fn walk(
     }
     match v.kind() {
         ValueKind::Array => {
-            for (i, value) in v.elements().unwrap().enumerate() {
+            for (i, value) in crate::array_format::items(v).enumerate() {
                 bytes(&value)?;
                 if let Some(delimiter) = delimiter {
                     check_delimiter(bytes(&value)?, delimiter, cfg.reserved, &value, emit)?;
@@ -168,7 +166,8 @@ pub(crate) fn walk(
             }
         }
         ValueKind::Object => {
-            for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
+            let members = crate::array_format::members(v, cfg.style == Style::DeepObject);
+            for (i, (key, value)) in members.into_iter().enumerate() {
                 bytes(&value)?;
                 if let Some(delimiter) = delimiter {
                     check_delimiter(key.as_bytes(), delimiter, false, &value, emit)?;
@@ -263,7 +262,7 @@ fn walk_path(v: &Value, name: &str, cfg: Config, emit: &mut Emit<'_>) -> Result<
     }
     match v.kind() {
         ValueKind::Array => {
-            for (i, value) in v.elements().unwrap().enumerate() {
+            for (i, value) in crate::array_format::items(v).enumerate() {
                 let data = bytes(&value)?;
                 if !matrix && cfg.explode {
                     check_delimiter(data, b'.', false, &value, emit)?;
@@ -285,7 +284,8 @@ fn walk_path(v: &Value, name: &str, cfg: Config, emit: &mut Emit<'_>) -> Result<
             }
         }
         ValueKind::Object => {
-            for (i, (key, value)) in crate::array_format::members(v).into_iter().enumerate() {
+            let members = crate::array_format::members(v, false);
+            for (i, (key, value)) in members.into_iter().enumerate() {
                 let data = bytes(&value)?;
                 if !matrix && cfg.explode {
                     check_delimiter(key.as_bytes(), b'.', false, &value, emit)?;

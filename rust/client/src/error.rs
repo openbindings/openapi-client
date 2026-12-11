@@ -67,7 +67,6 @@ pub enum LimitKind {
     InputCount,
     InputBytes,
     BodyBytes,
-    FormFields,
     FormParts,
     FormMetadataBytes,
     FormWork,
@@ -292,13 +291,6 @@ pub enum DiagnosticReason {
     UnsupportedReferencePosition,
     /// Multiple caller entries target the same declared parameter.
     DuplicateParameter,
-    /// Two parameter declarations contributed the same query or cookie name.
-    ParameterNameCollision {
-        /// Earlier contributing parameter declaration.
-        first: String,
-        /// Later contributing parameter declaration.
-        second: String,
-    },
     /// Two explicit builder events assigned the same field or key.
     DuplicateAssignment {
         /// Zero-based first assignment event.
@@ -395,6 +387,7 @@ struct Details {
     context_omitted_for_limit: bool,
     need_fact: Option<crate::graph::NeedFact>,
     resource_need: Option<crate::graph::ResourceNeed>,
+    query_form_credential: Option<bool>,
 }
 #[derive(Clone)]
 struct Projection(std::sync::Arc<serde_json::Error>);
@@ -827,6 +820,16 @@ impl Diagnostic {
     }
     pub(crate) fn contextual(mut self, context: DiagnosticContext) -> Self {
         self.details.get_or_insert_with(Default::default).context = Some(context);
+        self
+    }
+    /// For a query-form error, whether the value came from a held credential.
+    pub fn query_form_credential(&self) -> Option<bool> {
+        self.details.as_ref()?.query_form_credential
+    }
+    pub(crate) fn in_query_form(mut self, credential: bool) -> Self {
+        self.details
+            .get_or_insert_with(Default::default)
+            .query_form_credential = Some(credential);
         self
     }
     pub(crate) fn sourced(mut self, source: SourceContext) -> Self {

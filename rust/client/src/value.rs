@@ -93,14 +93,13 @@ pub struct Limits {
     pub reference_steps: usize,
     /// Aggregate effective-descriptor declarations and reference hops, independent of chain depth.
     pub descriptor_work: usize,
-    /// Aggregate schema fact traversal, query, join and result work per session.
+    /// Aggregate schema fact traversal, query, join and result work per session, with the
+    /// compiling and matching of property name patterns.
     pub schema_fact_work: usize,
     /// Active schema fact depth, independent of reference-chain hops and width.
     pub schema_fact_depth: usize,
     /// Maximum finite request body and retained delivered response body bytes.
     pub body_bytes: usize,
-    /// Maximum logical named form fields, independent of reference traversal.
-    pub form_fields: usize,
     /// Maximum emitted form values or multipart parts.
     pub form_parts: usize,
     /// Independent caller-admission and emitted-plan ceilings for copied form metadata.
@@ -109,15 +108,14 @@ pub struct Limits {
     /// Header argument data uses ordinary/exact admission. Fixed framing uses body_bytes.
     pub form_metadata_bytes: usize,
     /// Independent admission/planning work ceilings. Charges structural visits,
-    /// name comparisons, boundary attempts and each at-most-4096-byte wire chunk
+    /// boundary attempts and each at-most-4096-byte wire chunk
     /// in count/scan/write passes. This does not bound caller iterator/Serialize work.
     pub form_work: usize,
     /// Maximum collision-checked multipart boundary candidates.
     pub boundary_attempts: usize,
     /// Maximum prepared request-target bytes.
     pub target_bytes: usize,
-    /// Maximum request/retained response header lines; independently bounds the
-    /// aggregate generated and supplied multipart part header lines.
+    /// Maximum request and retained response header lines.
     pub headers: usize,
     /// Maximum token length inspected by checked numeric conveniences.
     pub number_conversion_chars: usize,
@@ -139,7 +137,6 @@ impl Default for Limits {
             schema_fact_work: 500_000,
             schema_fact_depth: 128,
             body_bytes: 4 * 1024 * 1024,
-            form_fields: 128,
             form_parts: 1024,
             form_metadata_bytes: 65_536,
             form_work: 500_000,
