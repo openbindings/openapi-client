@@ -588,15 +588,7 @@ impl RequestBuilder {
             }
             let Some(field) = fields.next() else { break };
             let result = (|| {
-                if admitted.len() >= self.limits().form_fields {
-                    return Err(Diagnostic::limited(
-                        LimitKind::FormFields,
-                        self.limits().form_fields,
-                        admitted.len().saturating_add(1),
-                    ));
-                }
-                budget.name(&field, self.limits())?;
-                budget.comparisons(admitted.len(), self.limits())?;
+                budget.field_name(&field.name, admitted.len(), self.limits())?;
                 for previous in &admitted {
                     self.cancellation.check()?;
                     if previous.name == field.name {
@@ -605,7 +597,7 @@ impl RequestBuilder {
                         ));
                     }
                 }
-                budget.field_cancel(&field, self.limits(), Some(&self.cancellation))
+                budget.field(&field, self.limits(), &self.cancellation)
             })();
             if let Err(error) = result {
                 let error = self.context(error, &field.name, |name| DiagnosticContext::FormField {

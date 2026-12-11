@@ -1,5 +1,6 @@
 # Unreleased (0.0.0)
 
+- Form fields retain their part metadata through admission and serialization. Field, part and writer limits use the same counters across those stages.
 - Stream a URL-encoded form component with the same escaping rules as request preparation using `form::UrlEncoding`.
 
 - Choose brackets, indices, repeat or comma for a nested query parameter or
