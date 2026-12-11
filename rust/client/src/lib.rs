@@ -82,6 +82,7 @@ pub mod form;
 
 /// Preparation for custom transports using the same public route as the companions.
 pub mod advanced {
+    pub use crate::uri::server_expansion_is_safe;
     /// Consume a checked builder and return its preparation result and selected
     /// cancellation token. Preparation does not serialize caller input again.
     ///

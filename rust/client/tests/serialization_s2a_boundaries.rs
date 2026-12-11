@@ -91,9 +91,9 @@ fn credential_collision_keeps_external_scheme_source_after_parent_drop() {
     for yaml in [false, true] {
         let root=json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/send":{"get":{"operationId":"send","parameters":[{"name":"object","in":"query","schema":{"type":"object"}}]}}},"security":[{"key":[]}],"components":{"securitySchemes":{"key":{"$ref":"security#/components/securitySchemes/External"}}}}).to_string();
         let external = if yaml {
-            "openapi: 3.2.1\npaths: {}\ncomponents:\n  securitySchemes:\n    External:\n      type: apiKey\n      in: query\n      name: token\n".to_owned()
+            "openapi: 3.2.1\npaths: {}\ncomponents:\n  securitySchemes:\n    External:\n      type: apiKey\n      in: header\n      name: x-token\n".to_owned()
         } else {
-            json!({"openapi":"3.2.1","paths":{},"components":{"securitySchemes":{"External":{"type":"apiKey","in":"query","name":"token"}}}}).to_string()
+            json!({"openapi":"3.2.1","paths":{},"components":{"securitySchemes":{"External":{"type":"apiKey","in":"header","name":"x-token"}}}}).to_string()
         };
         let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
         let entry = builder
@@ -112,11 +112,10 @@ fn credential_collision_keeps_external_scheme_source_after_parent_drop() {
         let operation = document.operation_id("send").unwrap();
         let error = operation
             .request()
-            .parameter(
-                ParameterLocation::Query,
-                "object",
-                &json!({"token":"caller-private-value"}),
-            )
+            .header(dynamic_openapi_client::Header::new(
+                "x-token",
+                "caller-private-value",
+            ))
             .credential(
                 "key",
                 Credential::api_key(

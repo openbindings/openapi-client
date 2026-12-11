@@ -95,8 +95,8 @@ pub enum FormReason {
     ValueShape,
     /// A styled array item does not produce one pair under the field name.
     ItemPair,
-    /// A matching dynamic property schema could change a named part.
-    DynamicField,
+    /// A form property pattern could not be evaluated.
+    PropertyPattern,
 }
 /// Borrowed finite bytes or an existing immutable shared owner. No I/O is performed.
 #[derive(Clone)]
@@ -208,13 +208,27 @@ pub struct FormField<'a> {
     pub(crate) name: Cow<'a, str>,
     value: FormValue<'a>,
 }
+impl ReadyField<'_> {
+    pub(crate) fn defined(&self, style: crate::style::Style) -> bool {
+        match &self.content {
+            ReadyValue::One(ReadyPart {
+                payload: Payload::Value(value),
+                ..
+            }) => !crate::array_format::undefined(value, style),
+            ReadyValue::Many(parts) => !parts.is_empty(),
+            _ => true,
+        }
+    }
+}
+
 impl<'a> FormField<'a> {
-    /// Select named property declarations through references and allOf only.
-    /// With OpenAPI 3.2, a nonempty dynamic declaration then prevents serialization.
+    /// In OpenAPI 3.2, use the form schema and the schemas reached through references
+    /// and allOf when selecting the declarations of a named field.
     pub fn named_properties(mut self) -> Self {
         self.named_properties = true;
         self
     }
+
     /// Choose a convention for a value outside the declared style's table.
     pub fn array_format(mut self, format: crate::ArrayFormat) -> Self {
         self.duplicate_format |= self.format.is_some();
@@ -245,9 +259,9 @@ impl<'a> FormField<'a> {
         Self {
             name: name.into(),
             value,
+            named_properties: false,
             format: None,
             duplicate_format: false,
-            named_properties: false,
         }
     }
 }
@@ -280,27 +294,14 @@ pub(crate) struct Admission {
     bytes: usize,
 }
 impl Admission {
-    pub(crate) fn field_name(
-        &mut self,
-        name: &str,
-        index: usize,
-        limits: &Limits,
-    ) -> Result<(), Diagnostic> {
-        if index >= limits.form_fields {
-            return Err(Diagnostic::limited(
-                LimitKind::FormFields,
-                limits.form_fields,
-                index.saturating_add(1),
-            ));
-        }
+    pub(crate) fn field_name(&mut self, name: &str, limits: &Limits) -> Result<(), Diagnostic> {
         add(&mut self.work, 1, limits.form_work, LimitKind::FormWork)?;
         add(
             &mut self.metadata,
             name.len(),
             limits.form_metadata_bytes,
             LimitKind::FormMetadataBytes,
-        )?;
-        add(&mut self.work, index, limits.form_work, LimitKind::FormWork)
+        )
     }
     pub(crate) fn field(
         &mut self,
@@ -394,8 +395,8 @@ impl<'a> FormField<'a> {
         };
         cancel.check()?;
         Ok(ReadyField {
-            named_properties: self.named_properties,
             format: self.format,
+            named_properties: self.named_properties,
             name: self.name,
             content,
         })
@@ -502,8 +503,8 @@ impl ReadyField<'_> {
         cancel: &Cancellation,
     ) -> Result<ReadyField<'static>, Diagnostic> {
         Ok(ReadyField {
-            named_properties: self.named_properties,
             format: self.format,
+            named_properties: self.named_properties,
             name: owned_text(self.name, cancel)?,
             content: match self.content {
                 ReadyValue::One(p) => ReadyValue::One(p.into_owned(cancel)?),
@@ -555,7 +556,7 @@ pub(crate) fn admit_ready(
     for (index, field) in fields.iter().enumerate() {
         cancel.check()?;
         let result = (|| {
-            budget.field_name(&field.name, index, limits)?;
+            budget.field_name(&field.name, limits)?;
             match &field.content {
                 ReadyValue::One(p) => budget.part(p, false, limits, cancel),
                 ReadyValue::Many(parts) => {
@@ -663,7 +664,6 @@ struct Work<'a> {
     cancel: &'a Cancellation,
     visits: usize,
     metadata: usize,
-    headers: usize,
     key_data: usize,
     facts: FactWork<'a>,
 }
@@ -782,7 +782,6 @@ pub(crate) fn encode<'a>(
         cancel,
         visits: 0,
         metadata: 0,
-        headers: 0,
         key_data: 0,
         facts: FactWork::new(limits, cancel),
     };
@@ -801,9 +800,7 @@ pub(crate) fn encode<'a>(
             return Err(declared.authored.error(Code::MissingInput));
         }
     }
-    let mut emitted = None;
     for (index, field) in fields.iter().enumerate() {
-        let first = out.len();
         work.visit()?;
         let result = (|| {
             let mut desc = None;
@@ -826,7 +823,7 @@ pub(crate) fn encode<'a>(
                 return Err(media.authored.error(Code::InvalidSelection));
             }
             let selection = if edition != Edition::Swagger20
-                && (!styled || multipart || field.format.is_some())
+                && (!styled || multipart || field.format.is_some() || edition == Edition::OpenApi32)
             {
                 Some(composition::property(
                     graph,
@@ -853,34 +850,6 @@ pub(crate) fn encode<'a>(
                 .is_empty()
             {
                 return Err(media.authored.error(Code::InvalidSelection));
-            }
-            let mut selection = selection;
-            if edition == Edition::OpenApi32
-                && let Some(roots) = selection.as_mut()
-            {
-                for &node in &roots.0 {
-                    let schema = graph.value(node);
-                    if schema
-                        .parent_value()
-                        .and_then(|p| p.get("additionalProperties"))
-                        .is_some_and(|v| crate::graph::key(&v) == node)
-                        && schema.members().is_some_and(|m| m.len() > 0)
-                    {
-                        return Err(crate::schema::schema_error(
-                            &schema,
-                            Code::UnsupportedSchema,
-                            crate::schema::SchemaReason::DynamicPropertyFacts,
-                        ));
-                    }
-                }
-                roots.0.retain(|&node| {
-                    let schema = graph.value(node);
-                    !schema.members().is_some_and(|m| m.len() == 0)
-                        || !schema
-                            .parent_value()
-                            .and_then(|p| p.get("additionalProperties"))
-                            .is_some_and(|v| crate::graph::key(&v) == node)
-                });
             }
             let source = encoding
                 .as_ref()
@@ -930,7 +899,7 @@ pub(crate) fn encode<'a>(
                         })
                         .transpose()?;
                     for (i, part) in parts.iter().enumerate() {
-                        if field.named_properties
+                        if edition == Edition::OpenApi32
                             && matches!(&part.payload, Payload::Value(v) if v.kind()==ValueKind::Null)
                         {
                             continue;
@@ -967,23 +936,6 @@ pub(crate) fn encode<'a>(
             }
         })();
         result.map_err(|e| field_context(e, index, &field.name, None))?;
-        if edition == Edition::OpenApi32 && fields.len() > 1 {
-            for part in &out[first..] {
-                if emitted
-                    .get_or_insert_with(std::collections::HashMap::new)
-                    .insert(part.name.clone(), index)
-                    .is_some_and(|other| other != index)
-                {
-                    return Err(field_context(
-                        Diagnostic::new(Code::InvalidSelection)
-                            .reasoned(DiagnosticReason::DuplicateParameter),
-                        index,
-                        &field.name,
-                        None,
-                    ));
-                }
-            }
-        }
     }
     finish(out, selected, multipart, &mut work)
 }
@@ -1211,6 +1163,9 @@ fn plan<'a>(
             } else {
                 for (index, value) in value.elements().unwrap().enumerate() {
                     work.visit()?;
+                    if edition == Edition::OpenApi32 && value.kind() == ValueKind::Null {
+                        continue;
+                    }
                     let first = out.len();
                     let item_selection = item_schemas.as_ref().map(|s| s.at(index));
                     let payload = Payload::Value(value);
@@ -1672,12 +1627,6 @@ fn plan_one<'a>(
         emission.filename = Some(work.text("blob")?);
     }
     if transfer.is_some() {
-        add(
-            &mut work.headers,
-            1,
-            work.limits.headers,
-            LimitKind::HeaderCount,
-        )?;
         emission.transfer = transfer;
     }
     if let Some(config) = styled {
@@ -1893,12 +1842,6 @@ fn emit_named<'a>(
                 return Err(refusal(Code::InvalidHeader, FormReason::InvalidMetadata));
             }
         }
-        add(
-            &mut work.headers,
-            1 + usize::from(media.is_some()),
-            work.limits.headers,
-            LimitKind::HeaderCount,
-        )?;
     }
     reserve_admitted(out, work.limits.form_parts);
     out.push(Emission {
@@ -2305,7 +2248,6 @@ mod tests {
                 cancel: &cancel,
                 visits: 0,
                 metadata: 0,
-                headers: 0,
                 key_data: 0,
                 facts: FactWork::new(&limits, &cancel),
             };
@@ -2402,7 +2344,6 @@ mod tests {
             cancel: &cancel,
             visits: 0,
             metadata: 0,
-            headers: 0,
             key_data: 0,
             facts: FactWork::new(&limits, &cancel),
         };

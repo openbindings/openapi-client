@@ -4,7 +4,11 @@ use crate::prepare::{Body, CredentialValue, Input, ParameterInput};
 use crate::transport::PreparedRequest;
 use crate::{Cancellation, Credential, Diagnostic, Header, Limits, Operation, ParameterLocation};
 use serde::Serialize;
-use std::{collections::HashSet, fmt, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt,
+    sync::Arc,
+};
 struct ParameterDraft {
     format: Option<crate::ArrayFormat>,
     location: ParameterLocation,
@@ -580,7 +584,8 @@ impl RequestBuilder {
             return None;
         }
         let mut fields = fields.into_iter();
-        let mut admitted: Vec<crate::form::ReadyField<'static>> = Vec::new();
+        let mut admitted = Vec::new();
+        let mut names = BTreeSet::new();
         let mut budget = crate::form::Admission::default();
         loop {
             if !self.guard() {
@@ -588,14 +593,11 @@ impl RequestBuilder {
             }
             let Some(field) = fields.next() else { break };
             let result = (|| {
-                budget.field_name(&field.name, admitted.len(), self.limits())?;
-                for previous in &admitted {
-                    self.cancellation.check()?;
-                    if previous.name == field.name {
-                        return Err(Diagnostic::new(Code::InvalidSelection).reasoned(
-                            DiagnosticReason::Form(crate::form::FormReason::DuplicateField),
-                        ));
-                    }
+                budget.field_name(&field.name, self.limits())?;
+                if !names.insert(field.name.to_string()) {
+                    return Err(Diagnostic::new(Code::InvalidSelection).reasoned(
+                        DiagnosticReason::Form(crate::form::FormReason::DuplicateField),
+                    ));
                 }
                 budget.field(&field, self.limits(), &self.cancellation)
             })();
@@ -628,10 +630,7 @@ impl RequestBuilder {
                 .lower(&mut |value| value, &self.cancellation)
                 .and_then(|field| field.into_owned(&self.cancellation))
             {
-                Ok(field) => {
-                    crate::form::reserve_admitted(&mut admitted, self.limits().form_fields);
-                    admitted.push(field);
-                }
+                Ok(field) => admitted.push(field),
                 Err(error) => {
                     self.latch(error);
                     return None;

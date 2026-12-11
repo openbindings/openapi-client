@@ -559,6 +559,7 @@ pub struct PreparedRequest {
     pub(crate) headers: Vec<Header>,
     pub(crate) body: Option<Arc<[u8]>>,
     pub(crate) body_kind: &'static str,
+    pub(crate) generated_content_length: bool,
     pub(crate) limits: Limits,
     /// Redirects followed to derive this request; zero when prepared directly.
     pub(crate) redirects: usize,
@@ -2529,9 +2530,9 @@ impl Operation {
         let mut used = HashSet::new();
         let mut parameter_target_bytes = 0usize;
         let mut parameter_header_bytes = 0usize;
-        let mut whole_present = false;
+        let mut whole_form = None;
+        let mut required_length = false;
         let mut placed = Vec::new();
-        let mut emitted_names = FieldIndex::new();
         for (pi, p) in compiled.parameters.iter().enumerate() {
             cancellation.check()?;
             if let Some(media) = p.query_form.as_ref() {
@@ -2539,34 +2540,8 @@ impl Operation {
                     if &p.name != name {
                         return Err(p.node.error(Code::InvalidSelection));
                     }
-                    whole_present = true;
                     crate::form::admit_ready(fields, &limits, cancellation)?;
-                    let mut bounds = limits.clone();
-                    bounds.body_bytes = bounds.body_bytes.min(bounds.target_bytes);
-                    let (wire, _) = crate::form::encode(
-                        &self.store.graph,
-                        fields,
-                        media,
-                        &media.media_type,
-                        Edition::OpenApi32,
-                        &bounds,
-                        cancellation,
-                    )?;
-                    let text =
-                        std::str::from_utf8(&wire).map_err(|_| p.node.error(Code::InvalidQuery))?;
-                    for pair in text.split('&').filter(|s| !s.is_empty()) {
-                        let (key, value) = pair
-                            .split_once('=')
-                            .ok_or_else(|| p.node.error(Code::InvalidQuery))?;
-                        if !compiled.query.is_empty()
-                            && compiled
-                                .fixed_names
-                                .contains(&uri::percent_decode(&key.replace('+', " "))?)
-                        {
-                            return Err(p.node.error(Code::InvalidQuery));
-                        }
-                        query.push((key.to_owned(), value.to_owned()));
-                    }
+                    whole_form = Some((media.as_ref(), fields.as_slice()));
                 } else if p.required {
                     return Err(p.node.error(Code::MissingInput));
                 }
@@ -2580,6 +2555,19 @@ impl Operation {
                     v.location == p.location && same_name(&v.name, &p.name, p.location)
                 })
                 .collect();
+            if self.store.edition != Ok(Edition::Swagger20)
+                && p.required
+                && p.location == ParameterLocation::Header
+                && values.is_empty()
+            {
+                if p.name.eq_ignore_ascii_case("content-length") {
+                    required_length = true;
+                    continue;
+                }
+                if p.name.eq_ignore_ascii_case("accept-encoding") {
+                    continue;
+                }
+            }
             let elected = |n: &str| alternative.as_ref().is_some_and(|a| a.get(n).is_some());
             let key_name = p
                 .api_keys
@@ -2622,8 +2610,9 @@ impl Operation {
             }
             let mut grant = None;
             let fallback;
-            let undefined_value =
-                supplied.is_none_or(|(_, v)| p.content.is_none() && undefined(&v.value));
+            let undefined_value = supplied.is_none_or(|(_, v)| {
+                p.content.is_none() && crate::array_format::undefined(&v.value, p.config().style)
+            });
             let (index, value) = if undefined_value
                 && let Some(key) = key_name
                 && (p.required || elected(key))
@@ -2695,7 +2684,8 @@ impl Operation {
             // 2.0 parameters do not expand by RFC 6570.
             if p.content.is_none()
                 && self.store.edition != Ok(Edition::Swagger20)
-                && undefined(&value.value)
+                && grant.is_none()
+                && undefined_value
             {
                 if p.required {
                     return Err(p
@@ -2774,37 +2764,14 @@ impl Operation {
                     p.location,
                     ParameterLocation::Query | ParameterLocation::Path
                 );
-            let query_field = p.location == ParameterLocation::Query;
-            let distinct = self.store.edition == Ok(Edition::OpenApi32)
-                && compiled.parameters.len() > 1
-                && (query_field || p.location == ParameterLocation::Cookie);
-            if distinct || query_field && !compiled.fixed_names.is_empty() {
+            if p.location == ParameterLocation::Query && !compiled.fixed_names.is_empty() {
                 for (name, _) in &scalar.pairs {
-                    let name = if query_field {
-                        uri::percent_decode(&name.replace('+', " "))?
-                    } else {
-                        name.clone()
-                    };
-                    let reason = if query_field && compiled.fixed_names.contains(&name) {
-                        Some(DiagnosticReason::DuplicateParameter)
-                    } else if distinct
-                        && let Some(previous) = emitted_names.insert((p.location, name), pi)
-                        && previous != pi
-                    {
-                        Some(DiagnosticReason::ParameterNameCollision {
-                            first: compiled.parameters[previous].name.clone(),
-                            second: p.name.clone(),
-                        })
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = reason {
-                        let code = if query_field {
-                            Code::InvalidQuery
-                        } else {
-                            Code::InvalidHeader
-                        };
-                        return Err(p.node.error(code).reasoned(reason));
+                    let name = uri::percent_decode(&name.replace('+', " "))?;
+                    if compiled.fixed_names.contains(&name) {
+                        return Err(p
+                            .node
+                            .error(Code::InvalidQuery)
+                            .reasoned(DiagnosticReason::DuplicateParameter));
                     }
                 }
             }
@@ -2894,7 +2861,7 @@ impl Operation {
             prefix.append(&mut query);
             query = prefix;
         }
-        if input.whole_query.is_some() && !whole_present {
+        if input.whole_query.is_some() && whole_form.is_none() {
             return Err(Diagnostic::new(Code::InvalidSelection)
                 .reasoned(DiagnosticReason::UnknownParameter));
         }
@@ -3009,10 +2976,9 @@ impl Operation {
             input,
             SecurityFields {
                 shared: &shared,
-                whole_query: compiled
-                    .parameters
-                    .iter()
-                    .any(|p| p.location == ParameterLocation::QueryString),
+                fixed_query_names: &compiled.fixed_names,
+                whole_form,
+                cancellation,
                 headers: &mut headers,
                 query: &mut query,
                 cookies: &mut cookies,
@@ -3069,12 +3035,20 @@ impl Operation {
             }
             headers.push(Header::new("Content-Type", media.as_bytes()));
         }
+        let generated_content_length = required_length
+            && !headers
+                .iter()
+                .any(|h| h.name().eq_ignore_ascii_case("content-length"));
+        if generated_content_length {
+            let length = body.as_ref().map_or(0, |bytes| bytes.len()).to_string();
+            headers.push(Header::new("Content-Length", length.as_bytes()));
+        }
         if trace && (!applied.is_empty() || headers.iter().any(Header::carries_credentials)) {
             return Err(
                 Diagnostic::new(Code::InvalidHeader).contextual(DiagnosticContext::PreparedRequest)
             );
         }
-        if !query.is_empty() || whole_present {
+        if !query.is_empty() || whole_form.is_some() {
             let size = pair_bytes(&query, 1, cancellation)?;
             let target_size = target.len().saturating_add(1).saturating_add(size);
             if target_size > limits.target_bytes {
@@ -3133,6 +3107,7 @@ impl Operation {
             headers,
             body,
             body_kind,
+            generated_content_length,
             limits,
             redirects: 0,
             applied: applied.into(),
@@ -3177,14 +3152,6 @@ fn append_pairs(
 
 /// Whether RFC 6570 §2.3 calls this value undefined: null, an empty list or an empty
 /// associative array.
-fn undefined(value: &Value) -> bool {
-    match value.kind() {
-        ValueKind::Null => true,
-        ValueKind::Array => value.elements().is_some_and(|e| e.len() == 0),
-        ValueKind::Object => value.members().is_some_and(|m| m.len() == 0),
-        _ => false,
-    }
-}
 fn parameter_context(index: usize, value: &ParameterInput) -> DiagnosticContext {
     DiagnosticContext::Parameter {
         index,
@@ -3283,7 +3250,8 @@ fn choose_server(
         return uri::server_target("/", base);
     }
     let expand = |server: &Value| -> Result<String, Diagnostic> {
-        let mut s = required_string(server, "url")?;
+        let template = required_string(server, "url")?;
+        let mut s = template.clone();
         let mut touched = HashSet::new();
         let vars = server.get("variables");
         while let Some(begin) = s.find('{') {
@@ -3354,6 +3322,9 @@ fn choose_server(
         }
         if s.contains('}') {
             return Err(server.error(Code::InvalidSelection));
+        }
+        if !touched.is_empty() && !uri::server_expansion_is_safe(&template, &s) {
+            return Err(server.error(Code::InvalidDestination));
         }
         uri::server_target(&s, base).map_err(|mut e| {
             e = server.locate(e);
@@ -4081,7 +4052,9 @@ fn held_credential<'a>(
 }
 struct SecurityFields<'a> {
     shared: &'a FieldIndex,
-    whole_query: bool,
+    fixed_query_names: &'a HashSet<String>,
+    whole_form: Option<(&'a MediaDeclaration, &'a [crate::form::ReadyField<'static>])>,
+    cancellation: &'a crate::Cancellation,
     headers: &'a mut Vec<Header>,
     query: &'a mut Vec<(String, String)>,
     cookies: &'a mut Vec<(String, String)>,
@@ -4122,35 +4095,42 @@ fn apply_security(
 ) -> Result<Vec<AppliedCredential>, Diagnostic> {
     let SecurityFields {
         shared,
-        whole_query,
+        fixed_query_names,
+        whole_form,
+        cancellation,
         headers,
         query,
         cookies,
     } = fields;
-    let Some(choice) = choice else {
-        return Ok(vec![]);
-    };
+    if choice.is_none() && whole_form.is_none() {
+        return Ok(Vec::new());
+    }
     let entries = choice
-        .members()
-        .ok_or_else(|| choice.error(Code::InvalidDeclaration))?;
-    if entries.len() > limits.reference_steps {
-        return Err(choice.locate(Diagnostic::limited(
+        .map(|choice| {
+            choice
+                .members()
+                .ok_or_else(|| choice.error(Code::InvalidDeclaration))
+        })
+        .transpose()?;
+    let count = entries.as_ref().map_or(0, ExactSizeIterator::len);
+    if count > limits.reference_steps {
+        return Err(choice.unwrap().locate(Diagnostic::limited(
             LimitKind::InputCount,
             limits.reference_steps,
-            entries.len(),
+            count,
         )));
     }
-    if entries.len() > limits.descriptor_work {
-        return Err(choice.locate(Diagnostic::limited(
+    if count > limits.descriptor_work {
+        return Err(choice.unwrap().locate(Diagnostic::limited(
             LimitKind::DescriptorWork,
             limits.descriptor_work,
-            entries.len(),
+            count,
         )));
     }
     // A Security Requirement Object is a map, so its member order carries no
     // meaning. Apply schemes in ascending name order; the request then does not
     // depend on how the document was serialized.
-    let mut entries: Vec<_> = entries.collect();
+    let mut entries: Vec<_> = entries.into_iter().flatten().collect();
     entries.sort_unstable_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
     let mut work = DescriptorWork::new(limits);
     let origin = uri::origin(target)?;
@@ -4204,9 +4184,37 @@ fn apply_security(
         }
         group.4.push(scheme_name);
     }
+    let mut supplied_form = whole_form.map(|(_, fields)| std::borrow::Cow::Borrowed(fields));
+    let mut form_credentials = Vec::new();
+    let form_start = query.len();
     for (scheme, location, name, mechanism, aliases) in groups {
         if mechanism == "key" && shared.contains_key(&field_identity(location, &name)) {
             continue;
+        }
+        let declared_form_member = if let Some((media, _)) = whole_form
+            && location == ParameterLocation::Query
+            && !fixed_query_names.contains(&name)
+        {
+            crate::form::composition::declares_property(
+                graph,
+                media,
+                &name,
+                &mut crate::schema_facts::FactWork::new(limits, cancellation),
+            )?
+        } else {
+            false
+        };
+        if declared_form_member && let Some((media, fields)) = whole_form {
+            let encoding = media.encoding.as_ref().and_then(|e| e.get(&name));
+            let style = crate::form::style(encoding.as_ref(), Edition::OpenApi32, false)?
+                .map_or(crate::style::Style::Form, |s| s.style);
+            if fields
+                .iter()
+                .any(|field| field.name == name && field.defined(style))
+            {
+                form_credentials.push((name, aliases[0].to_owned(), vec![origin.clone()]));
+                continue;
+            }
         }
         let (scheme_name, credential, origins) =
             held_credential(&mut aliases.iter().copied(), &origin, input, &scheme)?.ok_or_else(
@@ -4274,22 +4282,27 @@ fn apply_security(
                 Carrier::Header(name)
             }
             ParameterLocation::Query => {
-                if whole_query {
-                    return Err(scheme.error(Code::CredentialCollision));
-                }
                 if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
                     return Err(scheme.error(Code::InvalidQuery));
                 }
-                // Compare decoded names: a content parameter's name is form-urlencoded
-                // (a space is `+`) and a style parameter's keeps its RFC 3986 spelling,
-                // so one name has more than one spelling in the target.
-                if query.iter().any(|(n, _)| {
-                    uri::percent_decode(&n.replace('+', " ")).is_ok_and(|n| n == name)
-                }) {
+                if fixed_query_names.contains(&name) {
                     return Err(scheme.error(Code::CredentialCollision));
                 }
                 if !name.bytes().all(token) {
                     return Err(scheme.error(Code::InvalidQuery));
+                }
+                if declared_form_member {
+                    let exact =
+                        crate::serializable::admit(&value, limits.clone(), cancellation, false)?;
+                    let fields = supplied_form.as_mut().expect("supplied form").to_mut();
+                    fields.retain(|field| field.name != name);
+                    fields.push(
+                        crate::form::FormField::exact(name.clone(), exact)
+                            .named_properties()
+                            .lower(&mut |value| value, cancellation)?,
+                    );
+                    form_credentials.push((name, scheme_name.to_owned(), origins));
+                    continue;
                 }
                 query.push((uri::encode(&name), uri::encode(&value)));
                 Carrier::Query {
@@ -4302,9 +4315,6 @@ fn apply_security(
                 if !cookie_name(&name) || !cookie_value(value.as_bytes()) {
                     return Err(scheme.error(Code::InvalidHeader));
                 }
-                if cookies.iter().any(|(n, _)| n == &name) {
-                    return Err(scheme.error(Code::CredentialCollision));
-                }
                 cookies.push((name, value));
                 Carrier::Cookie
             }
@@ -4316,12 +4326,61 @@ fn apply_security(
             origins,
         });
     }
+    if let Some((media, _)) = whole_form {
+        let mut fields = supplied_form.expect("supplied form");
+        if let std::borrow::Cow::Owned(fields) = &mut fields {
+            fields.sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
+        }
+        let mut bounds = limits.clone();
+        bounds.body_bytes = bounds.body_bytes.min(bounds.target_bytes);
+        let (wire, _) = crate::form::encode(
+            graph,
+            &fields,
+            media,
+            &media.media_type,
+            Edition::OpenApi32,
+            &bounds,
+            cancellation,
+        )?;
+        let text =
+            std::str::from_utf8(&wire).map_err(|_| media.authored.error(Code::InvalidQuery))?;
+        let pairs = text
+            .split('&')
+            .filter(|s| !s.is_empty())
+            .map(|pair| {
+                let (name, value) = pair
+                    .split_once('=')
+                    .ok_or_else(|| media.authored.error(Code::InvalidQuery))?;
+                if decode_query(name).is_some_and(|name| fixed_query_names.contains(&name)) {
+                    return Err(media.authored.error(Code::InvalidQuery));
+                }
+                Ok((name.to_owned(), value.to_owned()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (name, scheme, origins) in form_credentials {
+            let fields = pairs
+                .iter()
+                .filter(|(field, _)| decode_query(field).as_deref() == Some(&name))
+                .cloned()
+                .collect();
+            applied.push(AppliedCredential {
+                scheme,
+                origins,
+                carrier: Carrier::Query { pairs: fields },
+            });
+        }
+        query.splice(form_start..form_start, pairs);
+    }
     Ok(applied)
 }
 impl PreparedRequest {
     /// Selected HTTP method.
     pub fn method(&self) -> Method {
         self.method.clone()
+    }
+    /// Whether preparation generated a Content-Length field from the finite body.
+    pub fn has_generated_content_length(&self) -> bool {
+        self.generated_content_length
     }
     /// Exact resolved transport target. May contain query credentials; do not log indiscriminately.
     pub fn target(&self) -> &str {

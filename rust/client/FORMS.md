@@ -129,9 +129,9 @@ headers, CRLF and percent expansion, not merely payload bytes.
 
 ## Resource ownership and refusal order
 
-Defaults are 128 logical fields, 1024 emitted values/parts, 65536 metadata bytes,
-500000 work units and 16 boundary attempts. Existing `headers` independently caps
-aggregate emitted part-header lines; `body_bytes` caps the complete encoded output.
+Defaults are 1024 emitted values or parts, 65536 metadata bytes, 500000 work
+units and 16 boundary attempts. The part limit bounds generated part-header
+lines. `body_bytes` caps the complete encoded output.
 Configure these through document `Limits`; there is no order-dependent per-call
 limits setter in this tranche.
 
@@ -143,14 +143,13 @@ repetition; generated fixed header syntax and delimiters use final body bytes.
 These ceilings do not claim to be a total-process memory cap.
 
 Work is independently capped during admission and preparation. Admission charges
-fields, supplied Parts and a conservative upper bound of prior-name
-comparisons. Planning charges declaration comparisons, property/item/header/media
+fields and supplied Parts. An ordered set detects repeated names. Planning charges declaration comparisons, property/item/header/media
 visits, stored joined pieces, boundary attempts and at-most-4096-byte chunks of
 count/scan/write passes. Temporary media-list parsing is metadata-size bounded
 before parser allocation. Joined key copies have aggregate body-byte admission.
 Caller iterator, Into and arbitrary Serialize execution are outside these caps.
 
-Field-count/name admission precede duplicate matching; value/Part admission follows.
+Name admission precedes duplicate matching, followed by value or part admission.
 The first refusal stops iteration, drops drafts and ignores later setter work.
 Set cancellation before setters to suppress ordinary serialization callbacks.
 Preparation performs no user serialization and observes cancellation at encoding

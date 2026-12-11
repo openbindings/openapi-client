@@ -346,7 +346,7 @@ fn limit_diagnostics_keep_the_configured_maximum() {
 }
 
 #[test]
-fn distinct_cookie_parameters_cannot_emit_the_same_name_in_32() {
+fn distinct_cookie_parameters_can_emit_the_same_name_in_32() {
     use dynamic_openapi_client::ParameterLocation::Cookie;
     let doc = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/":{"get":{"parameters":[
         {"name":"pairs","in":"cookie","style":"cookie","schema":{"type":"object"}},
@@ -357,12 +357,17 @@ fn distinct_cookie_parameters_cannot_emit_the_same_name_in_32() {
         .operations()
         .next()
         .unwrap();
+    let request = op
+        .request()
+        .parameter(Cookie, "pairs", &json!({"a":"one"}))
+        .parameter(Cookie, "a", &"two")
+        .prepare()
+        .unwrap();
     assert!(
-        op.request()
-            .parameter(Cookie, "pairs", &json!({"a":"one"}))
-            .parameter(Cookie, "a", &"two")
-            .prepare()
-            .is_err()
+        request
+            .headers()
+            .iter()
+            .any(|h| h.name().eq_ignore_ascii_case("cookie") && h.value() == b"a=one; a=two")
     );
 }
 

@@ -8,6 +8,30 @@ use crate::schema_facts::{
     composition::{self, Reading},
 };
 
+pub(crate) fn declares_property(
+    graph: &Graph,
+    media: &MediaDeclaration,
+    name: &str,
+    facts: &mut FactWork<'_>,
+) -> Result<bool, Diagnostic> {
+    let Reading::Nodes(nodes) = composition::read_branches(
+        graph,
+        &crate::form_description::root_selection(media),
+        None,
+        facts,
+        false,
+    )?
+    else {
+        unreachable!()
+    };
+    Ok(nodes.into_iter().any(|node| {
+        graph
+            .value(node)
+            .get("properties")
+            .is_some_and(|properties| properties.get(name).is_some())
+    }))
+}
+
 struct Candidate {
     property: SchemaSelection,
     nodes: Vec<NodeKey>,
@@ -23,73 +47,77 @@ pub(crate) fn property(
     encoding: Option<&Value>,
     input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
 ) -> Result<SchemaSelection, Diagnostic> {
-    if input.is_some_and(|(field, _)| field.named_properties)
-        && graph
-            .contexts
-            .get(&key(source))
-            .is_some_and(|ctx| ctx.edition == Edition::OpenApi32)
-    {
-        let Reading::Nodes(nodes) = composition::read_branches(graph, roots, None, facts, false)?
-        else {
-            unreachable!()
-        };
-        let mut properties = Vec::new();
-        for node in nodes {
-            let schema = graph.value(node);
-            let property = schema.get("properties").and_then(|p| p.get(name));
-            let mut matched = false;
-            if let Some(patterns) = schema.get("patternProperties") {
-                for (pattern, declaration) in patterns
-                    .members()
-                    .ok_or_else(|| patterns.error(Code::InvalidDeclaration))?
-                {
-                    facts.charge(pattern.len().saturating_add(name.len()), &declaration)?;
-                    let regex = jsonschema_regex::to_rust_regex(pattern)
-                        .map_err(|_| patterns.error(Code::InvalidDeclaration))?;
-                    let regex = fancy_regex::RegexBuilder::new(&regex)
-                        .backtrack_limit(facts.limits.schema_fact_work)
-                        .delegate_size_limit(facts.limits.document_bytes)
-                        .build()
-                        .map_err(|_| patterns.error(Code::UnsupportedSchema))?;
-                    if regex
-                        .is_match(name)
-                        .map_err(|_| patterns.error(Code::UnsupportedSchema))?
-                    {
-                        matched = true;
-                        if declaration.members().is_some_and(|m| m.len() > 0) {
-                            return Err(located(
-                                &declaration,
-                                Code::UnsupportedMedia,
-                                FormReason::DynamicField,
-                            ));
-                        }
+    use crate::schema::SchemaReason;
+    let edition32 = graph
+        .contexts
+        .get(&key(source))
+        .is_some_and(|ctx| ctx.edition == Edition::OpenApi32);
+    if !edition32 || input.is_some_and(|(field, _)| !field.named_properties) {
+        let selection = crate::form_description::selected_property(
+            graph, roots, name, facts, source,
+        )
+        .or_else(|error| {
+            if error.reason() == Some(&DiagnosticReason::Schema(SchemaReason::Composition)) {
+                composed_property(graph, roots, name, facts, source, encoding, input)
+            } else {
+                Err(error)
+            }
+        });
+        match selection {
+            Err(e)
+                if edition32
+                    && e.reason()
+                        == Some(&DiagnosticReason::Schema(
+                            SchemaReason::DynamicPropertyFacts,
+                        )) => {}
+            other => return other,
+        }
+    }
+    let Reading::Nodes(nodes) = composition::read_branches(graph, roots, None, facts, false)?
+    else {
+        unreachable!()
+    };
+    let mut properties = Vec::new();
+    for node in nodes {
+        let schema = graph.value(node);
+        let property = schema.get("properties").and_then(|p| p.get(name));
+        let mut matched = false;
+        if let Some(patterns) = schema.get("patternProperties") {
+            for (pattern, declaration) in patterns
+                .members()
+                .ok_or_else(|| patterns.error(Code::InvalidDeclaration))?
+            {
+                facts.charge(pattern.len().saturating_add(name.len()), &declaration)?;
+                let pattern_error = || {
+                    patterns
+                        .error(Code::UnsupportedValue)
+                        .reasoned(DiagnosticReason::Form(FormReason::PropertyPattern))
+                };
+                let regex =
+                    jsonschema_regex::to_rust_regex(pattern).map_err(|_| pattern_error())?;
+                let regex = fancy_regex::RegexBuilder::new(&regex)
+                    .backtrack_limit(facts.limits.schema_fact_work)
+                    .delegate_size_limit(facts.limits.document_bytes)
+                    .build()
+                    .map_err(|_| pattern_error())?;
+                if regex.is_match(name).map_err(|_| pattern_error())? {
+                    matched = true;
+                    if declaration.members().is_some_and(|m| m.len() > 0) {
+                        properties.push(key(&declaration));
                     }
                 }
             }
-            if let Some(property) = property {
-                properties.push(key(&property));
-            } else if !matched
-                && let Some(extra) = schema.get("additionalProperties")
-                && extra.members().is_some_and(|m| m.len() > 0)
-            {
-                return Err(located(
-                    &extra,
-                    Code::UnsupportedMedia,
-                    FormReason::DynamicField,
-                ));
-            }
         }
-        return Ok(SchemaSelection(properties));
+        if let Some(property) = property {
+            properties.push(key(&property));
+        } else if !matched
+            && let Some(extra) = schema.get("additionalProperties")
+            && extra.members().is_some_and(|m| m.len() > 0)
+        {
+            properties.push(key(&extra));
+        }
     }
-    match crate::form_description::selected_property(graph, roots, name, facts, source) {
-        Err(e)
-            if e.reason()
-                == Some(&DiagnosticReason::Schema(
-                    crate::schema::SchemaReason::Composition,
-                )) => {}
-        other => return other,
-    }
-    composed_property(graph, roots, name, facts, source, encoding, input)
+    Ok(SchemaSelection(properties))
 }
 
 fn composed_property(

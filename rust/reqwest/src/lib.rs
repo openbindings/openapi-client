@@ -455,7 +455,14 @@ pub mod advanced {
         if let Err(error) = cancellation.check() {
             return Outcome::not_dispatched(error, true, None);
         }
-        let capabilities = &client.capabilities;
+        let framing = prepared.has_generated_content_length().then(|| {
+            let mut capabilities = (*client.capabilities).clone();
+            capabilities
+                .forbidden_headers
+                .retain(|name| name != "content-length");
+            capabilities
+        });
+        let capabilities = framing.as_ref().unwrap_or(&client.capabilities);
         if let Err(error) = capabilities.admit(prepared) {
             return Outcome::not_dispatched(
                 error,

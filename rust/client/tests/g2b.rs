@@ -377,14 +377,6 @@ fn constructors_stop_before_later_iterator_work_and_recheck_use_limits() {
     for (limits, kind, actual) in [
         (
             Limits {
-                form_fields: 1,
-                ..Limits::default()
-            },
-            LimitKind::FormFields,
-            2,
-        ),
-        (
-            Limits {
                 body_bytes: 2,
                 ..Limits::default()
             },

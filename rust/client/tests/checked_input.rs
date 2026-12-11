@@ -239,13 +239,6 @@ fn direct_form_admission_counts_fields_before_next_value_callback() {
     for (limits, expected) in [
         (
             Limits {
-                form_fields: 1,
-                ..Limits::default()
-            },
-            LimitKind::FormFields,
-        ),
-        (
-            Limits {
                 form_metadata_bytes: 5,
                 ..Limits::default()
             },

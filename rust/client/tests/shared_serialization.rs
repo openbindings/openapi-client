@@ -324,28 +324,27 @@ fn key() -> Credential {
 #[test]
 fn security_compares_final_names_and_preserves_namespace_separation() {
     for version in VERSIONS {
-        for (style, credential_name, value) in [
-            ("form", "token", r#"{"token":"attacker"}"#),
-            ("deepObject", "p[x]", r#"{"x":1}"#),
-        ] {
-            let d = parameter_doc(
-                version,
-                "query",
+        let d = parameter_doc(
+            version,
+            "query",
+            "p",
+            json!({"style":"form","explode":true}),
+            Limits::default(),
+            Some("token"),
+        );
+        let request = d
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .parameter_exact(
+                ParameterLocation::Query,
                 "p",
-                json!({"style":style,"explode":true}),
-                Limits::default(),
-                Some(credential_name),
-            );
-            let e = d
-                .operation_id("send")
-                .unwrap()
-                .request()
-                .parameter_exact(ParameterLocation::Query, "p", &exact(value))
-                .credential("Key", key())
-                .prepare()
-                .unwrap_err();
-            assert_eq!(e.code(), Code::CredentialCollision);
-        }
+                &exact(r#"{"token":"input"}"#),
+            )
+            .credential("Key", key())
+            .prepare()
+            .unwrap();
+        assert!(request.target().ends_with("?token=input&token=dummy-token"));
         let d = parameter_doc(
             version,
             "query",
@@ -389,7 +388,6 @@ fn transformed_growth_is_admitted_before_output_and_form_limits_do_not_cap_param
     let limits = Limits {
         target_bytes: 64,
         form_work: 0,
-        form_fields: 0,
         ..Limits::default()
     };
     let d = parameter_doc(
@@ -681,9 +679,8 @@ fn cookie_content_is_its_representation_unchanged() {
 }
 
 #[test]
-fn a_query_key_collides_with_a_parameter_of_the_same_decoded_name() {
-    // The content parameter's name is spelled `a+b*%7E` and the key's `a%20b%2A~`;
-    // a server decodes both to `a b*~`, so sending both would repeat the name.
+fn a_query_key_name_must_be_a_token() {
+    // The input can make a pair with this name. The API key name contains spaces.
     for version in VERSIONS {
         for (parameter, value) in [
             (json!({"content":{"text/plain":{}}}), r#""x""#),
@@ -710,7 +707,7 @@ fn a_query_key_collides_with_a_parameter_of_the_same_decoded_name() {
                 .credential("Key", key())
                 .prepare()
                 .unwrap_err();
-            assert_eq!(error.code(), Code::CredentialCollision, "{version} {value}");
+            assert_eq!(error.code(), Code::InvalidQuery, "{version} {value}");
         }
     }
 }
@@ -807,15 +804,15 @@ fn an_undefined_style_value_is_left_out_and_a_required_one_is_missing() {
             .prepare()
             .unwrap();
         assert_eq!(request.target(), "https://api.example/send?p=");
-        // A collection holding null is defined; its null member has no expansion.
-        let error = d
+        // A collection holding only nulls contributes no pairs.
+        let request = d
             .operation_id("send")
             .unwrap()
             .request()
             .parameter_exact(ParameterLocation::Query, "p", &exact("[null]"))
             .prepare()
-            .unwrap_err();
-        assert_eq!(error.code(), Code::UnsupportedValue);
+            .unwrap();
+        assert_eq!(request.target(), "https://api.example/send");
         // A required parameter with an undefined value is missing.
         for (place, config) in [
             ("path", json!({})),
@@ -824,7 +821,7 @@ fn an_undefined_style_value_is_left_out_and_a_required_one_is_missing() {
             ("cookie", json!({"required":true})),
         ] {
             let d = parameter_doc(version, place, "p", config, Limits::default(), None);
-            for value in ["null", "[]", "{}"] {
+            for value in ["null", "[]", "{}", "[null]", r#"{"omit":null}"#] {
                 let error = d
                     .operation_id("send")
                     .unwrap()

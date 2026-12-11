@@ -155,6 +155,25 @@ pub(crate) fn redirect_target(location: &str, target: &str) -> Result<String, Di
     next.set_fragment(None);
     Ok(next.into())
 }
+/// Check the expanded server text before resolving its reference or parsing it as a URL.
+pub fn server_expansion_is_safe(template: &str, expanded: &str) -> bool {
+    if template.starts_with('/') && !template.starts_with("//") && expanded.starts_with("//") {
+        return false;
+    }
+    let path = expanded.split(['?', '#']).next().unwrap_or(expanded);
+    let authority = path.strip_prefix("//").or_else(|| {
+        path.split_once("://")
+            .filter(|(scheme, _)| !scheme.contains('/'))
+            .map(|(_, authority)| authority)
+    });
+    let path = authority.map_or(path, |rest| rest.find('/').map_or("", |at| &rest[at..]));
+    !path.split('/').any(|segment| {
+        [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
+            .iter()
+            .any(|dot| segment.eq_ignore_ascii_case(dot))
+    })
+}
+
 pub(crate) fn server_target(server: &str, base: Option<&str>) -> Result<String, Diagnostic> {
     // Read the authority using the host URL rules. Preserve the path so a host's
     // dot-segment handling still goes through its normal admission checks.

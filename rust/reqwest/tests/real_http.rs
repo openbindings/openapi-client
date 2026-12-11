@@ -126,7 +126,11 @@ async fn request_framing_covers_empty_and_absent_content() {
                 "patch":{"operationId":"patch","responses":{"200":{"description":"ok"}}}
             },"/archive":{
                 "post":{"operationId":"archive","responses":{"200":{"description":"ok"}}},
-                "put":{"operationId":"tag","responses":{"200":{"description":"ok"}}}
+                "put":{"operationId":"tag","responses":{"200":{"description":"ok"}}},
+                "delete":{"operationId":"prune","parameters":[
+                    {"in":"header","name":"Content-Length","required":true,"schema":{"type":"integer"}},
+                    {"in":"header","name":"Accept-Encoding","required":true,"schema":{"type":"string"}}
+                ],"responses":{"200":{"description":"ok"}}}
             }}
         }"#,
         None,
@@ -138,6 +142,7 @@ async fn request_framing_covers_empty_and_absent_content() {
         ("list", "GET", "/items", None, None),
         ("head", "HEAD", "/items", None, None),
         ("delete", "DELETE", "/items", None, None),
+        ("prune", "DELETE", "/archive", None, Some("0")),
         ("options", "OPTIONS", "/items", None, None),
         ("archive", "POST", "/archive", None, Some("0")),
         ("tag", "PUT", "/archive", None, Some("0")),

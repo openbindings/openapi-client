@@ -172,6 +172,7 @@ impl PreparedRequest {
             headers,
             body,
             body_kind,
+            generated_content_length: self.generated_content_length && !without_content,
             limits: self.limits.clone(),
             redirects: self.redirects + 1,
             applied: self.applied.clone(),

@@ -196,6 +196,20 @@ pub(crate) fn members(value: &Value) -> Vec<(&str, Value)> {
     entries
 }
 
+pub(crate) fn undefined(value: &Value, style: Style) -> bool {
+    let omitted = |child: &Value| style != Style::DeepObject && child.kind() == ValueKind::Null;
+    match value.kind() {
+        ValueKind::Null => true,
+        ValueKind::Array => value
+            .elements()
+            .is_some_and(|mut items| items.all(|v| omitted(&v))),
+        ValueKind::Object => value
+            .members()
+            .is_some_and(|mut members| members.all(|(_, v)| omitted(&v))),
+        _ => false,
+    }
+}
+
 pub(crate) fn needs_format(v: &Value, cfg: Config) -> bool {
     v.kind() == ValueKind::Array && cfg.style == Style::DeepObject
         || v.elements()
@@ -213,6 +227,9 @@ pub(crate) fn walk(
     limit: usize,
     emit: &mut style::Emit<'_>,
 ) -> Result<(), Diagnostic> {
+    if undefined(v, cfg.style) {
+        return Ok(());
+    }
     if matches!(cfg.style, Style::PipeDelimited | Style::SpaceDelimited) && !collection(v) {
         return Err(invalid(v));
     }
@@ -304,6 +321,9 @@ pub(crate) fn walk(
                     return Err(invalid(&value));
                 }
                 for (key, child) in members.into_iter().rev() {
+                    if exploded && root && child.kind() == ValueKind::Null {
+                        continue;
+                    }
                     pending.push(Step::Member(
                         path.len(),
                         value.member_name_owner(key).unwrap(),

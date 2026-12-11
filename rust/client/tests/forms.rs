@@ -314,7 +314,7 @@ fn field_iterator_stops_at_first_refusal_and_does_not_convert_later_data() {
         json!({"x":{"type":"string"}}),
         json!({}),
         Limits {
-            form_fields: 1,
+            form_metadata_bytes: 2,
             ..Limits::default()
         },
     );
@@ -331,7 +331,7 @@ fn field_iterator_stops_at_first_refusal_and_does_not_convert_later_data() {
         .prepare()
         .unwrap_err();
     assert_eq!(visits.get(), 2);
-    assert_eq!(limit_kind(&err), LimitKind::FormFields);
+    assert_eq!(limit_kind(&err), LimitKind::FormMetadataBytes);
 }
 #[test]
 fn emitted_metadata_and_complete_wire_are_independently_bounded() {
@@ -1363,24 +1363,14 @@ fn named_properties_only_read_applicable_dynamic_declarations() {
         "3.2.1",
     );
     let op = doc.operation_id("send").unwrap();
-    for name in ["fixed", "other", "free"] {
-        let field = FormField::value(name, &"abc", Limits::default())
-            .unwrap()
-            .named_properties();
+    for name in ["fixed", "other", "free", "dynamic1"] {
+        let field = FormField::value(name, &"abc", Limits::default()).unwrap();
         let request = op.request().form_fields([field]).prepare().unwrap();
         assert_eq!(
             request.body().unwrap().as_ref(),
             format!("{name}=abc").as_bytes()
         );
     }
-    let field = FormField::value("dynamic1", &"abc", Limits::default())
-        .unwrap()
-        .named_properties();
-    let error = op.request().form_fields([field]).prepare().unwrap_err();
-    assert_eq!(
-        error.reason(),
-        Some(&DiagnosticReason::Form(FormReason::DynamicField))
-    );
 }
 
 #[test]
