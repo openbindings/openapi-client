@@ -54,7 +54,7 @@ impl Pattern {
         });
         let price = pattern.len() / 2 + if folds { 1500 } else { 0 };
         let parsing = pattern.len().saturating_mul(price).saturating_add(1000);
-        let mut size: usize = 1 << 16;
+        let mut size: usize = 1 << 12;
         loop {
             facts.charge(parsing.saturating_add(size / 128), declaration)?;
             let Ok(translated) = jsonschema_regex::to_rust_regex(pattern) else {
@@ -67,7 +67,7 @@ impl Pattern {
                 Ok(regex) => {
                     return Ok(Some(Self {
                         regex,
-                        per_byte: size >> 13,
+                        per_byte: (size >> 13).max(1),
                     }));
                 }
                 Err(regex::Error::CompiledTooBig(_)) => size = size.saturating_mul(4),

@@ -1386,18 +1386,27 @@ fn named_properties_only_read_applicable_dynamic_declarations() {
 
 #[test]
 fn property_patterns_stay_within_the_work_of_one_form() {
-    let prepare = |patterns: Vec<String>| {
+    let prepare_all = |patterns: Vec<String>, names: &[String]| {
         let entries = patterns
             .into_iter()
             .map(|pattern| (pattern, json!({"type":"string"})));
         let schema = json!({"patternProperties":serde_json::Map::from_iter(entries)});
         let doc = composed_form(schema, "application/x-www-form-urlencoded", "3.2.1");
-        let field = FormField::value("name", &"x", Limits::default()).unwrap();
+        let fields = names.iter().map(|name| {
+            let field = FormField::value(name, &"x", Limits::default()).unwrap();
+            field.named_properties()
+        });
         let request = doc.operation_id("send").unwrap().request();
-        request.form_fields([field.named_properties()]).prepare()
+        request.form_fields(fields).prepare()
     };
+    let prepare = |patterns| prepare_all(patterns, &["name".to_owned()]);
+    let simple = (0..10).map(|i| format!("^custom_.*{i}$")).collect();
+    let names: Vec<_> = (0..1000)
+        .map(|i| format!("custom_reference_{i:03}"))
+        .collect();
+    prepare_all(simple, &names).unwrap();
     let wide = |most: usize| format!(r"^[\p{{L}}\p{{N}}_.-]{{1,{most}}}$");
-    // A backtracking engine can take hours over the second of these.
+    // The step limit of a backtracking engine does not stop the second of these.
     for pattern in [wide(255), r"^(((\b){1000}){1000}){1000}a".to_owned()] {
         assert_eq!(
             prepare(vec![pattern]).unwrap().body().unwrap().as_ref(),
