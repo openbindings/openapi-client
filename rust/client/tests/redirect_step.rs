@@ -26,7 +26,9 @@ const DOC: &str = r#"{"openapi":"3.2.1","servers":[{"url":"https://api.example/v
   "get":{"operationId":"get","requestBody":{"content":{"application/octet-stream":{}}}},
   "head":{"operationId":"head"},
   "post":{"operationId":"post","requestBody":{"content":{"application/json":{}}}},
-  "put":{"operationId":"put","requestBody":{"content":{"application/json":{}}}},
+  "put":{"operationId":"put","parameters":[
+    {"in":"header","name":"Content-Length","required":true,"schema":{"type":"integer"}}],
+    "requestBody":{"content":{"application/json":{}}}},
   "delete":{"operationId":"delete"},
   "patch":{"operationId":"secured","security":[{"bearer":[],"key":[],"session":[],"header":[]}],
     "requestBody":{"content":{"application/json":{}}}}}}}"#;
@@ -165,7 +167,11 @@ fn each_redirect_status_sets_method_and_content() {
         ("head", 308, Head, true),
     ] {
         let original = prepare(operation);
+        if operation == "put" {
+            assert_eq!(value(&original, "content-length"), Some(b"7".as_slice()));
+        }
         let derived = next(&original, status, "/v1/moved");
+        assert_eq!(value(&derived, "content-length"), None);
         assert_eq!(derived.method(), method, "{operation} {status}");
         assert_eq!(derived.target(), "https://api.example/v1/moved");
         match (original.body(), content) {

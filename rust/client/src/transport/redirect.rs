@@ -38,16 +38,18 @@ impl PreparedRequest {
     /// 303 turns every method but GET and HEAD into GET without content, and a GET
     /// keeps any content it has; 307 and 308 keep the method and content. Dropping
     /// content also removes `Content-Type`, `Content-Encoding`, `Content-Language`
-    /// and `Content-Location`. The step resolves `Location` against this request's
-    /// target and serializes it using the URL Standard, omitting the fragment.
+    /// and `Content-Location`. A `Content-Length` generated for the first request
+    /// is omitted so that the transport frames the redirect. The step resolves
+    /// `Location` against this request's target and serializes it using the URL
+    /// Standard, omitting the fragment.
     /// This includes shortening literal and percent-encoded dot segments.
     ///
     /// The next target is that resolved `Location`: the step adds no query pair and
     /// removes none, so a query credential reaches it only when the `Location`
     /// carries it. On the same origin (scheme, host and effective port, compared as
-    /// credential origins are) the request keeps its header fields, credentials
-    /// among them. On another origin it loses every credential applied in a header
-    /// or a cookie, together with every sensitive, `Authorization`,
+    /// credential origins are) the request keeps its remaining header fields,
+    /// credentials among them. On another origin it loses every credential applied
+    /// in a header or a cookie, together with every sensitive, `Authorization`,
     /// `Proxy-Authorization` and `Cookie` field. A query credential the `Location`
     /// repeats stays within the origins its credential was granted for: the step
     /// refuses to carry it to any other. Prepare a new request to send a credential
@@ -134,8 +136,9 @@ impl PreparedRequest {
             .headers
             .iter()
             .filter(|h| {
-                !(without_content && CONTENT_HEADERS.iter().any(|name| named(h, name)))
-                    && (same_origin || !h.carries_credentials())
+                (same_origin || !h.carries_credentials())
+                    && !(self.generated_content_length && named(h, "content-length"))
+                    && !(without_content && CONTENT_HEADERS.iter().any(|name| named(h, name)))
             })
             .cloned()
             .collect();
@@ -172,7 +175,7 @@ impl PreparedRequest {
             headers,
             body,
             body_kind,
-            generated_content_length: self.generated_content_length && !without_content,
+            generated_content_length: false,
             limits: self.limits.clone(),
             redirects: self.redirects + 1,
             applied: self.applied.clone(),
