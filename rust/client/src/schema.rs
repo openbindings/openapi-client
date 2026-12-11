@@ -395,7 +395,7 @@ impl SchemaIndex {
     fn node(&self, node: NodeKey) -> Option<&Node> {
         self.state.as_ref()?.nodes.get(&node)
     }
-    fn contains(&self, node: NodeKey) -> bool {
+    pub(crate) fn contains(&self, node: NodeKey) -> bool {
         self.node(node).is_some()
     }
     fn anchor(&self, root: NodeKey, name: &str) -> Option<&(NodeKey, bool)> {

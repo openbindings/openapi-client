@@ -400,6 +400,14 @@ pub(crate) fn encode(
     mode: Escape,
     put: &mut dyn FnMut(&[u8]) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
+    encode_to(bytes, mode, put)
+}
+
+pub(crate) fn encode_to<E>(
+    bytes: &[u8],
+    mode: Escape,
+    put: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
     if matches!(mode, Escape::Literal) {
         for chunk in bytes.chunks(4096) {
             put(chunk)?;

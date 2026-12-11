@@ -8,6 +8,41 @@ use crate::schema_facts::{FactWork, SchemaSelection};
 use crate::{Cancellation, Diagnostic, Limits};
 use std::{borrow::Cow, fmt, sync::Arc};
 
+/// How a name or value is percent-encoded in a URL-encoded request body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UrlEncoding {
+    /// Form content encoding, with a space written as `+`.
+    Form,
+    /// Query parameter encoding used by the Encoding Object's style branch.
+    Query {
+        /// Whether reserved value characters and existing percent triples may pass through.
+        allow_reserved: bool,
+    },
+}
+
+impl UrlEncoding {
+    /// Write ASCII chunks using the request writer's escaping rules. A sink error stops encoding.
+    pub fn write<E>(
+        self,
+        bytes: &[u8],
+        mut put: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        use crate::style::{self, Escape, Protection};
+        let mode = match self {
+            Self::Form => Escape::FormContent,
+            Self::Query { allow_reserved } => Escape::Style {
+                reserved: allow_reserved,
+                path: false,
+                cookie: false,
+                protected: Protection::None,
+            },
+        };
+        style::encode_to(bytes, mode, &mut |chunk| {
+            put(std::str::from_utf8(chunk).expect("percent encoding is ASCII"))
+        })
+    }
+}
+
 /// One possible representation in a form branch conflict.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -86,23 +121,10 @@ impl From<Arc<[u8]>> for FiniteBytes<'_> {
         Self::Shared(v)
     }
 }
-impl FiniteBytes<'_> {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Borrowed(v) => v,
-            Self::Shared(v) => v,
-        }
-    }
-}
 impl fmt::Debug for FiniteBytes<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("FiniteBytes([redacted])")
     }
-}
-#[derive(Clone)]
-enum Content<'a> {
-    Value(Value),
-    Bytes(FiniteBytes<'a>),
 }
 /// Name-free finite content with optional representation metadata.
 /// Metadata may borrow caller storage; this object grows no hidden collections.
@@ -121,38 +143,39 @@ enum Content<'a> {
 /// ```
 #[derive(Clone)]
 pub struct Part<'a> {
-    content: Content<'a>,
-    filename: Option<Cow<'a, str>>,
-    media: Option<Cow<'a, str>>,
+    ready: ReadyPart<'a>,
     duplicate: bool,
 }
 impl<'a> Part<'a> {
     /// Supply an exact logical value with part metadata.
     pub fn value(v: Value) -> Self {
-        Self::new(Content::Value(v))
+        Self::new(Payload::Value(v))
     }
     /// Supply finite resource bytes; filenames do not cause filesystem access.
     pub fn bytes(v: impl Into<FiniteBytes<'a>>) -> Self {
-        Self::new(Content::Bytes(v.into()))
+        Self::new(Payload::Bytes(AdmittedBytes::from(v.into())))
     }
-    fn new(content: Content<'a>) -> Self {
+    fn new(payload: Payload<'a>) -> Self {
         Self {
-            content,
-            filename: None,
-            media: None,
+            ready: ReadyPart {
+                explicit: true,
+                payload,
+                filename: None,
+                media: None,
+            },
             duplicate: false,
         }
     }
     /// Elect a filename. Duplicate assignments refuse during admission.
     pub fn filename(mut self, v: impl Into<Cow<'a, str>>) -> Self {
-        self.duplicate |= self.filename.is_some();
-        self.filename = Some(v.into());
+        self.duplicate |= self.ready.filename.is_some();
+        self.ready.filename = Some(v.into());
         self
     }
     /// Elect one concrete declared part representation; no sniffing occurs.
     pub fn media_type(mut self, v: impl Into<Cow<'a, str>>) -> Self {
-        self.duplicate |= self.media.is_some();
-        self.media = Some(v.into());
+        self.duplicate |= self.ready.media.is_some();
+        self.ready.media = Some(v.into());
         self
     }
 }
@@ -208,32 +231,23 @@ impl<'a> FormField<'a> {
     }
     /// Retain an exact logical value without changing numeric spelling.
     pub fn exact(name: impl Into<Cow<'a, str>>, value: Value) -> Self {
-        Self {
-            name: name.into(),
-            format: None,
-            duplicate_format: false,
-            named_properties: false,
-            value: FormValue::Value(value),
-        }
+        Self::new(name, FormValue::Value(value))
     }
     /// Supply one finite part with optional metadata.
     pub fn part(name: impl Into<Cow<'a, str>>, part: Part<'a>) -> Self {
-        Self {
-            name: name.into(),
-            format: None,
-            duplicate_format: false,
-            named_properties: false,
-            value: FormValue::Part(part),
-        }
+        Self::new(name, FormValue::Part(part))
     }
     /// Supply an explicit array of finite parts.
     pub fn parts(name: impl Into<Cow<'a, str>>, parts: &'a [Part<'a>]) -> Self {
+        Self::new(name, FormValue::Parts(parts))
+    }
+    fn new(name: impl Into<Cow<'a, str>>, value: FormValue<'a>) -> Self {
         Self {
             name: name.into(),
+            value,
             format: None,
             duplicate_format: false,
             named_properties: false,
-            value: FormValue::Parts(parts),
         }
     }
 }
@@ -266,27 +280,35 @@ pub(crate) struct Admission {
     bytes: usize,
 }
 impl Admission {
-    pub(crate) fn comparisons(&mut self, n: usize, limits: &Limits) -> Result<(), Diagnostic> {
-        add(&mut self.work, n, limits.form_work, LimitKind::FormWork)
-    }
-    pub(crate) fn name(&mut self, f: &FormField<'_>, limits: &Limits) -> Result<(), Diagnostic> {
+    pub(crate) fn field_name(
+        &mut self,
+        name: &str,
+        index: usize,
+        limits: &Limits,
+    ) -> Result<(), Diagnostic> {
+        if index >= limits.form_fields {
+            return Err(Diagnostic::limited(
+                LimitKind::FormFields,
+                limits.form_fields,
+                index.saturating_add(1),
+            ));
+        }
         add(&mut self.work, 1, limits.form_work, LimitKind::FormWork)?;
         add(
             &mut self.metadata,
-            f.name.len(),
+            name.len(),
             limits.form_metadata_bytes,
             LimitKind::FormMetadataBytes,
-        )
+        )?;
+        add(&mut self.work, index, limits.form_work, LimitKind::FormWork)
     }
-    pub(crate) fn field_cancel(
+    pub(crate) fn field(
         &mut self,
         f: &FormField<'_>,
         limits: &Limits,
-        cancel: Option<&Cancellation>,
+        cancel: &Cancellation,
     ) -> Result<(), Diagnostic> {
-        if let Some(cancel) = cancel {
-            cancel.check()?;
-        }
+        cancel.check()?;
         if f.duplicate_format {
             return Err(refusal(
                 Code::InvalidSelection,
@@ -295,7 +317,7 @@ impl Admission {
         }
         match &f.value {
             FormValue::Value(v) => self.arg(v, limits),
-            FormValue::Part(p) => self.part(p, limits, cancel),
+            FormValue::Part(p) => self.part(&p.ready, p.duplicate, limits, cancel),
             FormValue::Parts(parts) => {
                 if parts.len() > limits.form_parts {
                     return Err(Diagnostic::limited(
@@ -305,7 +327,7 @@ impl Admission {
                     ));
                 }
                 for p in *parts {
-                    self.part(p, limits, cancel)?;
+                    self.part(&p.ready, p.duplicate, limits, cancel)?;
                 }
                 Ok(())
             }
@@ -319,41 +341,6 @@ impl Admission {
         };
         add(&mut self.bytes, minimum, l.body_bytes, LimitKind::BodyBytes)
     }
-    fn part(
-        &mut self,
-        p: &Part<'_>,
-        l: &Limits,
-        cancel: Option<&Cancellation>,
-    ) -> Result<(), Diagnostic> {
-        if let Some(cancel) = cancel {
-            cancel.check()?;
-        }
-        add(&mut self.work, 1, l.form_work, LimitKind::FormWork)?;
-        if p.duplicate {
-            return Err(refusal(
-                Code::InvalidSelection,
-                FormReason::DuplicateMetadata,
-            ));
-        }
-        add(&mut self.parts, 1, l.form_parts, LimitKind::FormParts)?;
-        for v in [&p.filename, &p.media].into_iter().flatten() {
-            add(
-                &mut self.metadata,
-                v.len(),
-                l.form_metadata_bytes,
-                LimitKind::FormMetadataBytes,
-            )?;
-        }
-        match &p.content {
-            Content::Value(v) => self.arg(v, l),
-            Content::Bytes(v) => add(
-                &mut self.bytes,
-                v.bytes().len(),
-                l.body_bytes,
-                LimitKind::BodyBytes,
-            ),
-        }
-    }
 }
 impl<'a> FormField<'a> {
     pub(crate) fn arguments(
@@ -363,7 +350,7 @@ impl<'a> FormField<'a> {
     ) -> Result<(), Diagnostic> {
         let mut part = |p: &Part<'a>| -> Result<(), Diagnostic> {
             cancel.check()?;
-            if let Content::Value(v) = &p.content {
+            if let Payload::Value(v) = &p.ready.payload {
                 visit(v);
             }
             Ok(())
@@ -421,17 +408,12 @@ impl<'a> Part<'a> {
         cancel: &Cancellation,
     ) -> Result<ReadyPart<'a>, Diagnostic> {
         cancel.check()?;
-        let payload = match self.content {
-            Content::Value(v) => Payload::Value(exact(v)),
-            Content::Bytes(b) => Payload::Bytes(b.into()),
-        };
+        let mut ready = self.ready;
+        if let Payload::Value(value) = ready.payload {
+            ready.payload = Payload::Value(exact(value));
+        }
         cancel.check()?;
-        Ok(ReadyPart {
-            explicit: true,
-            payload,
-            filename: self.filename,
-            media: self.media,
-        })
+        Ok(ready)
     }
 }
 #[derive(Clone)]
@@ -573,23 +555,9 @@ pub(crate) fn admit_ready(
     for (index, field) in fields.iter().enumerate() {
         cancel.check()?;
         let result = (|| {
-            if index >= limits.form_fields {
-                return Err(Diagnostic::limited(
-                    LimitKind::FormFields,
-                    limits.form_fields,
-                    index.saturating_add(1),
-                ));
-            }
-            add(&mut budget.work, 1, limits.form_work, LimitKind::FormWork)?;
-            add(
-                &mut budget.metadata,
-                field.name.len(),
-                limits.form_metadata_bytes,
-                LimitKind::FormMetadataBytes,
-            )?;
-            budget.comparisons(index, limits)?;
+            budget.field_name(&field.name, index, limits)?;
             match &field.content {
-                ReadyValue::One(p) => budget.ready_part(p, limits, cancel),
+                ReadyValue::One(p) => budget.part(p, false, limits, cancel),
                 ReadyValue::Many(parts) => {
                     if parts.len() > limits.form_parts {
                         return Err(Diagnostic::limited(
@@ -599,7 +567,7 @@ pub(crate) fn admit_ready(
                         ));
                     }
                     for part in parts {
-                        budget.ready_part(part, limits, cancel)?;
+                        budget.part(part, false, limits, cancel)?;
                     }
                     Ok(())
                 }
@@ -610,9 +578,10 @@ pub(crate) fn admit_ready(
     Ok(())
 }
 impl Admission {
-    fn ready_part(
+    fn part(
         &mut self,
         part: &ReadyPart<'_>,
+        duplicate: bool,
         limits: &Limits,
         cancel: &Cancellation,
     ) -> Result<(), Diagnostic> {
@@ -620,6 +589,12 @@ impl Admission {
         // Plain values don't charge Part metadata/count, matching initial admission.
         if part.explicit {
             add(&mut self.work, 1, limits.form_work, LimitKind::FormWork)?;
+            if duplicate {
+                return Err(refusal(
+                    Code::InvalidSelection,
+                    FormReason::DuplicateMetadata,
+                ));
+            }
             add(&mut self.parts, 1, limits.form_parts, LimitKind::FormParts)?;
         }
         for text in [&part.filename, &part.media].into_iter().flatten() {
@@ -693,6 +668,16 @@ struct Work<'a> {
     facts: FactWork<'a>,
 }
 impl Work<'_> {
+    fn writer<'s>(&mut self, sink: Sink<'s>) -> Writer<'s, '_> {
+        Writer {
+            sink,
+            count: 0,
+            maximum: self.limits.body_bytes,
+            cancel: self.cancel,
+            work: &mut self.visits,
+            maximum_work: self.limits.form_work,
+        }
+    }
     fn visit(&mut self) -> Result<(), Diagnostic> {
         self.cancel.check()?;
         add(
@@ -761,18 +746,14 @@ pub(crate) fn encode<'a>(
             FormReason::StructuredMultipart,
         ));
     }
-    if parsed.parameters.contains_key("boundary") {
+    if parsed.parameter("boundary").is_some() {
         return Err(located(
             &media.authored,
             Code::InvalidSelection,
             FormReason::FramingConflict,
         ));
     }
-    if parsed
-        .parameters
-        .get("charset")
-        .is_some_and(|v| !v.eq_ignore_ascii_case("utf-8"))
-    {
+    if parsed.parameter("charset").is_some_and(|v| v != "utf-8") {
         return Err(media.authored.error(Code::UnsupportedMedia));
     }
     let positional = media.prefix_encoding.is_some() || media.item_encoding.is_some();
@@ -1581,11 +1562,7 @@ fn plan_one<'a>(
         ));
     }
     let parsed = crate::prepare::parse_media(&content_type, false)?;
-    if parsed
-        .parameters
-        .get("charset")
-        .is_some_and(|v| !v.eq_ignore_ascii_case("utf-8"))
-    {
+    if parsed.parameter("charset").is_some_and(|v| v != "utf-8") {
         return Err(located(
             source,
             Code::UnsupportedMedia,
@@ -1599,7 +1576,7 @@ fn plan_one<'a>(
             FormReason::StructuredMultipart,
         ));
     }
-    let binary_media = !parsed.json && !parsed.essence.starts_with("text/");
+    let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
     let identity = multipart
         && coding.as_ref().is_some_and(|c| {
             ["7bit", "8bit", "binary"]
@@ -1654,7 +1631,7 @@ fn plan_one<'a>(
             }
             Piece::Bytes(b.clone())
         }
-        Payload::Value(v) if parsed.json => Piece::Json(v.clone()),
+        Payload::Value(v) if parsed.is_json() => Piece::Json(v.clone()),
         Payload::Value(v) if parsed.essence.starts_with("text/") => {
             let piece = scalar_piece(v, work.limits.body_bytes)?;
             piece.bytes()?;
@@ -1850,13 +1827,12 @@ fn choose_part_media(
         for entry in &entries {
             let key = crate::prepare::parse_media(entry, true)?;
             let charset = key
-                .parameters
-                .get("charset")
-                .is_none_or(|v| v.eq_ignore_ascii_case("utf-8"));
+                .parameter("charset")
+                .is_none_or(|charset| charset == "utf-8");
             let codec = (
                 charset,
                 coded,
-                !coded && key.json,
+                !coded && key.is_json(),
                 !coded && key.essence.starts_with("text/"),
             );
             compatible &= !key.essence.contains('*') && *first.get_or_insert(codec) == codec;
@@ -2109,19 +2085,12 @@ fn finish(
             work.visit()?;
             let candidate = format!("openapi-boundary-{attempt:016x}");
             let fallback = boundary_fallback(candidate.as_bytes());
-            let mut scan = Writer {
-                sink: Sink::Scan {
-                    needle: candidate.as_bytes(),
-                    fallback: &fallback,
-                    matched: 0,
-                    found: false,
-                },
-                count: 0,
-                maximum: work.limits.body_bytes,
-                cancel: work.cancel,
-                work: &mut work.visits,
-                maximum_work: work.limits.form_work,
-            };
+            let mut scan = work.writer(Sink::Scan {
+                needle: candidate.as_bytes(),
+                fallback: &fallback,
+                matched: 0,
+                found: false,
+            });
             for part in &parts {
                 part_bytes(part, &mut scan)?;
                 scan.put(b"\r\n")?;
@@ -2141,26 +2110,12 @@ fn finish(
     } else {
         None
     };
-    let mut count = Writer {
-        sink: Sink::Count,
-        count: 0,
-        maximum: work.limits.body_bytes,
-        cancel: work.cancel,
-        work: &mut work.visits,
-        maximum_work: work.limits.form_work,
-    };
+    let mut count = work.writer(Sink::Count);
     write_body(&parts, boundary.as_deref(), &mut count)?;
     let length = count.count;
     work.cancel.check()?;
     let mut bytes = Vec::with_capacity(length);
-    let mut writer = Writer {
-        sink: Sink::Output(&mut bytes),
-        count: 0,
-        maximum: work.limits.body_bytes,
-        cancel: work.cancel,
-        work: &mut work.visits,
-        maximum_work: work.limits.form_work,
-    };
+    let mut writer = work.writer(Sink::Output(&mut bytes));
     write_body(&parts, boundary.as_deref(), &mut writer)?;
     // The immutable output needs only the emitted bytes. Release the encoding
     // plan before converting the Vec into an Arc (which temporarily owns both

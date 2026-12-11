@@ -148,6 +148,21 @@ impl ResourceLayout {
     }
 }
 
+/// An object that a reference within its own resource names, at a place that gives an object
+/// no kind. A [`ResourceLayout`] root of these parts lets the reference resolve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UntypedTarget {
+    /// The resource holding the object and the references.
+    pub resource: ResourceId,
+    /// The object's JSON Pointer.
+    pub pointer: String,
+    /// The kind the references give the object.
+    pub kind: ReferenceKind,
+    /// The feature family of the references.
+    pub edition: Edition,
+}
+
 /// How a YAML resource's mapping keys become member names.
 ///
 /// OpenAPI 3.0.4 and 3.1.2 §4.2 limit mapping keys to "a scalar string, as defined by the YAML
@@ -1260,6 +1275,9 @@ pub(crate) struct Graph {
     pub limits: GraphLimits,
     admission: Admission,
     pub(crate) contexts: HashMap<NodeKey, Context>,
+    /// The objects local references name at places that give an object no kind, each with the
+    /// kind and edition one reference gives it.
+    untyped: Vec<(NodeKey, (ReferenceKind, Edition))>,
     pub(crate) entry: ResourceId,
     pub(crate) schemas: crate::schema::SchemaIndex,
     pub(crate) reference_count: usize,
@@ -1280,6 +1298,7 @@ impl Graph {
             limits,
             admission,
             contexts: HashMap::new(),
+            untyped: Vec::new(),
             schemas: crate::schema::SchemaIndex::default(),
             reference_count: 0,
             target_bytes,
@@ -1355,13 +1374,46 @@ impl Graph {
                             context.edition,
                             graph.limits.nodes,
                         )?;
+                    } else if text.starts_with('#') && target.kind() == ValueKind::Object {
+                        graph.untyped.push((key(&target), (kind, context.edition)));
                     }
                 }
             }
             graph.children(&node, context, &mut queue, &mut edges, cancellation)?;
         }
+        graph
+            .untyped
+            .retain(|(target, _)| !graph.contexts.contains_key(target));
         graph.reference_count = edges;
         Ok(graph)
+    }
+    pub(crate) fn untyped_targets(&self) -> Vec<UntypedTarget> {
+        let mut agreed = HashMap::new();
+        for (target, expected) in &self.untyped {
+            if !self.schemas.contains(*target) {
+                let previous = agreed.entry(*target).or_insert(Some(*expected));
+                *previous = previous.filter(|previous| previous == expected);
+            }
+        }
+        let mut targets: Vec<_> = agreed
+            .into_iter()
+            .filter_map(|(target, agreed)| {
+                let (kind, edition) = agreed?;
+                Some(UntypedTarget {
+                    resource: ResourceId(target.0),
+                    pointer: self.value(target).location().pointer,
+                    kind,
+                    edition,
+                })
+            })
+            .collect();
+        targets.sort_by(|a, b| {
+            let order = |target: &UntypedTarget| self.admission.indices[&target.resource];
+            (order(a), &a.pointer).cmp(&(order(b), &b.pointer))
+        });
+        let admitted = self.admission.metadata.layouts;
+        targets.truncate(self.limits.layout_roots.saturating_sub(admitted));
+        targets
     }
     pub(crate) fn resource(&self, id: ResourceId) -> Option<&Resource> {
         self.admission

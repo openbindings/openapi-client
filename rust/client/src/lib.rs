@@ -15,6 +15,7 @@ mod error;
 #[doc = include_str!("../GRAPH.md")]
 pub mod graph;
 mod loading;
+mod media;
 mod paths_key;
 mod prepare;
 /// Owning schema inspection and reference access.
@@ -142,6 +143,7 @@ pub mod inspect {
     pub use crate::form_description::FormRepresentationDescription;
     pub use crate::form_description::MediaDescription;
     pub use crate::form_description::RequestBodyDescription;
+    pub use crate::media::MediaType;
     pub use crate::prepare::EffectiveOperationDescription;
     pub use crate::prepare::FieldRequirement;
     pub use crate::prepare::FieldShapeIssue;
