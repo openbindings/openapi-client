@@ -238,6 +238,9 @@ pub enum DiagnosticReason {
     UnsupportedStyleCombination,
     /// An optional OpenAPI 3.x parameter declares neither `schema` nor `content`.
     MissingParameterValueDescription,
+    /// A declared `Content-Encoding` names a coding other than `gzip` or `identity`, for
+    /// content the client writes.
+    UnsupportedContentCoding,
     /// The supplied value has no representation under the selected style or convention.
     UnsupportedStyleValue,
     /// This field needs an explicit serialization convention.
@@ -894,6 +897,9 @@ impl fmt::Display for Diagnostic {
                 Code::UnsupportedValue,
                 Some(DiagnosticReason::Form(crate::form::FormReason::EmptyMultipart)),
             ) => "the multipart/form-data body has no parts",
+            (_, Some(DiagnosticReason::UnsupportedContentCoding)) => {
+                "supply gzip or identity as the Content-Encoding, or supply encoded content as raw bytes"
+            }
             (
                 Code::UnsupportedParameter,
                 Some(DiagnosticReason::MissingParameterValueDescription),

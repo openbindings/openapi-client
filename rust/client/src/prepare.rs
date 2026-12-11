@@ -9,6 +9,7 @@ use crate::{Diagnostic, Header, Limits, Operation};
 use base64::Engine;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
+    io::Write,
     sync::{Arc, OnceLock, atomic::Ordering},
 };
 
@@ -60,6 +61,8 @@ pub(crate) enum Body {
     Json(Value),
     /// Explicit finite bytes for a concretely elected media type.
     Raw(Arc<[u8]>),
+    /// Finite bytes the caller serialized but did not encode.
+    Serialized(Arc<[u8]>),
     /// Reusable admitted logical fields, encoded by the selected operation.
     Form(Vec<crate::form::ReadyField<'static>>),
 }
@@ -69,6 +72,7 @@ pub(crate) enum AdmittedBody<'a> {
     Absent,
     Json(&'a Value),
     Raw(&'a Arc<[u8]>),
+    Serialized(&'a Arc<[u8]>),
     Form(&'a [crate::form::ReadyField<'a>]),
 }
 impl<'a> From<&'a Body> for AdmittedBody<'a> {
@@ -77,6 +81,7 @@ impl<'a> From<&'a Body> for AdmittedBody<'a> {
             Body::Absent => Self::Absent,
             Body::Json(v) => Self::Json(v),
             Body::Raw(v) => Self::Raw(v),
+            Body::Serialized(v) => Self::Serialized(v),
             Body::Form(v) => Self::Form(v),
         }
     }
@@ -2132,8 +2137,15 @@ impl Operation {
                 }
                 let (media_type, authored) = content.members().unwrap().next().unwrap();
                 let media_type = work.text(&authored, media_type)?;
-                let parsed = parse_media(&media_type, false)
+                let parsed = parse_media(&media_type, true)
                     .map_err(|_| authored.error(Code::InvalidDeclaration))?;
+                // A range names no one media type, but a parameter holds text, so these
+                // two are read as text/plain.
+                let text = matches!(parsed.essence.as_str(), "*/*" | "text/*")
+                    && parsed.parameters().next().is_none();
+                if parsed.essence.contains('*') && !text {
+                    return Err(authored.error(Code::InvalidDeclaration));
+                }
                 self.resolve_media(&authored, work)?;
                 let charset_supported = parsed
                     .parameter("charset")
@@ -2142,7 +2154,7 @@ impl Operation {
                     None
                 } else if parsed.is_json() {
                     Some(crate::style::ContentCodec::Json)
-                } else if parsed.essence == "text/plain" {
+                } else if text || parsed.essence == "text/plain" {
                     Some(crate::style::ContentCodec::Text)
                 } else {
                     None
@@ -2151,10 +2163,9 @@ impl Operation {
                     false,
                     crate::style::Style::Simple,
                     false,
-                    (codec.is_none()
-                        || location == ParameterLocation::Header
-                            && name.eq_ignore_ascii_case("cookie"))
-                    .then_some(&DiagnosticReason::UnsupportedStyleCombination),
+                    codec
+                        .is_none()
+                        .then_some(&DiagnosticReason::UnsupportedStyleCombination),
                     None,
                     None, // schema() describes the parameter schema, never content schemas.
                     codec,
@@ -2199,8 +2210,6 @@ impl Operation {
                     _ => None,
                 };
                 let deep = style_kind == Some(crate::style::Style::DeepObject);
-                let unsupported = style_kind.is_none()
-                    || location == ParameterLocation::Header && name.eq_ignore_ascii_case("cookie");
                 let explode =
                     bool_field(&p, "explode", matches!(style.as_str(), "form" | "cookie"))?;
                 if edition == Edition::OpenApi32
@@ -2223,7 +2232,9 @@ impl Operation {
                                     location,
                                     ParameterLocation::Path | ParameterLocation::Cookie
                                 )),
-                    unsupported.then_some(&DiagnosticReason::UnsupportedStyleCombination),
+                    style_kind
+                        .is_none()
+                        .then_some(&DiagnosticReason::UnsupportedStyleCombination),
                     None,
                     Some(self.schema_description(schema, work)?),
                     None,
@@ -2558,6 +2569,7 @@ impl Operation {
         let mut parameter_header_bytes = 0usize;
         let mut whole_present = false;
         let mut required_length = false;
+        let mut coding = None;
         let mut placed = Vec::new();
         for (pi, p) in compiled.parameters.iter().enumerate() {
             cancellation.check()?;
@@ -2863,11 +2875,17 @@ impl Operation {
                     }
                 }
                 ParameterLocation::Header => {
-                    headers.push(if value.sensitive || key_name.is_some() {
+                    let sensitive = value.sensitive
+                        || key_name.is_some()
+                        || p.name.eq_ignore_ascii_case("cookie");
+                    headers.push(if sensitive {
                         Header::sensitive(&p.name, scalar.value.as_bytes())
                     } else {
                         Header::new(&p.name, scalar.value.as_bytes())
-                    })
+                    });
+                    if p.name.eq_ignore_ascii_case("content-encoding") {
+                        coding = Some((parameter_context(index, value), scalar.value));
+                    }
                 }
                 ParameterLocation::Query => query.extend(scalar.pairs),
                 ParameterLocation::QueryString => unreachable!("handled as a form"),
@@ -2989,7 +3007,8 @@ impl Operation {
                 );
             }
         }
-        let (body, body_kind, media) = prepare_body(
+        let raw = matches!(body, AdmittedBody::Raw(_));
+        let (mut body, body_kind, media) = prepare_body(
             self,
             declarations.body.as_ref(),
             input,
@@ -2999,6 +3018,12 @@ impl Operation {
             cancellation,
         )
         .map_err(|e| e.election(SelectionKind::Media, None, None))?;
+        if let Some((context, coding)) = coding
+            && let Some(body) = body.as_mut().filter(|body| !raw && !body.is_empty())
+        {
+            encode_content(body, &coding, &limits, cancellation)
+                .map_err(|e| e.contextual(context))?;
+        }
         // A client MUST NOT send fields holding sensitive data the response might
         // disclose in a TRACE request, such as stored credentials or cookies (RFC 9110
         // §9.3.8). Only an anonymous alternative can be elected, and no field below
@@ -3029,13 +3054,16 @@ impl Operation {
         .map_err(security)?;
         applied.append(&mut keys);
         if !cookies.is_empty() {
-            if headers
+            // A request has one Cookie field (RFC 6265 §5.4). A value supplied for the
+            // whole field goes first in it, unread, and the pairs follow.
+            let mut value = headers
                 .iter()
-                .any(|h| h.name().eq_ignore_ascii_case("cookie"))
-            {
-                return Err(Diagnostic::new(Code::CredentialCollision));
+                .position(|h| h.name().eq_ignore_ascii_case("cookie"))
+                .map_or_else(Vec::new, |i| headers.remove(i).value().to_vec());
+            if !value.is_empty() {
+                value.extend(b"; ");
             }
-            let size = pair_bytes(&cookies, 2, cancellation)?;
+            let size = pair_bytes(&cookies, 2, cancellation)?.saturating_add(value.len());
             if size > limits.document_bytes {
                 return Err(Diagnostic::limited(
                     LimitKind::InputBytes,
@@ -3044,9 +3072,10 @@ impl Operation {
                 )
                 .contextual(DiagnosticContext::PreparedRequest));
             }
-            let mut value = String::with_capacity(size);
-            append_pairs(&mut value, &cookies, "; ", cancellation)?;
-            headers.push(Header::sensitive("Cookie", value.as_bytes()));
+            let mut pairs = String::new();
+            append_pairs(&mut pairs, &cookies, "; ", cancellation)?;
+            value.extend(pairs.as_bytes());
+            headers.push(Header::sensitive("Cookie", value));
         }
         if !headers
             .iter()
@@ -3914,7 +3943,7 @@ fn prepare_body(
         }
     }
     let json = matches!(body, AdmittedBody::Json(_));
-    let raw = matches!(body, AdmittedBody::Raw(_));
+    let raw = matches!(body, AdmittedBody::Raw(_) | AdmittedBody::Serialized(_));
     let sequence = |m: &MediaDeclaration, key: &MediaType| {
         edition == Edition::OpenApi32
             && !raw
@@ -3961,7 +3990,7 @@ fn prepare_body(
             !sequence(m, key)
                 && !key.essence.contains('*')
                 && match body {
-                    AdmittedBody::Raw(_) => true,
+                    AdmittedBody::Raw(_) | AdmittedBody::Serialized(_) => true,
                     AdmittedBody::Json(_) => key.is_json(),
                     _ => matches!(
                         key.essence.as_str(),
@@ -4035,7 +4064,7 @@ fn prepare_body(
             }
             (Arc::<[u8]>::from(v.raw().as_bytes()), "json")
         }
-        AdmittedBody::Raw(b) => (b.clone(), "raw"),
+        AdmittedBody::Raw(b) | AdmittedBody::Serialized(b) => (b.clone(), "raw"),
     };
     if bytes.len() > limits.body_bytes {
         return Err(
@@ -4044,6 +4073,37 @@ fn prepare_body(
         );
     }
     Ok((Some(bytes), kind, Some(selected)))
+}
+/// Apply the coding a declared `Content-Encoding` field names to complete content.
+fn encode_content(
+    body: &mut Arc<[u8]>,
+    coding: &str,
+    limits: &Limits,
+    cancellation: &crate::Cancellation,
+) -> Result<(), Diagnostic> {
+    if coding.eq_ignore_ascii_case("identity") {
+        return Ok(());
+    }
+    if !coding.eq_ignore_ascii_case("gzip") {
+        return Err(Diagnostic::new(Code::UnsupportedValue)
+            .reasoned(DiagnosticReason::UnsupportedContentCoding));
+    }
+    // The default gzip header holds no time and no operating system.
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    for chunk in body.chunks(1 << 16) {
+        cancellation.check()?;
+        encoder.write_all(chunk).expect("a Vec accepts every write");
+    }
+    let bytes = encoder.finish().expect("a Vec accepts every write");
+    if bytes.len() > limits.body_bytes {
+        return Err(Diagnostic::limited(
+            LimitKind::BodyBytes,
+            limits.body_bytes,
+            bytes.len(),
+        ));
+    }
+    *body = bytes.into();
+    Ok(())
 }
 type FieldIdentity = (ParameterLocation, String);
 type FieldIndex = HashMap<FieldIdentity, usize>;
@@ -4439,6 +4499,7 @@ impl std::fmt::Debug for Body {
             Self::Absent => f.write_str("Body::Absent"),
             Self::Json(v) => f.debug_tuple("Body::Json").field(&v.raw().len()).finish(),
             Self::Raw(b) => f.debug_tuple("Body::Raw").field(&b.len()).finish(),
+            Self::Serialized(b) => f.debug_tuple("Body::Serialized").field(&b.len()).finish(),
             Self::Form(form) => f.debug_tuple("Form").field(&form.len()).finish(),
         }
     }

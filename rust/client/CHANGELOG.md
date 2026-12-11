@@ -1,5 +1,17 @@
 # Unreleased (0.0.0)
 
+- Compress JSON, forms and `RequestBuilder::serialized_body` content when a
+  declared `Content-Encoding` parameter is `gzip`. Before, the header was sent with
+  content that was not compressed. `identity` changes nothing, and another value
+  refuses with `UnsupportedContentCoding`. The compressed content has the
+  `Limits::body_bytes` limit. `raw_body` content is sent as it is.
+- Accept a header parameter or header API key named `Cookie`. Its value goes first
+  in the one `Cookie` field, which is marked sensitive, and cookie pairs follow.
+  Before, the parameter was refused, and a `Cookie` field beside cookie pairs
+  returned `CredentialCollision`.
+- Read a parameter's `content` key `*/*` or `text/*` as `text/plain`. Before, the
+  operation refused with `InvalidDeclaration`. Other ranges still do.
+
 - Form fields retain their part metadata through admission and serialization. Field, part and writer limits use the same counters across those stages.
 - Stream a URL-encoded form component with the same escaping rules as request preparation using `form::UrlEncoding`.
 - Read a media type or range with `inspect::MediaType`, and write it in one
