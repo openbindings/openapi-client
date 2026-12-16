@@ -165,8 +165,10 @@ be preempted. See matrix V02, V03 and H02.
 
 ## CP20: Finite serialization and declaration facts
 
-Only the documented flat style/content/form shapes are supported. Unsupported
-codings, nested/positional multipart and unavailable relevant schema facts refuse.
+The Rust 3.2 profile accepts the documented [nested URL form and positional
+mixed shapes](../rust/client/SERIALIZATION.md) inside named multipart fields.
+Unsupported codings, top-level positional multipart, deeper encodings and
+unavailable relevant schema facts refuse.
 Static facts do not validate instances, select branches or insert defaults. Within
 an admitted minor family, the applied patch clarification is fixed and original
 version spelling is retained. See matrix L01, S01, E01, T01, T02 and F01.

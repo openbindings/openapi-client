@@ -19,8 +19,8 @@ use std::{
 pub enum ParameterLocation {
     Path,
     Query,
-    /// An OpenAPI 3.2 parameter carrying a URL-encoded form as the entire query. Supply
-    /// it with [`crate::RequestBuilder::querystring_fields`].
+    /// An OpenAPI 3.2 parameter carrying the entire query. Supply forms with
+    /// [`crate::RequestBuilder::querystring_fields`] and JSON with [`crate::RequestBuilder::parameter`].
     QueryString,
     Header,
     Cookie,
@@ -2032,10 +2032,14 @@ impl Operation {
                     return Err(content.error(Code::InvalidDeclaration));
                 }
                 let (key, value) = entries.next().unwrap();
-                if parse_media(key, false)?.essence != "application/x-www-form-urlencoded" {
+                let media = parse_media(key, false)?;
+                if media.essence == "application/x-www-form-urlencoded" {
+                    Some(Box::new(self.media_declaration(key, value, work)?))
+                } else if media.is_json() && !media.essence.contains('*') {
+                    None
+                } else {
                     return Err(content.error(Code::UnsupportedMedia));
                 }
-                Some(Box::new(self.media_declaration(key, value, work)?))
             } else {
                 None
             };
@@ -2154,7 +2158,10 @@ impl Operation {
                     None
                 } else if parsed.is_json() {
                     Some(crate::style::ContentCodec::Json)
-                } else if text || parsed.essence == "text/plain" {
+                } else if text || parsed.essence == "text/plain"
+                    // The adapter supplies a serialized RFC 9264 field value.
+                    || (edition == Edition::OpenApi32 && location == ParameterLocation::Header && parsed.essence == "application/linkset")
+                {
                     Some(crate::style::ContentCodec::Text)
                 } else {
                     None
@@ -2276,7 +2283,9 @@ impl Operation {
             // The effective reference list has already merged all identities.
             parameters.push(param);
         }
-        if parameters.iter().any(|p| p.query_form.is_some())
+        if parameters
+            .iter()
+            .any(|p| p.location == ParameterLocation::QueryString)
             && parameters
                 .iter()
                 .filter(|p| {
@@ -2568,6 +2577,7 @@ impl Operation {
         let mut parameter_target_bytes = 0usize;
         let mut parameter_header_bytes = 0usize;
         let mut whole_present = false;
+        let mut whole_json = None;
         let mut required_length = false;
         let mut coding = None;
         let mut placed = Vec::new();
@@ -2888,7 +2898,12 @@ impl Operation {
                     }
                 }
                 ParameterLocation::Query => query.extend(scalar.pairs),
-                ParameterLocation::QueryString => unreachable!("handled as a form"),
+                ParameterLocation::QueryString => {
+                    if !matches!(p.content, Some(crate::style::ContentCodec::Json)) {
+                        return Err(p.node.error(Code::UnsupportedMedia));
+                    }
+                    whole_json = Some(scalar.value);
+                }
                 ParameterLocation::Cookie => cookies.extend(scalar.pairs),
             }
         }
@@ -3110,7 +3125,22 @@ impl Operation {
                 Diagnostic::new(Code::InvalidHeader).contextual(DiagnosticContext::PreparedRequest)
             );
         }
-        if !query.is_empty() || whole_present {
+        if let Some(json) = whole_json {
+            // No pair, literal query or credential may be appended to a JSON text.
+            if !query.is_empty() || !compiled.query.is_empty() || whole_present {
+                return Err(Diagnostic::new(Code::InvalidSelection)
+                    .contextual(DiagnosticContext::PreparedRequest));
+            }
+            let size = target.len().saturating_add(1).saturating_add(json.len());
+            if size > limits.target_bytes {
+                return Err(
+                    Diagnostic::limited(LimitKind::TargetBytes, limits.target_bytes, size)
+                        .contextual(DiagnosticContext::PreparedRequest),
+                );
+            }
+            target.push('?');
+            target.push_str(&json);
+        } else if !query.is_empty() || whole_present {
             let size = pair_bytes(&query, 1, cancellation)?;
             let target_size = target.len().saturating_add(1).saturating_add(size);
             if target_size > limits.target_bytes {
@@ -3838,7 +3868,12 @@ fn accept_header(
             let Ok(range) = parse_media(name, true) else {
                 continue;
             };
-            if openapi32 && excluded_sequence(&range.essence) {
+            if openapi32
+                && matches!(
+                    range.essence.as_str(),
+                    "text/event-stream" | "multipart/mixed"
+                )
+            {
                 continue;
             }
             if range.parameter("q").is_some() {

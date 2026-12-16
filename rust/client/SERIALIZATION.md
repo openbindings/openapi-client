@@ -41,7 +41,22 @@ Read `Parameter::array_formats`, `BodyFieldDescription::array_formats` or
 `Operation::querystring_array_formats` to offer choices for the declared shapes.
 A fixed style refuses a choice. Otherwise a flat value uses its own style even
 when the caller selected a format for a nested value of the same field.
-`RequestBuilder::querystring_fields` supplies a complete OpenAPI 3.2 whole query.
+For an OpenAPI 3.2 whole query declared as form-urlencoded, use
+`RequestBuilder::querystring_fields`. For a JSON media type use
+`parameter(ParameterLocation::QueryString, "filter", &value)` with the declared
+name in place of `filter`. An object `{"a":1}` gives `?%7B%22a%22%3A1%7D`.
+JSON null gives `?null`. An omitted optional parameter leaves independent query
+pairs alone. A supplied JSON value cannot share its query with a fixed pair or
+a query API key.
+
+A named 3.2 multipart request can carry an object as a URL-encoded part with
+its own named encoding rules. It can also carry items as `multipart/mixed` parts
+with positional rules. The outer array supplies occurrences of the named field.
+Each inner array supplies positions in one mixed part. For example, `[[1]]`
+can carry one JSON number in one mixed part. `[1]` lacks the inner array.
+Use explicit JSON, plain text or octet-stream media for supplied positions.
+Top-level positional multipart, extra required part headers and another
+nesting level remain unsupported. See the [form tests](tests/forms.rs).
 See [the serialization policies](../../docs/policies.md#cp27).
 
 ```rust

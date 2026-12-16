@@ -233,8 +233,9 @@ OpenAPI and its cited RFCs are the only behavioral authority. The single
 from client choices, links every row to a test or case, and records verification
 scope. Edition admission is not full feature coverage. Preparation reads bounded
 static schema facts for form representations; it does no instance validation,
-default insertion or branch selection. Acquisition, remaining codecs,
-nested/positional multipart and streaming remain open work.
+default insertion or branch selection. For OpenAPI 3.2, see the [whole-query
+and nested form rules](SERIALIZATION.md). Top-level positional multipart,
+deeper nesting, streaming, acquisition and remaining codecs are outside this profile.
 
 Reference pages: [exact values and Serde](EXACT.md), [loading and source](LOADING.md),
 [resource graphs](GRAPH.md), [schema inspection](SCHEMAS.md), [forms](FORMS.md),
