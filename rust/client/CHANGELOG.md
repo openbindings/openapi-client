@@ -1,5 +1,10 @@
 # Unreleased (0.0.0)
 
+- Send a JSON whole query and write a nested URL form or positional mixed
+  part within a named OpenAPI 3.2 multipart request. Borrow staged nested
+  field names until their emitted metadata is checked.
+- Include complete JSON sequence media in generated Accept headers.
+
 - Read the explicit OpenAPI 3.2 schema dialect dated 2025-09-17. The default
   remains 2026-02-26. Indexing these previously opaque schemas makes their
   references and form facts available. Duplicate anchors can now prevent a

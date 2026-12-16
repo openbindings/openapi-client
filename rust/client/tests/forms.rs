@@ -1518,3 +1518,111 @@ fn an_exploded_item_that_changes_the_pair_name_identifies_the_item_shape() {
         Some(&DiagnosticReason::Form(FormReason::ItemPair))
     );
 }
+
+#[test]
+fn named_nested_url_forms_repeat_with_outer_items_and_use_one_shared_budget() {
+    let encode = |limit| {
+        let limits = Limits {
+            form_parts: limit,
+            ..Limits::default()
+        };
+        let doc = document(
+            "3.2.1",
+            "multipart/form-data",
+            json!({"entry":{"type":"array","items":{"type":"object","properties":{"q":{"type":"string"}}}}}),
+            json!({"entry":{"contentType":"application/x-www-form-urlencoded","encoding":{"q":{"contentType":"text/plain"}}}}),
+            limits,
+        );
+        doc.operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::value(
+                "entry",
+                &json!([{"q":"a & b"},null,{"q":"c+d"}]),
+                Limits::default(),
+            )
+            .unwrap()
+            .named_properties()])
+            .prepare()
+    };
+    let request = encode(4).unwrap();
+    let wire = std::str::from_utf8(request.body().unwrap()).unwrap();
+    assert_eq!(wire.matches("name=\"entry\"").count(), 2, "{wire}");
+    assert!(wire.contains("\r\n\r\nq=a+%26+b\r\n"), "{wire}");
+    assert!(wire.contains("\r\n\r\nq=c%2Bd\r\n"), "{wire}");
+    assert!(!wire.contains("filename"));
+    assert_eq!(limit_kind(&encode(3).unwrap_err()), LimitKind::FormParts);
+}
+
+#[test]
+fn mixed_positions_charge_the_enclosing_parts_and_boundary_limits() {
+    let prepare = |form_parts, boundary_attempts, text: &str| {
+        let limits = Limits {
+            form_parts,
+            boundary_attempts,
+            ..Limits::default()
+        };
+        let doc = document(
+            "3.2.1",
+            "multipart/form-data",
+            json!({"file":{"type":"array","items":{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"}}}}),
+            json!({"file":{"contentType":"multipart/mixed","prefixEncoding":[{"contentType":"text/plain"}],"itemEncoding":{"contentType":"application/json"}}}),
+            limits,
+        );
+        doc.operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([
+                FormField::value("file", &json!([[text, 1, 2]]), Limits::default())
+                    .unwrap()
+                    .named_properties(),
+            ])
+            .prepare()
+    };
+    let req = prepare(4, 1, "hello").unwrap();
+    let body = std::str::from_utf8(req.body().unwrap()).unwrap();
+    assert_eq!(body.matches("Content-Disposition:").count(), 1);
+    assert_eq!(body.matches("Content-Type: application/json").count(), 2);
+    assert_eq!(
+        limit_kind(&prepare(3, 1, "hello").unwrap_err()),
+        LimitKind::FormParts
+    );
+    for collision in [
+        "openapi-inner-0000000000000000",
+        "openapi-boundary-0000000000000000",
+    ] {
+        assert_eq!(
+            limit_kind(&prepare(4, 1, collision).unwrap_err()),
+            LimitKind::BoundaryAttempts
+        );
+    }
+}
+
+#[test]
+fn nested_long_names_respect_the_emitted_metadata_budget() {
+    let doc = document(
+        "3.2.1",
+        "multipart/form-data",
+        json!({"inner":{"type":"object"}}),
+        json!({"inner":{"contentType":"application/x-www-form-urlencoded","encoding":{}}}),
+        Limits {
+            form_metadata_bytes: 96,
+            ..Limits::default()
+        },
+    );
+    let mut input = json!({});
+    for i in 0..100 {
+        input[format!("{i:03}{}", "k".repeat(4093))] = json!("x");
+    }
+    let prepared = doc
+        .operation_id("send")
+        .unwrap()
+        .request()
+        .form_fields([FormField::value("inner", &input, Limits::default())
+            .unwrap()
+            .named_properties()])
+        .prepare();
+    let d = prepared.unwrap_err();
+
+    assert_eq!(limit_kind(&d), LimitKind::FormMetadataBytes);
+}

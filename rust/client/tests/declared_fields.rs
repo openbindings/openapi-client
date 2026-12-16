@@ -629,3 +629,44 @@ fn a_parameter_and_an_api_key_share_one_field() {
         }
     }
 }
+
+#[test]
+fn complete_json_sequence_media_participate_in_accept() {
+    let doc=Document::parse(r#"{"openapi":"3.2.1","paths":{"/":{"get":{"responses":{"200":{"description":"ok","content":{"application/jsonl":{},"application/x-ndjson":{},"application/json-seq":{},"application/geo+json-seq":{},"multipart/mixed":{},"text/event-stream":{}}}}}}}}"#,None,Limits::default()).unwrap();
+    let op = doc.operations().next().unwrap();
+    assert_eq!(
+        op.accept(None, &[]).unwrap().unwrap().value(),
+        b"application/geo+json-seq, application/json-seq, application/jsonl, application/x-ndjson"
+    );
+    for m in [
+        "application/jsonl",
+        "application/x-ndjson",
+        "application/json-seq",
+        "application/geo+json-seq",
+    ] {
+        assert_eq!(
+            op.accept(Some(m), &[]).unwrap().unwrap().value(),
+            m.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn json_whole_query_rejects_competing_query_pairs() {
+    for path in ["/", "/?fixed=one"] {
+        let doc = Document::parse(json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{(path):{"get":{"parameters":[{"name":"filter","in":"querystring","content":{"application/json":{}}}]}}}}).to_string(),None,Limits::default()).unwrap();
+        let op = doc.operations().next().unwrap();
+        let prepared = op
+            .request()
+            .parameter(ParameterLocation::QueryString, "filter", &json!({"a":1}))
+            .prepare();
+        if path == "/" {
+            assert_eq!(
+                prepared.unwrap().target(),
+                "https://api.example/?%7B%22a%22%3A1%7D"
+            );
+        } else {
+            assert!(prepared.is_err());
+        }
+    }
+}

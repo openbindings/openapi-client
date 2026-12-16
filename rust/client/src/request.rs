@@ -493,10 +493,6 @@ impl RequestBuilder {
         sensitive: bool,
         event: usize,
     ) {
-        if location == ParameterLocation::QueryString {
-            self.latch(value.error(Code::UnsupportedParameter));
-            return;
-        }
         self.parameters.push(ParameterDraft {
             format: None,
             location,
