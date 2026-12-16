@@ -485,6 +485,7 @@ pub struct DocumentBuilder {
     limits: Limits,
     graph_limits: GraphLimits,
     seed: Option<Arc<Store>>,
+    defer_duplicate_schema_anchors: bool,
 }
 impl DocumentBuilder {
     /// Start an empty, bounded resource set.
@@ -495,6 +496,7 @@ impl DocumentBuilder {
             limits,
             graph_limits,
             seed: None,
+            defer_duplicate_schema_anchors: false,
         }
     }
     /// Share source arenas from a snapshot, without copying its semantic caches.
@@ -505,7 +507,16 @@ impl DocumentBuilder {
             limits: document.0.limits.clone(),
             graph_limits: document.0.graph.limits.clone(),
             seed: Some(document.0.clone()),
+            defer_duplicate_schema_anchors: document.0.graph.defer_duplicate_schema_anchors,
         }
+    }
+    /// Keep unrelated operations usable when two schema anchor declarations
+    /// claim the same name in one resource. Looking up that anchor still fails
+    /// with both locations. Direct pointers to the schemas remain independent.
+    /// By default the duplicate prevents publication of the entire graph.
+    /// Builders forked from a document inherit the selected policy.
+    pub fn defer_duplicate_schema_anchors(&mut self) {
+        self.defer_duplicate_schema_anchors = true;
     }
     /// Check that a need belongs to the exact source snapshot of this transaction.
     /// Shared ResourceIds do not authorize a need from another snapshot.
@@ -958,6 +969,7 @@ impl DocumentBuilder {
             self.limits.target_bytes,
             cancellation,
         )?;
+        graph.defer_duplicate_schema_anchors = self.defer_duplicate_schema_anchors;
         crate::schema::SchemaIndex::build(&mut graph, &self.limits, cancellation)?;
         crate::Document::from_graph(graph, entry, self.limits, cancellation)
     }
@@ -1280,6 +1292,7 @@ pub(crate) struct Graph {
     untyped: Vec<(NodeKey, (ReferenceKind, Edition))>,
     pub(crate) entry: ResourceId,
     pub(crate) schemas: crate::schema::SchemaIndex,
+    pub(crate) defer_duplicate_schema_anchors: bool,
     pub(crate) reference_count: usize,
     pub(crate) target_bytes: usize,
 }
@@ -1300,6 +1313,7 @@ impl Graph {
             contexts: HashMap::new(),
             untyped: Vec::new(),
             schemas: crate::schema::SchemaIndex::default(),
+            defer_duplicate_schema_anchors: false,
             reference_count: 0,
             target_bytes,
         };
@@ -1770,6 +1784,14 @@ impl Graph {
             Ok(self.indexed_identity(uri.private, id))
         };
         let exact = lookup(&normalized)?;
+        // Exact URI matches bypass the lexical fragment lookup. Check their
+        // anchor ownership too, including when both declarations share a node.
+        if self.defer_duplicate_schema_anchors
+            && let (Some(target), ResourceFragment::Anchor(name)) = (exact, &fragment)
+            && let Some(scope) = self.schemas.scope(target)
+        {
+            self.schemas.resolve_anchor(self, scope.root, name)?;
+        }
         // Normalization preserves delimiters and does not decode `%23`. Reuse
         // its fragment-free prefix; empty query and fragment remain distinct.
         let root = match normalized.split_once('#') {

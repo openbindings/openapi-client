@@ -144,6 +144,7 @@ pub mod inspect {
     pub use crate::form_description::MediaDescription;
     pub use crate::form_description::RequestBodyDescription;
     pub use crate::media::MediaType;
+    pub use crate::paths_key::components as path_components;
     pub use crate::prepare::EffectiveOperationDescription;
     pub use crate::prepare::FieldRequirement;
     pub use crate::prepare::FieldShapeIssue;
