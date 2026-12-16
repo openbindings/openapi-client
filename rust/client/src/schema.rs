@@ -50,17 +50,22 @@ impl SchemaProfile {
     pub(crate) fn modern(&self) -> bool {
         matches!(self, Self::JsonSchema { .. })
     }
-    fn keywords_supported(&self) -> bool {
-        !matches!(self,
-            Self::JsonSchema { dialect_uri }
-                if !matches!(
-                    dialect_uri.as_str(),
-                    DRAFT2020
-                        | OAS31
-                        | OAS32
-                        | "https://spec.openapis.org/oas/3.1/dialect/2024-11-10"
-                )
+    /// Whether this client can inspect the schema keywords used by its wire
+    /// and projection logic under this exact dialect URI. This does not imply
+    /// full instance validation, dialect equivalence or URI retrieval.
+    pub fn supports_json_schema_dialect(uri: &str) -> bool {
+        matches!(
+            uri,
+            DRAFT2020
+                | OAS31
+                | OAS32
+                | "https://spec.openapis.org/oas/3.1/dialect/2024-11-10"
+                | "https://spec.openapis.org/oas/3.2/dialect/2025-09-17"
         )
+    }
+    fn keywords_supported(&self) -> bool {
+        !matches!(self, Self::JsonSchema { dialect_uri }
+            if !Self::supports_json_schema_dialect(dialect_uri))
     }
     fn for_edition(edition: Edition) -> Self {
         match edition {
@@ -378,12 +383,18 @@ struct IdentityClaim {
     first: NodeKey,
     other: Option<NodeKey>,
 }
+#[derive(Clone, Copy)]
+enum AnchorClaim {
+    Unique { node: NodeKey, dynamic: bool },
+    // Keyword positions distinguish two declarations on the same schema.
+    Duplicate { first: NodeKey, other: NodeKey },
+}
 #[derive(Default)]
 struct SchemaState {
     nodes: HashMap<NodeKey, Node>,
     scopes: Vec<Scope>,
     identities: HashMap<Option<ResourceId>, HashMap<String, IdentityClaim>>,
-    anchors: HashMap<NodeKey, HashMap<String, (NodeKey, bool)>>,
+    anchors: HashMap<NodeKey, HashMap<String, AnchorClaim>>,
     roots: HashSet<NodeKey>,
     inferred: HashMap<NodeKey, (Arc<SchemaProfile>, NodeKey)>,
     bytes: usize,
@@ -398,8 +409,22 @@ impl SchemaIndex {
     pub(crate) fn contains(&self, node: NodeKey) -> bool {
         self.node(node).is_some()
     }
-    fn anchor(&self, root: NodeKey, name: &str) -> Option<&(NodeKey, bool)> {
-        self.state.as_ref()?.anchors.get(&root)?.get(name)
+    fn anchor(&self, root: NodeKey, name: &str) -> Option<AnchorClaim> {
+        self.state.as_ref()?.anchors.get(&root)?.get(name).copied()
+    }
+    pub(crate) fn resolve_anchor(
+        &self,
+        graph: &Graph,
+        root: NodeKey,
+        name: &str,
+    ) -> Result<Option<(NodeKey, bool)>, Diagnostic> {
+        match self.anchor(root, name) {
+            Some(AnchorClaim::Unique { node, dynamic }) => Ok(Some((node, dynamic))),
+            Some(AnchorClaim::Duplicate { first, other }) => Err(graph
+                .value(other)
+                .locate(Diagnostic::identity_collision(&graph.value(first)))),
+            None => Ok(None),
+        }
     }
     pub(crate) fn indexed_identity(
         &self,
@@ -936,12 +961,36 @@ impl SchemaIndex {
                             ));
                             continue;
                         };
-                        if let Some(&(previous, dynamic)) = graph.schemas.anchor(scope.root, name) {
+                        if let Some(claim) = graph.schemas.anchor(scope.root, name) {
+                            let AnchorClaim::Unique {
+                                node: previous,
+                                dynamic,
+                            } = claim
+                            else {
+                                // Retain only the first two distinct claimants.
+                                continue;
+                            };
                             let previous = graph
                                 .value(previous)
                                 .get(if dynamic { "$dynamicAnchor" } else { "$anchor" })
                                 .expect("indexed anchor declaration");
-                            return Err(anchor.locate(Diagnostic::identity_collision(&previous)));
+                            if !graph.defer_duplicate_schema_anchors {
+                                return Err(
+                                    anchor.locate(Diagnostic::identity_collision(&previous))
+                                );
+                            }
+                            let claim = graph
+                                .schemas
+                                .state_mut()
+                                .anchors
+                                .get_mut(&scope.root)
+                                .and_then(|claims| claims.get_mut(name))
+                                .expect("indexed anchor claim");
+                            *claim = AnchorClaim::Duplicate {
+                                first: key(&previous),
+                                other: key(&anchor),
+                            };
+                            continue;
                         }
                         Self::charge(graph, name.len(), 0, &anchor)?;
                         if let Some(base) = scope.base.as_ref().and_then(ScopedUri::public_uri) {
@@ -956,7 +1005,13 @@ impl SchemaIndex {
                             .anchors
                             .entry(scope.root)
                             .or_default()
-                            .insert(name.to_owned(), (key(&value), keyword == "$dynamicAnchor"));
+                            .insert(
+                                name.to_owned(),
+                                AnchorClaim::Unique {
+                                    node: key(&value),
+                                    dynamic: keyword == "$dynamicAnchor",
+                                },
+                            );
                     }
                 }
             }
@@ -1181,45 +1236,46 @@ impl Graph {
             .expect("target physical resource");
         let untyped = resource.json.root().get("openapi").is_none()
             && resource.json.root().get("swagger").is_none();
-        let (target, dynamic) =
-            if let Some(exact) = address.exact {
-                let dynamic = matches!(&address.fragment, ResourceFragment::Anchor(name)
-                if self.schemas.anchor(root, name).is_some_and(|(_, d)| *d));
-                (exact, dynamic)
-            } else {
-                match &address.fragment {
-                    ResourceFragment::Root => (root, false),
-                    ResourceFragment::Pointer(pointer) => {
-                        let target = self.value(root).pointer(pointer).map_err(|e| {
-                            if e.code() == Code::InvalidPointer {
-                                source.error(Code::InvalidReference)
-                            } else {
-                                source.locate(e)
-                            }
-                        })?;
-                        (key(&target), false)
-                    }
-                    ResourceFragment::Anchor(name) => {
-                        if !anchor_name(name) {
-                            return Err(source.error(Code::InvalidReference));
-                        }
-                        if let Some(target) = self.schemas.anchor(root, name) {
-                            *target
-                        } else if self.schemas.contains(root) || !untyped {
-                            if self.schemas.scope(root).is_some() {
-                                self.schemas.check(root, self)?;
-                            }
-                            return Err(source.error(Code::MissingReference));
-                        } else if untyped {
-                            return Err(source.error(Code::ResourceLayoutRequired).need_fact(
-                                need(ResourceNeedKind::Layout, Some(resource.id), request()),
-                            ));
+        let (target, dynamic) = if let Some(exact) = address.exact {
+            let dynamic = matches!(&address.fragment, ResourceFragment::Anchor(name)
+                if matches!(self.schemas.anchor(root, name), Some(AnchorClaim::Unique { dynamic:true,.. })));
+            (exact, dynamic)
+        } else {
+            match &address.fragment {
+                ResourceFragment::Root => (root, false),
+                ResourceFragment::Pointer(pointer) => {
+                    let target = self.value(root).pointer(pointer).map_err(|e| {
+                        if e.code() == Code::InvalidPointer {
+                            source.error(Code::InvalidReference)
                         } else {
-                            return Err(source.error(Code::MissingReference));
+                            source.locate(e)
                         }
+                    })?;
+                    (key(&target), false)
+                }
+                ResourceFragment::Anchor(name) => {
+                    if !anchor_name(name) {
+                        return Err(source.error(Code::InvalidReference));
+                    }
+                    if let Some(target) = self.schemas.resolve_anchor(self, root, name)? {
+                        target
+                    } else if self.schemas.contains(root) || !untyped {
+                        if self.schemas.scope(root).is_some() {
+                            self.schemas.check(root, self)?;
+                        }
+                        return Err(source.error(Code::MissingReference));
+                    } else if untyped {
+                        return Err(source.error(Code::ResourceLayoutRequired).need_fact(need(
+                            ResourceNeedKind::Layout,
+                            Some(resource.id),
+                            request(),
+                        )));
+                    } else {
+                        return Err(source.error(Code::MissingReference));
                     }
                 }
-            };
+            }
+        };
         if !self.schemas.contains(target) {
             // Data under a known schema/protocol tree is deliberately inert.
             // Only an untyped region is recoverable by adding a layout.

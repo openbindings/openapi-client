@@ -15,10 +15,11 @@ uses the configured reference allowance. Dynamic-anchor resolution reports the
 initial target and `requires_dynamic_scope`, without claiming an evaluation target.
 
 Supported schema profiles are Swagger 2.0, OpenAPI 3.0, JSON Schema 2020-12, the
-OpenAPI 3.1 base/2024-11-10 dialect and OpenAPI 3.2's 2026-02-26 dialect. The latest
-applied 3.2 profile governs both authored 3.2.0 and 3.2.1 documents. Explicit root
-`$schema` and recognized OpenAPI `jsonSchemaDialect` take precedence. Unknown
-dialects remain opaque; a familiar raw field never grants a fallback dialect.
+OpenAPI 3.1 base/2024-11-10 dialect and OpenAPI 3.2's 2025-09-17 and 2026-02-26
+dialects. The 3.2 default remains 2026-02-26 for both authored 3.2.0 and 3.2.1
+documents. Explicit root `$schema` and recognized OpenAPI `jsonSchemaDialect`
+take precedence. Unknown dialects remain opaque. A familiar raw field never
+grants a fallback dialect.
 Legacy schemas do not activate modern `$id`, `$defs` or `$schema` semantics.
 
 Known schema roots with opaque dialects remain inspectable. A static reference
@@ -31,7 +32,13 @@ and unknown custom vocabulary content remain instance data.
 Indexing respects lexical `$id` resources, supported subschema positions and
 `$anchor`/`$dynamicAnchor`. URI fragments are percent-decoded once, then JSON Pointer
 escapes are decoded once. Malformed references differ from absent targets. Duplicate
-anchor declarations refuse, including two anchor keywords at one node. Physical
+anchor declarations block publication by default, including two anchor keywords at
+one node. Call `builder.defer_duplicate_schema_anchors()` before building a
+document to report a duplicate on lookup instead. References by the colliding
+name fail with both declaration sites, including absolute references. Independent
+pointers and operations remain usable. Builders forked from a published document
+inherit its policy. A collision in one lexical resource does not claim the same
+name in another resource. Physical
 pointers crossing an embedded `$id` can identify the indexed schema and record
 `CrossingPointer`; subsequent references use the target's lexical base. Retrieval
 aliases record their own noncanonical access reason. No incoming reference rebases

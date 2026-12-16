@@ -1486,3 +1486,195 @@ fn context_conflict_default_formatting_redacts_both_sources_names() {
     };
     assert!(other_location.pointer.contains("SECRET"));
 }
+
+#[test]
+fn dated_32_dialects_support_references_without_guessing_other_uris() {
+    for (suffix, supported) in [
+        ("2025-09-17", true),
+        ("2026-02-26", true),
+        ("base", false),
+        ("2025-09-17?x", false),
+        ("2025-09-17#", false),
+        ("other", false),
+    ] {
+        let uri = format!("https://spec.openapis.org/oas/3.2/dialect/{suffix}");
+        let doc = schema_doc(json!({
+            "$schema":uri, "$id":"https://example.test/record",
+            "$defs":{"inner":{"$anchor":"photo","type":"string"}},
+            "properties":{"photo":{"$ref":"#photo"}}
+        }));
+        let root = selected(&doc, "");
+        assert_eq!(root.profile(), &profile(&uri));
+        assert_eq!(root.keywords_supported(), supported, "{suffix}");
+        let child = doc.entry_resource().schema_at("/properties/photo");
+        if supported {
+            let edge = schema_edge(&child.unwrap());
+            assert_eq!(
+                edge.resolve_static().unwrap().target().profile(),
+                &profile(&uri)
+            );
+            assert_eq!(
+                run_fact(&doc, &root, "Property:photo/Types")["value"],
+                json!(["string"])
+            );
+        } else {
+            assert!(child.is_err());
+            assert!(root.references().is_err());
+        }
+    }
+}
+
+#[test]
+fn dated_32_dialects_reject_duplicate_anchors_even_in_unused_components() {
+    for (suffix, expected) in [
+        ("2025-09-17", Some(Code::IdentityCollision)),
+        ("2026-02-26", Some(Code::IdentityCollision)),
+        ("base", None),
+        ("unknown", None),
+    ] {
+        let dialect = format!("https://spec.openapis.org/oas/3.2/dialect/{suffix}");
+        let doc = json!({
+            "openapi":"3.2.1","info":{"title":"Example","version":"1"},
+            "paths":{"/health":{"get":{"responses":{"204":{"description":"ok"}}}}},
+            "components":{"schemas":{"Unused":{"$schema":dialect,"$defs":{
+                "x":{"$anchor":"shared"}, "y":{"$anchor":"shared"}
+            }}}}
+        });
+        let outcome = Document::parse(doc.to_string(), None, Default::default());
+        assert_eq!(outcome.err().map(|e| e.code()), expected, "{suffix}");
+    }
+}
+
+fn with_deferred_anchors(value: Json) -> Document {
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    builder.defer_duplicate_schema_anchors();
+    let id = builder
+        .add(ResourceInput::anonymous(value.to_string().into_bytes()))
+        .unwrap();
+    builder.build(id).unwrap()
+}
+
+#[test]
+fn deferred_anchors_preserve_independent_facts_and_both_locations() {
+    for id in [
+        None,
+        Some("tile.json"),
+        Some("https://schemas.example/tile.json"),
+    ] {
+        for second in ["$anchor", "$dynamicAnchor"] {
+            let mut node = json!({
+                "$schema":"https://spec.openapis.org/oas/3.2/dialect/2025-09-17",
+                "$defs":{
+                    "a":{"$anchor":"same","type":"string"},
+                    "b":{(second):"same","type":"integer"},
+                    "c":{"$anchor":"same","type":"null"},
+                    "d":{"$dynamicAnchor":"unique","type":"number"}
+                },
+                "properties":{
+                    "local":{"$ref":"#same"},
+                    "escaped":{"$ref":"#%73ame"},
+                    "dynamic":{"$dynamicRef":"#same"},
+                    "byid":{"$ref":format!("{}#same",id.unwrap_or(""))},
+                    "pointer":{"$ref":"#/$defs/a"},
+                    "unique":{"$dynamicRef":"#unique"}
+                }
+            });
+            if let Some(id) = id {
+                node["$id"] = json!(id);
+            }
+            let doc = with_deferred_anchors(node);
+            let fork = DocumentBuilder::from_document(&doc)
+                .build(doc.entry_resource().id())
+                .unwrap();
+            for view in [&doc, &fork] {
+                for name in ["local", "escaped", "dynamic", "byid"] {
+                    let reference = selected(view, &format!("/properties/{name}"));
+                    let error = schema_edge(&reference).resolve_static().unwrap_err();
+                    assert_eq!(error.code(), Code::IdentityCollision, "{id:?} {name}");
+                    assert_eq!(
+                        error.location().unwrap().pointer,
+                        format!("/$defs/b/{second}")
+                    );
+                    let Some(DiagnosticReason::IdentityCollision { previous }) = error.reason()
+                    else {
+                        panic!("missing prior anchor")
+                    };
+                    assert_eq!(previous.location().pointer, "/$defs/a/$anchor");
+                    assert!(error.resource_need().is_none());
+                }
+                assert_eq!(
+                    run_fact(view, &selected(view, "/properties/pointer"), "Types")["value"],
+                    json!(["string"])
+                );
+                assert!(
+                    schema_edge(&selected(view, "/properties/unique"))
+                        .resolve_static()
+                        .unwrap()
+                        .requires_dynamic_scope()
+                );
+            }
+        }
+    }
+}
+#[test]
+fn deferred_anchor_collision_on_one_node_fails_even_by_public_uri() {
+    let doc = with_deferred_anchors(json!({
+        "openapi":"3.2.1",
+        "paths":{"/health":{"get":{"responses":{"204":{"description":"ok"}}}}},
+        "components":{"schemas":{
+            "A":{"$id":"https://example.test/a","$anchor":"x","$dynamicAnchor":"x"},
+            "B":{"$id":"https://example.test/b","$anchor":"x","type":"integer"},
+            "UseA":{"$ref":"https://example.test/a#x"},
+            "UseB":{"$ref":"https://example.test/b#x"}
+        }}
+    }));
+    doc.operation("/health", inspect::Method::Get).unwrap();
+    let error = schema_edge(&selected(&doc, "/components/schemas/UseA"))
+        .resolve_static()
+        .unwrap_err();
+    assert_eq!(error.code(), Code::IdentityCollision);
+    assert_eq!(
+        error.location().unwrap().pointer,
+        "/components/schemas/A/$dynamicAnchor"
+    );
+    let Some(DiagnosticReason::IdentityCollision { previous }) = error.reason() else {
+        panic!("missing prior anchor")
+    };
+    assert_eq!(previous.location().pointer, "/components/schemas/A/$anchor");
+    assert_eq!(
+        run_fact(&doc, &selected(&doc, "/components/schemas/UseB"), "Types")["value"],
+        json!(["integer"])
+    );
+}
+
+#[test]
+fn deferred_anchors_keep_graph_limits_and_cancellation() {
+    let doc = json!({"$schema":DRAFT, "$defs":{
+        "a":{"$anchor":"same"}, "b":{"$anchor":"same"}, "c":{"$anchor":"distinct"}
+    }});
+    let limits = GraphLimits {
+        identities: 1,
+        ..GraphLimits::default()
+    };
+    let mut builder = DocumentBuilder::new(Limits::default(), limits);
+    builder.defer_duplicate_schema_anchors();
+    let id = builder
+        .add(ResourceInput::anonymous(doc.to_string().into_bytes()))
+        .unwrap();
+    assert_eq!(builder.build(id).err().unwrap().code(), Code::Limit);
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    builder.defer_duplicate_schema_anchors();
+    let id = builder
+        .add(ResourceInput::anonymous(doc.to_string().into_bytes()))
+        .unwrap();
+    let token = Cancellation::default();
+    token.cancel();
+    assert_eq!(
+        builder
+            .build_with_cancellation(id, &token)
+            .err()
+            .unwrap()
+            .code(),
+        Code::Cancelled
+    );
+}

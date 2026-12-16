@@ -1,5 +1,10 @@
 # Unreleased (0.0.0)
 
+- Read the explicit OpenAPI 3.2 schema dialect dated 2025-09-17. The default
+  remains 2026-02-26. Indexing these previously opaque schemas makes their
+  references and form facts available. Duplicate anchors can now prevent a
+  description from loading, including in unused components.
+
 - Compress JSON, forms and `RequestBuilder::serialized_body` content when a
   declared `Content-Encoding` parameter is `gzip`. Before, the header was sent with
   content that was not compressed. `identity` changes nothing, and another value

@@ -1,7 +1,10 @@
 //! Paths Object keys retain their authored identity for lookup.
 use crate::{Diagnostic, ParameterLocation, diagnostics::Code, prepare::Parameter, uri};
 
-pub(crate) fn components(key: &str) -> (&str, &str) {
+/// Split an authored Paths key at query and fragment delimiters outside
+/// template expressions. The query omits its leading delimiter. The fragment
+/// is discarded. This function does not validate the key or expand variables.
+pub fn components(key: &str) -> (&str, &str) {
     let mut expression = false;
     let mut query = None;
     for (index, c) in key.char_indices() {
@@ -26,7 +29,7 @@ pub(crate) fn valid_template(key: &str, strict: bool) -> bool {
         return false;
     }
     let mut names = std::collections::HashSet::new();
-    for component in [path, query] {
+    for (component, is_query) in [(path, false), (query, true)] {
         let mut rest = component;
         while let Some((literal, tail)) = rest.split_once('{') {
             let Some((name, after)) = tail.split_once('}') else {
@@ -34,7 +37,8 @@ pub(crate) fn valid_template(key: &str, strict: bool) -> bool {
             };
             if literal.contains('}')
                 || name.is_empty()
-                || name.contains(['{', '?', '#', '/'])
+                || name.contains(['{', '/'])
+                || ((!strict || is_query) && name.contains(['?', '#']))
                 || strict && !names.insert(name)
             {
                 return false;
@@ -227,4 +231,26 @@ fn charge(remaining: &mut usize, bytes: usize, limit: usize) -> Result<(), Diagn
         )
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{components, valid_template};
+
+    #[test]
+    fn path_delimiters_inside_expressions_belong_to_the_name_only_in_32() {
+        for name in ["a?b", "a#b", "é?key=value#x"] {
+            let path = format!("/items/{{{name}}}");
+            let key = format!("{path}?fixed=1?2#fragment");
+            assert_eq!(components(&key), (path.as_str(), "fixed=1?2"));
+            assert!(valid_template(&key, true));
+            assert!(!valid_template(&key, false));
+            let query = format!("/items?var={{{name}}}");
+            for strict in [true, false] {
+                assert!(!valid_template(&query, strict));
+            }
+        }
+        assert!(!valid_template("/items/{a#b}/{a#b}", true));
+        assert!(!valid_template("/items/{a?b", true));
+    }
 }
