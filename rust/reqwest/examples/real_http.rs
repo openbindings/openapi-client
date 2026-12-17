@@ -124,7 +124,7 @@ async fn loopback() -> Result<
             assert_eq!(body, br#"{"name":"example","labels":["local","typed"]}"#);
             if mode == "normal" {
                 let body = br#"{"id":42,"name":"example"}"#;
-                stream.write_all(format!("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).await?;
+                stream.write_all(format!("HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).await?;
                 stream.write_all(body).await?;
             } else {
                 signal.send(()).unwrap();
