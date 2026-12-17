@@ -1898,6 +1898,18 @@ impl Graph {
         kind: ReferenceKind,
         limit: usize,
     ) -> Result<crate::graph::ResolvedReference, Diagnostic> {
+        self.resolve_counted(node, kind, limit, &mut 0)
+    }
+
+    // A caller continuing after an unavailable resource must still account for
+    // every attempted hop, including the one that needed the missing resource.
+    pub(crate) fn resolve_counted(
+        &self,
+        node: &Value,
+        kind: ReferenceKind,
+        limit: usize,
+        hops: &mut usize,
+    ) -> Result<crate::graph::ResolvedReference, Diagnostic> {
         let edition = self.context(node, kind)?;
         let mut current = node.clone();
         let mut seen = HashSet::new();
@@ -1996,6 +2008,7 @@ impl Graph {
             let text = reference
                 .as_str()
                 .ok_or_else(|| reference.error(Code::InvalidReference))?;
+            *hops = chain.len();
             let (next, is_canonical) = self.target(&reference, text, kind, edition)?;
             canonical &= is_canonical;
             current = next;

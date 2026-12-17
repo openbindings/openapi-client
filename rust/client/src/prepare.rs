@@ -468,6 +468,9 @@ pub struct SecurityAlternative {
     /// OpenAPI requires each name to correspond to one, so any entry here makes this
     /// alternative unusable: preparing a request that elects it refuses with
     /// `UndefinedSecurityScheme`, and `requirements` lists only its declared schemes.
+    /// In [explicit selection inspection](Operation::describe_for_security_selection),
+    /// this also includes names whose declaration needs an unavailable resource.
+    /// Preparing such a name still reports the original resource diagnostic.
     /// Other alternatives are unaffected.
     pub undefined_schemes: Vec<String>,
 }
@@ -817,26 +820,28 @@ impl<'a> DescriptorWork<'a> {
         let work_left = self.limits.descriptor_work - self.usage.references;
         let nodes_left = self.limits.nodes - self.usage.nodes;
         let remaining = work_left.min(nodes_left).min(self.limits.reference_steps);
-        let resolved = graph.resolve(source, kind, remaining).map_err(|error| {
-            if error.code() == Code::Limit && remaining < self.limits.reference_steps {
-                let (kind, maximum) = if work_left <= nodes_left {
-                    (LimitKind::DescriptorWork, self.limits.descriptor_work)
+        let mut hops = 0;
+        let resolved = graph
+            .resolve_counted(source, kind, remaining, &mut hops)
+            .map_err(|error| {
+                if error.code() == Code::Limit && remaining < self.limits.reference_steps {
+                    let (kind, maximum) = if work_left <= nodes_left {
+                        (LimitKind::DescriptorWork, self.limits.descriptor_work)
+                    } else {
+                        (LimitKind::DescriptorNodes, self.limits.nodes)
+                    };
+                    error.reasoned(DiagnosticReason::Limit {
+                        kind,
+                        maximum,
+                        actual: maximum.saturating_add(1),
+                    })
                 } else {
-                    (LimitKind::DescriptorNodes, self.limits.nodes)
-                };
-                error.reasoned(DiagnosticReason::Limit {
-                    kind,
-                    maximum,
-                    actual: maximum.saturating_add(1),
-                })
-            } else {
-                error
-            }
-        })?;
-        let hops = resolved.chain.len().saturating_sub(1);
+                    error
+                }
+            });
         self.usage.references += hops;
         self.usage.nodes += hops;
-        Ok(resolved)
+        resolved
     }
 }
 
@@ -1499,7 +1504,7 @@ impl Operation {
         &self,
         cancellation: &crate::Cancellation,
     ) -> Result<EffectiveOperationDescription, Diagnostic> {
-        self.describe_inner(cancellation, false)
+        self.describe_inner(cancellation, false, None)
             .map_err(|e| e.bind_graph(&self.store))
     }
     /// Inspect the request and resolved response declarations for content negotiation.
@@ -1510,8 +1515,31 @@ impl Operation {
         &self,
         cancellation: &crate::Cancellation,
     ) -> Result<NegotiationDescription, Diagnostic> {
+        self.negotiation(cancellation, None)
+    }
+
+    /// Like [negotiation](Self::describe_for_negotiation), but retain alternatives
+    /// when a security scheme needs an unavailable external resource. The second
+    /// result identifies the first such need. Affected names remain in
+    /// [SecurityAlternative::undefined_schemes] at the original alternative index.
+    /// Never treat a partial requirement as complete or choose an implicit fallback.
+    /// This does not fetch resources or relax any request preparation checks.
+    pub fn describe_for_security_selection(
+        &self,
+        cancellation: &crate::Cancellation,
+    ) -> Result<(NegotiationDescription, Option<Diagnostic>), Diagnostic> {
+        let mut missing = None;
+        let description = self.negotiation(cancellation, Some(&mut missing))?;
+        Ok((description, missing.map(|e| e.bind_graph(&self.store))))
+    }
+
+    fn negotiation(
+        &self,
+        cancellation: &crate::Cancellation,
+        missing: Option<&mut Option<Diagnostic>>,
+    ) -> Result<NegotiationDescription, Diagnostic> {
         let d = self
-            .describe_inner(cancellation, true)
+            .describe_inner(cancellation, true, missing)
             .map_err(|e| e.bind_graph(&self.store))?;
         Ok(NegotiationDescription {
             path: d.path,
@@ -1551,6 +1579,7 @@ impl Operation {
         &self,
         cancellation: &crate::Cancellation,
         negotiation: bool,
+        missing: Option<&mut Option<Diagnostic>>,
     ) -> Result<EffectiveOperationDescription, Diagnostic> {
         let mut work = DescriptorWork::with_cancellation(&self.store.limits, cancellation);
         let mut facts = crate::schema_facts::FactWork::new(&self.store.limits, cancellation);
@@ -1607,7 +1636,7 @@ impl Operation {
             request_body,
             responses,
             ignored_response_keys,
-            security: self.security_descriptions(&mut work)?,
+            security: self.security_descriptions(&mut work, missing)?,
         })
     }
     fn response_declarations(
@@ -1646,6 +1675,7 @@ impl Operation {
     fn security_descriptions(
         &self,
         work: &mut DescriptorWork<'_>,
+        mut missing: Option<&mut Option<Diagnostic>>,
     ) -> Result<Vec<SecurityAlternative>, Diagnostic> {
         let Some(security) = self
             .value()
@@ -1670,15 +1700,27 @@ impl Operation {
             {
                 // A name that corresponds to no declared scheme makes only this
                 // alternative unusable; the others are described as declared.
-                let Some(declared) =
-                    security_source(&self.store.graph, &root, name, &scopes_source)?
-                else {
-                    undefined_schemes.push(work.text(&authored, name)?);
-                    continue;
+                let resolved = security_source(&self.store.graph, &root, name, &scopes_source)
+                    .and_then(|source| {
+                        source
+                            .map(|v| {
+                                work.resolve(&self.store.graph, &v, ReferenceKind::SecurityScheme)
+                            })
+                            .transpose()
+                    });
+                let declared = match (resolved, missing.as_deref_mut()) {
+                    (Ok(Some(d)), _) => Some((describe_security(&d.target, edition, work)?, d)),
+                    (Ok(None), _) => {
+                        undefined_schemes.push(work.text(&authored, name)?);
+                        continue;
+                    }
+                    (Err(error), Some(first)) if error.code() == Code::ResourceUnavailable => {
+                        first.get_or_insert(error);
+                        work.step(&scopes_source)?;
+                        None
+                    }
+                    (Err(error), _) => return Err(error),
                 };
-                let declaration =
-                    work.resolve(&self.store.graph, &declared, ReferenceKind::SecurityScheme)?;
-                let scheme = describe_security(&declaration.target, edition, work)?;
                 let mut scopes = vec![];
                 for scope in scopes_source
                     .elements()
@@ -1694,6 +1736,10 @@ impl Operation {
                     );
                 }
                 work.entry(&scopes_source)?;
+                let Some((scheme, declaration)) = declared else {
+                    undefined_schemes.push(work.text(&authored, name)?);
+                    continue;
+                };
                 requirements.push(SecurityRequirement {
                     name: work.text(&authored, name)?,
                     scopes,

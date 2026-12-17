@@ -104,6 +104,14 @@ its source. Earlier editions retain undefined-name refusal. Reference target
 interpretation must match the originating feature family; cross-family protocol
 references refuse rather than translate.
 
+`Operation::describe_for_security_selection` lets a host inspect alternatives
+when an external scheme resource is unavailable. It returns the first missing
+resource diagnostic alongside the description. Each affected alternative keeps
+its index and lists the missing names in `undefined_schemes`. Only a complete,
+explicitly selected alternative is a candidate for preparation. Ordinary
+description and negotiation remain strict. Inspection never retrieves a resource
+or authorizes credentials for a destination.
+
 For 3.2, `$self` establishes description identity and relative reference base.
 The exact identifier, including a nonempty fragment, aliases the resource root;
 the fragment-free URI supplies the relative base. Retrieval aliases remain usable
