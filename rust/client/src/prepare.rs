@@ -1929,7 +1929,6 @@ fn serialize_legacy(
         }
     };
     let name = encode(name);
-    let mut pairs = Vec::new();
     let value = if let Some(items) = v.elements() {
         let collection = collection.ok_or_else(|| v.error(Code::UnsupportedValue))?;
         if items.len() == 0 {
@@ -1939,9 +1938,6 @@ fn serialize_legacy(
             .map(|item| scalar(&item).map(|s| encode(&s)))
             .collect::<Result<Vec<_>, _>>()?;
         let delimiter = collection_delimiter(collection).expect("declared collection format");
-        if collection == "multi" && loc == ParameterLocation::Query {
-            pairs.extend(items.iter().map(|s| (name.clone(), s.clone())));
-        }
         let delimiter = if delimiter == "," {
             ",".to_owned()
         } else {
@@ -1951,9 +1947,7 @@ fn serialize_legacy(
     } else {
         encode(&scalar(v)?)
     };
-    if pairs.is_empty() {
-        pairs.push((name, value.clone()));
-    }
+    let pairs = vec![(name, value.clone())];
     Ok(Serialized { value, pairs })
 }
 impl Operation {
@@ -2782,7 +2776,12 @@ impl Operation {
             {
                 return Err(p.node.error(Code::InvalidSelection));
             }
-            let scalar = if self.store.edition == Ok(Edition::Swagger20) {
+            // Only repeated pairs expand the name. A single pair may be
+            // placed under a shorter Paths key alias, so its declared name
+            // need not count against the final request target.
+            let repeated = p.collection.as_deref() == Some("multi")
+                && value.value.elements().is_some_and(|items| items.len() > 1);
+            let scalar = if self.store.edition == Ok(Edition::Swagger20) && !repeated {
                 serialize_legacy(&value.value, p.location, p.collection.as_deref(), &p.name)
             } else {
                 let header = matches!(
@@ -3550,6 +3549,26 @@ fn walk_parameter(
             return Err(parameter.node.error(Code::InvalidSelection));
         }
         return crate::style::walk_content(value, &parameter.name, codec, emit);
+    }
+    // Swagger multi carries one pair per scalar. Use the same bounded
+    // two-pass encoder as other query pairs, without RFC 6570 omissions
+    // or reformatting exact numeral spellings.
+    if parameter.collection.as_deref() == Some("multi") {
+        use crate::style::{Atom, Event, Name};
+        let items = value
+            .elements()
+            .ok_or_else(|| value.error(Code::UnsupportedValue))?;
+        for item in items {
+            let atom = match item.kind() {
+                ValueKind::String => Atom::Scalar(&item),
+                ValueKind::Number | ValueKind::Boolean => Atom::Json(&item),
+                _ => return Err(item.error(Code::UnsupportedValue)),
+            };
+            emit(Event::Begin(Name::Plain(&parameter.name)))?;
+            emit(Event::Atom(atom))?;
+            emit(Event::End)?;
+        }
+        return Ok(());
     }
     let config = parameter.config();
     if parameter.location == ParameterLocation::Query {
@@ -4572,6 +4591,31 @@ mod parameter_work_tests {
             source["servers"] = json!([{"url":"https://api.example"}]);
         }
         Document::parse(source.to_string(), None, limits).unwrap()
+    }
+
+    #[test]
+    fn swagger_pair_sink_can_stop_before_an_invalid_later_item() {
+        let source = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+            "paths":{"/":{"get":{"operationId":"read","parameters":[{"in":"query","name":"q","type":"array","collectionFormat":"multi","items":{"type":"string"}}]}}}});
+        let doc = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+        let op = doc.operation_id("read").unwrap();
+        let mut work = DescriptorWork::new(&doc.0.limits);
+        let params = op
+            .parameter_declarations(&HashSet::new(), &mut work)
+            .unwrap();
+        let data = Value::parse(r#"["x","y",{}]"#, Limits::default()).unwrap();
+        let mut seen = 0;
+        let result = walk_parameter(&data, &params[0], None, 1024, &mut |event| {
+            if matches!(event, crate::style::Event::Begin(_)) {
+                seen += 1;
+                if seen == 2 {
+                    return Err(Diagnostic::new(Code::Cancelled));
+                }
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().code(), Code::Cancelled);
+        assert_eq!(seen, 2);
     }
 
     #[test]
