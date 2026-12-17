@@ -62,6 +62,17 @@ Use `describe_for_negotiation(&cancellation)` to inspect inputs, security and
 resolved Response Objects when choosing an Accept header. In OpenAPI 3.2 a
 missing Media Type Object target leaves its response content key available.
 Use `describe()` for response schemas and encodings.
+
+To request a declared event stream explicitly, call
+`operation.accept(Some("text/event-stream"), &[])` and pass the returned
+header to `operation.request().header(header)`. Automatic negotiation in
+OpenAPI 3.2 still omits concrete event-stream keys. For a newly supported
+concrete choice, the client resolves each matching success declaration
+using the most specific applicable key. Whole-stream `schema` and
+`itemSchema` may occur together, separately, or neither. Negotiating a
+header does not check payload values or establish framing. An existing
+wildcard match can still supply the header without inspecting media details.
+
 Descriptions can retain unsupported declarations; they do not guarantee a call
 can be prepared. A security alternative naming a scheme the document does not declare
 lists that name in `undefined_schemes` and cannot be elected; the operation and

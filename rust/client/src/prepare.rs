@@ -2523,6 +2523,10 @@ impl Operation {
     }
     /// Build the Accept field for a concrete success media type and the status
     /// codes whose error representations the caller wants to negotiate.
+    /// In OpenAPI 3.2, explicitly selecting text/event-stream may use concrete
+    /// declarations. This does not offer SSE automatically or validate payloads.
+    /// A matching wildcard alone still allows an Accept header and says nothing
+    /// about the framing or schemas of a response.
     pub fn accept(
         &self,
         media: Option<&str>,
@@ -2531,13 +2535,8 @@ impl Operation {
         let cancel = crate::Cancellation::default();
         let compiled = self.compiled(&cancel)?;
         let declarations = self.request_declarations(&compiled, &cancel)?;
-        accept_header(
-            &declarations.responses,
-            media,
-            failure_statuses,
-            &self.store.limits,
-            self.store.edition == Ok(Edition::OpenApi32),
-        )
+        accept_header(self, &declarations.responses, media, failure_statuses)
+            .map_err(|e| e.bind_graph(&self.store))
     }
     /// Prepare supported parameters, body and scoped credentials into a finite immutable request.
     /// Inspection remains usable when preparation returns a located refusal.
@@ -3152,15 +3151,7 @@ impl Operation {
             .any(|h| h.name().eq_ignore_ascii_case("accept"))
             && let Some(accept) = declarations
                 .accept
-                .get_or_init(|| {
-                    accept_header(
-                        &declarations.responses,
-                        None,
-                        &[],
-                        &limits,
-                        self.store.edition == Ok(Edition::OpenApi32),
-                    )
-                })
+                .get_or_init(|| accept_header(self, &declarations.responses, None, &[]))
                 .as_ref()
                 .map_err(Clone::clone)?
         {
@@ -3926,32 +3917,93 @@ fn excluded_sequence(essence: &str) -> bool {
             | "multipart/mixed"
     ) || essence.ends_with("+json-seq")
 }
+// Use the same status precedence during selection and when a response arrives.
+fn response_for_status(responses: &[(String, Value)], status: u16) -> Option<&(String, Value)> {
+    let exact = status.to_string();
+    let range = format!("{}XX", status / 100);
+    [exact.as_str(), range.as_str(), "default"]
+        .into_iter()
+        .find_map(|key| responses.iter().find(|(s, _)| s == key))
+}
+
+// This path only adds an explicit SSE choice where ordinary matching
+// found none. Don't resolve an unrelated media entry or a shadowed
+// status. A single header applies to all matching success responses.
+fn event_stream_available(
+    operation: &Operation,
+    responses: &[(String, Value)],
+    selected: &MediaType,
+) -> Result<bool, Diagnostic> {
+    if operation.method() == Method::Head {
+        return Ok(false);
+    }
+    let mut work = DescriptorWork::new(&operation.store.limits);
+    let mut found = false;
+    for (status, response) in responses {
+        let eligible = match status.as_str() {
+            "204" | "205" => false,
+            "2XX" | "default" => (200..300).any(|code| {
+                !matches!(code, 204 | 205)
+                    && response_for_status(responses, code).is_some_and(|(s, _)| s == status)
+            }),
+            _ => status.starts_with('2'),
+        };
+        if !eligible {
+            continue;
+        }
+        let Some(content) = response.get("content") else {
+            continue;
+        };
+        let mut best = None;
+        let mut tied = false;
+        for (name, value) in content.members().into_iter().flatten() {
+            work.admit_text(&value, name)?;
+            let Ok(key) = parse_media(name, false) else {
+                continue;
+            };
+            if let Some(rank) = media_matches(&key, selected) {
+                if best.as_ref().is_none_or(|(old, _)| rank > *old) {
+                    best = Some((rank, value));
+                    tied = false;
+                } else if best.as_ref().is_some_and(|(old, _)| rank == *old) {
+                    tied = true;
+                }
+            }
+        }
+        if tied {
+            return Err(content.error(Code::AmbiguousSelection));
+        }
+        let Some((_, entry)) = best else { continue };
+        let media = operation.resolve_media(&entry, &mut work)?;
+        // Whole-stream and per-item schemas are independently optional.
+        // Header negotiation checks their shapes, not their contents.
+        for field in ["schema", "itemSchema"] {
+            if let Some(schema) = media.get(field)
+                && !matches!(schema.kind(), ValueKind::Object | ValueKind::Boolean)
+            {
+                return Err(schema.error(Code::InvalidDeclaration));
+            }
+        }
+        found = true;
+    }
+    Ok(found)
+}
 fn accept_header(
+    operation: &Operation,
     responses: &[(String, Value)],
     selected: Option<&str>,
     failures: &[u16],
-    limits: &Limits,
-    openapi32: bool,
 ) -> Result<Option<Header>, Diagnostic> {
     use std::collections::BTreeSet;
+    let limits = &operation.store.limits;
+    let openapi32 = operation.store.edition == Ok(Edition::OpenApi32);
     let selected = selected.map(|s| parse_media(s, false)).transpose()?;
     let mut ranges = BTreeSet::new();
     let mut matched = false;
     let mut success_keys = false;
     let mut success_range = false;
     let mut bytes = 0usize;
-    let status_key = |status: u16| {
-        let exact = status.to_string();
-        let range = format!("{}XX", status / 100);
-        [exact.as_str(), range.as_str(), "default"]
-            .into_iter()
-            .find_map(|k| {
-                responses
-                    .iter()
-                    .find(|(s, _)| s == k)
-                    .map(|(s, _)| s.as_str())
-            })
-    };
+    let status_key = |status| response_for_status(responses, status).map(|(s, _)| s.as_str());
     for (status, response) in responses {
         let Some(content) = response.get("content") else {
             continue;
@@ -4002,6 +4054,13 @@ fn accept_header(
         }
     }
     if let Some(media) = selected {
+        if !matched
+            && openapi32
+            && media.essence() == "text/event-stream"
+            && media.parameter("q").is_none()
+        {
+            matched = event_stream_available(operation, responses, &media)?;
+        }
         if !matched || media.parameter("q").is_some() {
             return Err(Diagnostic::new(Code::InvalidMedia));
         }
@@ -4599,14 +4658,7 @@ impl PreparedRequest {
             .expect("prepared request declarations")
             .as_ref()
             .expect("successful request declarations");
-        let exact = status.to_string();
-        let range = format!("{}XX", status / 100);
-        for key in [exact.as_str(), range.as_str(), "default"] {
-            if let Some((k, v)) = declarations.responses.iter().find(|(k, _)| k == key) {
-                return Some((k, v.clone()));
-            }
-        }
-        None
+        response_for_status(&declarations.responses, status).map(|(k, v)| (k.as_str(), v.clone()))
     }
 }
 
