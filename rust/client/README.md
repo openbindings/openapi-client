@@ -58,6 +58,10 @@ OpenAPI ignores. Check `Parameter::unsupported_reason()` before offering or
 supplying a value. `servers()` builds the effective server choices, which `describe()` leaves out because operations usually inherit one
 list: for OpenAPI 3.x, `inspect().servers` is the declaration they share, so a
 caller can build each distinct list once. `inspect()` exposes authored data.
+Use `describe_for_negotiation(&cancellation)` to inspect inputs, security and
+resolved Response Objects when choosing an Accept header. In OpenAPI 3.2 a
+missing Media Type Object target leaves its response content key available.
+Use `describe()` for response schemas and encodings.
 Descriptions can retain unsupported declarations; they do not guarantee a call
 can be prepared. A security alternative naming a scheme the document does not declare
 lists that name in `undefined_schemes` and cannot be elected; the operation and

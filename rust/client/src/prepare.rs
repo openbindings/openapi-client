@@ -539,6 +539,25 @@ pub struct EffectiveOperationDescription {
     pub security: Vec<SecurityAlternative>,
 }
 
+/// Inputs, security, and resolved response declarations for request negotiation.
+/// Targets retain their original content maps, including unusable keys. A key
+/// alone does not establish that a representation is available or supported.
+/// For effective response representations use [`Operation::describe`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct NegotiationDescription {
+    /// Authored path template.
+    pub path: String,
+    /// Effective non-body parameter declarations.
+    pub parameters: Vec<Parameter>,
+    /// Effective request body, including its representation details.
+    pub request_body: Option<crate::inspect::RequestBodyDescription>,
+    /// Status selectors paired with their resolved Response Objects.
+    pub responses: Vec<(String, crate::graph::ResolvedReference)>,
+    /// Effective security alternatives.
+    pub security: Vec<SecurityAlternative>,
+}
+
 pub(crate) struct Compiled {
     default_target: OnceLock<Result<String, Diagnostic>>,
     parameters: Arc<[Parameter]>,
@@ -734,7 +753,7 @@ impl<'a> DescriptorWork<'a> {
             source,
         )
     }
-    pub(crate) fn text(&mut self, source: &Value, text: &str) -> Result<String, Diagnostic> {
+    fn admit_text(&mut self, source: &Value, text: &str) -> Result<(), Diagnostic> {
         self.entry(source)?;
         Self::admit(
             &mut self.usage.bytes,
@@ -742,7 +761,10 @@ impl<'a> DescriptorWork<'a> {
             self.limits.document_bytes,
             LimitKind::DescriptorBytes,
             source,
-        )?;
+        )
+    }
+    pub(crate) fn text(&mut self, source: &Value, text: &str) -> Result<String, Diagnostic> {
+        self.admit_text(source, text)?;
         let mut copy = String::with_capacity(text.len());
         // Respect UTF-8 boundaries while observing cancellation during large copies.
         let mut start = 0;
@@ -1477,8 +1499,31 @@ impl Operation {
         &self,
         cancellation: &crate::Cancellation,
     ) -> Result<EffectiveOperationDescription, Diagnostic> {
-        self.describe_inner(cancellation)
+        self.describe_inner(cancellation, false)
             .map_err(|e| e.bind_graph(&self.store))
+    }
+    /// Inspect the request and resolved response declarations for content negotiation.
+    /// OpenAPI 3.2 response content keys require no Media Type Object dereference.
+    /// Earlier editions retain their usual declaration checks. The same per-description
+    /// budgets as [`Self::describe`] apply, including to repeated response keys.
+    pub fn describe_for_negotiation(
+        &self,
+        cancellation: &crate::Cancellation,
+    ) -> Result<NegotiationDescription, Diagnostic> {
+        let d = self
+            .describe_inner(cancellation, true)
+            .map_err(|e| e.bind_graph(&self.store))?;
+        Ok(NegotiationDescription {
+            path: d.path,
+            parameters: d.parameters,
+            request_body: d.request_body,
+            responses: d
+                .responses
+                .into_iter()
+                .map(|r| (r.status, r.declaration))
+                .collect(),
+            security: d.security,
+        })
     }
     /// Effective target choices in election order, built on each call under the same
     /// per-construction budgets as `describe`. Operations often inherit one list: for
@@ -1505,6 +1550,7 @@ impl Operation {
     fn describe_inner(
         &self,
         cancellation: &crate::Cancellation,
+        negotiation: bool,
     ) -> Result<EffectiveOperationDescription, Diagnostic> {
         let mut work = DescriptorWork::with_cancellation(&self.store.limits, cancellation);
         let mut facts = crate::schema_facts::FactWork::new(&self.store.limits, cancellation);
@@ -1522,15 +1568,25 @@ impl Operation {
         for (status, declaration) in
             self.response_declarations(&mut work, Some(&mut ignored_response_keys))?
         {
-            let media = self.media_descriptions(
-                &declaration.target,
-                (self.store.edition == Ok(Edition::Swagger20)).then_some("produces"),
-                &mut work,
-            )?;
+            let keys_only = negotiation && self.store.edition == Ok(Edition::OpenApi32);
+            let media = if keys_only {
+                admit_response_keys(&declaration.target, &mut work)?;
+                Vec::new()
+            } else {
+                self.media_descriptions(
+                    &declaration.target,
+                    (self.store.edition == Ok(Edition::Swagger20)).then_some("produces"),
+                    &mut work,
+                )?
+            };
             work.entry(&declaration.target)?;
             responses.push(ResponseDescription {
                 status,
-                ignored_media: ignored_media(&declaration.target, &mut work)?,
+                ignored_media: if keys_only {
+                    Vec::new()
+                } else {
+                    ignored_media(&declaration.target, &mut work)?
+                },
                 declaration,
                 media: media
                     .into_iter()
@@ -3813,6 +3869,34 @@ fn serialize_style(
             pairs: Vec::new(),
         })
     }
+}
+
+// In 3.2 the key, including any parameters, belongs to the Response
+// Object. A referenced Media Type Object supplies details, not a key.
+// Charge every key on each use before parsing, even one we would ignore.
+// No key copies, schema inspection or media lookups are needed here.
+fn admit_response_keys(node: &Value, work: &mut DescriptorWork<'_>) -> Result<(), Diagnostic> {
+    if let Some(content) = node.get("content") {
+        for (key, value) in content
+            .members()
+            .ok_or_else(|| content.error(Code::InvalidDeclaration))?
+        {
+            work.entry(&value)?;
+            work.admit_text(&value, key)?;
+            if parse_media(key, true).is_err() {
+                continue;
+            }
+            if value.kind() != ValueKind::Object {
+                return Err(value.error(Code::InvalidDeclaration));
+            }
+            if let Some(reference) = value.get("$ref")
+                && reference.as_str().is_none()
+            {
+                return Err(reference.error(Code::InvalidReference));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn ignored_media(

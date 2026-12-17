@@ -149,6 +149,7 @@ pub mod inspect {
     pub use crate::prepare::FieldRequirement;
     pub use crate::prepare::FieldShapeIssue;
     pub use crate::prepare::FieldShapeReason;
+    pub use crate::prepare::NegotiationDescription;
     pub use crate::prepare::OAuthFlowDescription;
     pub use crate::prepare::Parameter;
     pub use crate::prepare::ResponseDescription;
