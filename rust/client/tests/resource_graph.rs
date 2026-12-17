@@ -869,3 +869,68 @@ fn local_references_name_the_targets_that_need_a_layout() {
     limits.layout_roots = 1;
     assert_eq!(named(&build(limits).0).len(), 1);
 }
+
+#[test]
+fn security_selection_keeps_unavailable_names_and_original_indices() {
+    let bytes = br##"{"openapi":"3.2.0","servers":[{"url":"https://api.example"}],
+    "components":{"securitySchemes":{"local":{"type":"http","scheme":"bearer"},"alias":{"$ref":"auth.json"}}},
+    "security":[{"remote.json":[],"local":[]},{"alias":[]},{}],
+    "paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}"##;
+    let doc = Document::parse(bytes, Some("https://docs.example/root"), Limits::default()).unwrap();
+    let op = doc.operation("/x", Method::Get).unwrap();
+    let cancel = Cancellation::default();
+    assert_eq!(
+        op.describe_for_negotiation(&cancel).unwrap_err().code(),
+        Code::ResourceUnavailable
+    );
+    let (d, reason) = op.describe_for_security_selection(&cancel).unwrap();
+    assert_eq!(
+        reason.unwrap().resource_need().unwrap().requested_uri(),
+        Some("https://docs.example/remote.json")
+    );
+    assert_eq!(d.security.len(), 3);
+    assert_eq!(d.security[0].undefined_schemes, ["remote.json"]);
+    assert_eq!(d.security[0].requirements[0].name, "local");
+    assert_eq!(d.security[1].undefined_schemes, ["alias"]);
+    assert!(d.security[2].undefined_schemes.is_empty());
+    assert!(d.security[2].requirements.is_empty());
+    for i in 0..2 {
+        assert_eq!(
+            op.request().security(i).prepare().unwrap_err().code(),
+            Code::ResourceUnavailable
+        );
+    }
+    assert!(op.request().security(2).prepare().is_ok());
+    assert_eq!(op.describe().unwrap_err().code(), Code::ResourceUnavailable);
+    cancel.cancel();
+    assert_eq!(
+        op.describe_for_security_selection(&cancel)
+            .unwrap_err()
+            .code(),
+        Code::Cancelled
+    );
+}
+
+#[test]
+fn failed_scheme_hops_count_toward_the_shared_descriptor_budget() {
+    let bytes =
+        br##"{"openapi":"3.2.0","components":{"securitySchemes":{"alias":{"$ref":"auth.json"}}},
+    "security":[{"alias":[]},{"alias":[]},{}],"paths":{"/x":{"get":{}}}}"##;
+    let inspect = |descriptor_work| {
+        let doc = Document::parse(
+            bytes,
+            Some("https://docs.example/root"),
+            Limits {
+                descriptor_work,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        doc.operation("/x", Method::Get)
+            .unwrap()
+            .describe_for_security_selection(&Cancellation::default())
+    };
+    // Each alias costs a declaration, an attempted hop and an unavailable name.
+    assert_eq!(inspect(5).unwrap_err().code(), Code::Limit);
+    assert_eq!(inspect(6).unwrap().0.security.len(), 3);
+}
