@@ -292,6 +292,46 @@ impl ResponseAdmission {
     }
 }
 
+/// Stage at which this request's body byte limit stopped streaming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamLimit {
+    /// The wire representation exceeded the allowance. Decoded output may be shorter.
+    Wire,
+    /// The decoded representation exceeded the allowance.
+    Decoded,
+}
+
+/// A host offered an admitted prefix to a streaming consumer.
+/// The retained bytes are diagnostic evidence, never an independently complete body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamEvidence {
+    /// Body bytes offered, including an offer interrupted or refused by the consumer.
+    pub offered: usize,
+    /// Which request allowance, if any, caused truncation.
+    pub limit: Option<StreamLimit>,
+}
+
+impl StreamEvidence {
+    fn valid(self, input: &ResponseInput, maximum: usize) -> bool {
+        if self.offered < input.bytes.len() || self.offered > maximum {
+            return false;
+        }
+        match self.limit {
+            None => true,
+            Some(_) if input.body_state != BodyState::Truncated => false,
+            Some(StreamLimit::Wire) => match input.provenance {
+                Provenance::Wire => self.offered == maximum,
+                Provenance::HostDelivered => true,
+                Provenance::Decoded | Provenance::Unknown => false,
+            },
+            Some(StreamLimit::Decoded) => {
+                self.offered == maximum && input.provenance == Provenance::HostDelivered
+            }
+        }
+    }
+}
+
 /// Response metadata and finite body delivered by the host.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -300,9 +340,11 @@ pub struct ResponseInput {
     pub status: u16,
     /// Delivered entries in host delivery order; interpreted through header_fidelity.
     pub headers: Vec<Header>,
-    /// Bytes delivered so far. Core retains at most its configured limit.
+    /// Set when bytes are a diagnostic prefix of a streamed response.
+    pub stream: Option<StreamEvidence>,
+    /// Bytes retained so far. Core retains at most its configured limit.
     pub bytes: Arc<[u8]>,
-    /// Whether these bytes end at representation completion.
+    /// Completion of body delivery, independent of evidence retention.
     pub body_state: BodyState,
     /// Explicit body-source and interpretation evidence.
     pub provenance: Provenance,
@@ -331,6 +373,7 @@ impl ResponseInput {
             bytes,
             body_state,
             provenance,
+            stream: None,
             opaque_redirect: false,
             header_fidelity: HeaderFidelity::Unknown,
             header_delivery: HeaderDelivery::Unspecified,
@@ -427,7 +470,7 @@ impl ReceivedResponse {
         if self.header_delivery() == HeaderDelivery::Incomplete || self.omitted_header_lines > 0 {
             return Err(Diagnostic::new(Code::IncompleteHeaders));
         }
-        if self.body_state() != BodyState::Complete {
+        if self.body_state() != BodyState::Complete || self.input.stream.is_some() {
             return Err(self.incomplete_body());
         }
         if self.raw().is_empty() {
@@ -473,7 +516,12 @@ impl ReceivedResponse {
     fn incomplete_body(&self) -> Diagnostic {
         let incomplete = Diagnostic::new(Code::IncompleteBody);
         let maximum = self.limits.body_bytes;
-        if self.body_state() == BodyState::Truncated && self.raw().len() == maximum {
+        if self.body_state() == BodyState::Truncated
+            && self.input.stream.map_or_else(
+                || self.raw().len() == maximum,
+                |stream| stream.limit.is_some(),
+            )
+        {
             incomplete.reasoned(DiagnosticReason::Limit {
                 kind: LimitKind::BodyBytes,
                 maximum,
@@ -565,9 +613,27 @@ impl Outcome {
             .find(|h| h.name().eq_ignore_ascii_case(name))
             .map(Header::value)
     }
-    /// Bounded host-delivered bytes. An empty response body is Some(&[]).
+    /// Admitted bytes offered to a streaming receiver, independent of
+    /// completion. A failed or cancelled receiver need not accept them.
+    pub fn streamed_bytes(&self) -> Option<usize> {
+        Some(self.response.as_ref()?.input.stream?.offered)
+    }
+    /// Which body allowance stopped a streamed response. The limit applies
+    /// separately to wire and decoded bytes. See also [Self::body_state].
+    pub fn stream_limit(&self) -> Option<StreamLimit> {
+        self.response.as_ref()?.input.stream?.limit
+    }
+    /// Diagnostic prefix of a streamed response. Never use as a complete body.
+    pub fn stream_prefix(&self) -> Option<&[u8]> {
+        self.streamed_bytes()?;
+        Some(self.response.as_ref()?.raw())
+    }
+    /// Retained body bytes. None for a streamed response or absent response.
     pub fn raw(&self) -> Option<&[u8]> {
-        self.response.as_ref().map(ReceivedResponse::raw)
+        self.response
+            .as_ref()
+            .filter(|r| r.input.stream.is_none())
+            .map(ReceivedResponse::raw)
     }
     /// Body completion evidence, when a response exists.
     pub fn body_state(&self) -> Option<BodyState> {
@@ -771,7 +837,10 @@ impl PreparedRequest {
             input.headers = kept;
             if input.opaque_redirect {
                 validation = Some(Diagnostic::new(Code::OpaqueRedirect));
-            } else if !(100..=599).contains(&input.status)
+            } else if input
+                .stream
+                .is_some_and(|stream| !stream.valid(&input, self.limits.body_bytes))
+                || !(100..=599).contains(&input.status)
                 || input.headers.len() > self.limits.headers
                 || input.headers.iter().any(|h| h.validate().is_err())
                 || (input.header_fidelity == HeaderFidelity::ExactFields

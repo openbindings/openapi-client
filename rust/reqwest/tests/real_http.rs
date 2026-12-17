@@ -1,6 +1,8 @@
 use dynamic_openapi_client::diagnostics::{Code, DiagnosticReason, LimitKind};
 use dynamic_openapi_client::exact::Value;
-use dynamic_openapi_client::transport::{BodyState, DispatchEvidence, Provenance, UploadState};
+use dynamic_openapi_client::transport::{
+    BodyState, DispatchEvidence, Provenance, StreamLimit, UploadState,
+};
 use dynamic_openapi_client::{
     Cancellation, Credential, Document, Header, Limits, ParameterLocation,
 };
@@ -1512,4 +1514,518 @@ async fn native_metadata_cutoff_is_partial_evidence_and_body_still_completes() {
         Code::IncompleteHeaders
     );
     server.await.unwrap();
+}
+
+#[derive(Default)]
+struct Probe {
+    signal_after: usize,
+    retain: Option<usize>,
+    bytes: Vec<u8>,
+    first: Option<tokio::sync::oneshot::Sender<()>>,
+    stop: bool,
+    block: bool,
+}
+
+impl advanced::ResponseObserver for Probe {
+    fn retain_prefix(&mut self, _: u16, _: &[Header]) -> Option<usize> {
+        self.retain
+    }
+    async fn chunk(&mut self, status: u16, headers: &[Header], bytes: &[u8]) -> bool {
+        assert_eq!(status, 200);
+        assert!(
+            headers
+                .iter()
+                .any(|h| h.name().eq_ignore_ascii_case("content-type"))
+        );
+        assert!(!bytes.is_empty());
+        self.bytes.extend_from_slice(bytes);
+        if self.bytes.len() >= self.signal_after
+            && let Some(tx) = self.first.take()
+        {
+            tx.send(()).unwrap();
+        }
+        if self.block {
+            std::future::pending::<()>().await;
+        }
+        !self.stop
+    }
+}
+
+async fn observed(
+    client: &Client,
+    doc: &Document,
+    cancellation: Cancellation,
+    probe: &mut Probe,
+) -> dynamic_openapi_client::Outcome {
+    fn send<T: Send>(future: T) -> T {
+        future
+    }
+    let req = prepared(doc);
+    let mut progress = SendProgress::default();
+    let call = advanced::execute_tracked_observed(client, &req, cancellation, &mut progress, probe);
+    let result = tokio::time::timeout(Duration::from_secs(5), send(call))
+        .await
+        .expect("observer stalled");
+    assert!(progress.may_have_been_sent());
+    result
+}
+
+#[tokio::test]
+async fn observer_sees_a_prefix_before_the_server_sends_the_tail() {
+    for complete in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            capture(&mut stream).await;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: 4\r\n\r\n1\n").await.unwrap();
+            rx.await
+                .expect("server needs proof of observed bytes before sending more");
+            if complete {
+                stream.write_all(b"2\n").await.unwrap()
+            }
+        });
+        let mut probe = Probe {
+            first: Some(tx),
+            ..Probe::default()
+        };
+        let out = observed(
+            &Client::new().unwrap(),
+            &document(&origin, 4, false),
+            Cancellation::default(),
+            &mut probe,
+        )
+        .await;
+        server.await.unwrap();
+        assert_eq!(
+            probe.bytes.as_slice(),
+            if complete { &b"1\n2\n"[..] } else { b"1\n" }
+        );
+        assert_eq!(out.raw(), Some(probe.bytes.as_slice()));
+        assert_eq!(
+            out.body_state(),
+            Some(if complete {
+                BodyState::Complete
+            } else {
+                BodyState::Failed
+            })
+        );
+        assert_eq!(out.error().is_none(), complete);
+    }
+}
+
+#[tokio::test]
+async fn observer_wait_honors_refusal_cancellation_and_deadline() {
+    for action in ["stop", "cancel", "deadline"] {
+        let (origin, server) = one_reply(response("200 OK", "", b"12")).await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut probe = Probe {
+            first: Some(tx),
+            stop: action == "stop",
+            block: action != "stop",
+            ..Probe::default()
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let token = Cancellation::default();
+        let cancel = token.clone();
+        let signal = tokio::spawn(async move {
+            rx.await.unwrap();
+            if action == "cancel" {
+                cancel.cancel();
+            }
+        });
+        let out = observed(&client, &document(&origin, 10, false), token, &mut probe).await;
+        signal.await.unwrap();
+        server.await.unwrap();
+        assert!(!probe.bytes.is_empty());
+        assert_eq!(out.raw(), Some(probe.bytes.as_slice()));
+        assert_eq!(out.body_state(), Some(BodyState::Failed));
+        assert_eq!(out.cancelled(), action == "cancel");
+        assert_eq!(
+            out.host_error_detail(),
+            Some(match action {
+                "stop" => "response observation stopped",
+                "cancel" => "local cancellation during response body",
+                _ => "response body deadline exceeded",
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn observer_only_sees_the_admitted_prefix_with_complete_uncoded_headers() {
+    for (fields, limit, seen) in [
+        ("", 2, &b"12"[..]),
+        ("Content-Encoding: br\r\n", 8, b""),
+        ("Content-Encoding: gzip\r\n", 8, b""),
+    ] {
+        let (origin, server) = one_reply(response("200 OK", fields, b"1234")).await;
+        let mut probe = Probe::default();
+        let out = observed(
+            &Client::new().unwrap(),
+            &document(&origin, limit, false),
+            Cancellation::default(),
+            &mut probe,
+        )
+        .await;
+        server.await.unwrap();
+        assert_eq!(probe.bytes, seen);
+        assert_eq!(out.raw(), Some(&b"1234"[..limit.min(4)]));
+        assert_eq!(
+            out.body_state(),
+            Some(if limit < 4 {
+                BodyState::Truncated
+            } else {
+                BodyState::Complete
+            })
+        );
+    }
+    let extra = "X-Test: a\r\n".repeat(16);
+    let (origin, server) = one_reply(response("200 OK", &extra, b"1234")).await;
+    let mut probe = Probe::default();
+    let source = serde_json::json!({
+        "openapi":"3.2.1","servers":[{"url": origin}],
+        "paths":{"/items/{id}":{"get":{"operationId":"run",
+            "parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}}]}}}
+    });
+    let doc = Document::parse(
+        serde_json::to_vec(&source).unwrap(),
+        None,
+        Limits {
+            headers: 16,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let out = observed(
+        &Client::new().unwrap(),
+        &doc,
+        Cancellation::default(),
+        &mut probe,
+    )
+    .await;
+    server.await.unwrap();
+    assert!(probe.bytes.is_empty());
+    assert_eq!(
+        out.header_delivery(),
+        Some(dynamic_openapi_client::transport::HeaderDelivery::Incomplete)
+    );
+}
+
+#[tokio::test]
+async fn observer_retention_is_independent_of_admission_and_decoding() {
+    let body = vec![b'1'; 65536];
+    for (limit, retain) in [(65536, 1), (65536, 0), (4096, 5)] {
+        let (origin, server) = one_reply(response("200 OK", "", &body)).await;
+        let mut probe = Probe {
+            retain: Some(retain),
+            ..Probe::default()
+        };
+        let out = observed(
+            &Client::new().unwrap(),
+            &document(&origin, limit, false),
+            Cancellation::default(),
+            &mut probe,
+        )
+        .await;
+        server.await.unwrap();
+        assert_eq!(probe.bytes, body[..limit]);
+        assert_eq!(out.streamed_bytes(), Some(limit));
+        assert_eq!(out.stream_prefix(), Some(&body[..retain]));
+        assert_eq!(out.raw(), None);
+        assert!(out.body_json().is_err());
+        assert_eq!(
+            out.body_state(),
+            Some(if limit == body.len() {
+                BodyState::Complete
+            } else {
+                BodyState::Truncated
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn observed_gzip_progress_before_trailer_even_on_late_error() {
+    use std::io::Write;
+    for action in ["complete", "crc", "short", "http", "concat"] {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(b"1\n").unwrap();
+        gz.flush().unwrap();
+        let cut = gz.get_ref().len();
+        gz.write_all(b"2\n").unwrap();
+        let mut body = gz.finish().unwrap();
+        let crc = body.len() - 8;
+        match action {
+            "crc" => body[crc] ^= 1,
+            "short" => body.truncate(crc),
+            "concat" => body.extend(gzip(b"3\n")),
+            _ => {}
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            capture(&mut stream).await;
+            let fields = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(fields.as_bytes()).await.unwrap();
+            stream.write_all(&body[..cut]).await.unwrap();
+            rx.await.expect("observation must precede the tail");
+            if action != "http" {
+                stream.write_all(&body[cut..]).await.unwrap();
+            }
+        });
+        let mut probe = Probe {
+            signal_after: 2,
+            first: Some(tx),
+            retain: Some(1),
+            ..Probe::default()
+        };
+        let out = observed(
+            &Client::builder().decode_gzip(true).build().unwrap(),
+            &document(&origin, 4096, false),
+            Cancellation::default(),
+            &mut probe,
+        )
+        .await;
+        server.await.unwrap();
+        let expected: &[u8] = match action {
+            "concat" => b"1\n2\n3\n",
+            "http" => b"1\n",
+            _ => b"1\n2\n",
+        };
+        assert_eq!(probe.bytes, expected, "{action}");
+        assert_eq!(out.streamed_bytes(), Some(expected.len()));
+        assert_eq!(out.stream_prefix(), Some(&b"1"[..]));
+        assert!(out.raw().is_none());
+        let ok = matches!(action, "complete" | "concat");
+        assert_eq!(
+            out.provenance(),
+            Some(if ok {
+                Provenance::Decoded
+            } else {
+                Provenance::HostDelivered
+            })
+        );
+        assert_eq!(
+            out.body_state(),
+            Some(if ok {
+                BodyState::Complete
+            } else {
+                BodyState::Failed
+            })
+        );
+        assert_eq!(out.error().is_none(), ok);
+        if matches!(action, "crc" | "short") {
+            assert_eq!(
+                out.host_error_detail(),
+                Some("invalid or incomplete gzip response")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn observed_gzip_limits_and_buffered_controls() {
+    let client = Client::builder().decode_gzip(true).build().unwrap();
+    let plain = vec![b'a'; 8193];
+    let compressed = gzip(&plain);
+    for (coding, bytes, limit, retain, seen, state) in [
+        (
+            "gzip",
+            compressed.clone(),
+            8192,
+            Some(4),
+            8192,
+            BodyState::Truncated,
+        ),
+        (
+            "gzip",
+            compressed.clone(),
+            8193,
+            Some(0),
+            8193,
+            BodyState::Complete,
+        ),
+        (
+            "x-gzip",
+            compressed.clone(),
+            8193,
+            Some(1),
+            8193,
+            BodyState::Complete,
+        ),
+        (
+            "gzip",
+            compressed.clone(),
+            8193,
+            None,
+            0,
+            BodyState::Complete,
+        ),
+        (
+            "gzip, gzip",
+            gzip(&compressed),
+            8193,
+            Some(1),
+            0,
+            BodyState::Complete,
+        ),
+        ("gzip", vec![], 8193, Some(1), 0, BodyState::Complete),
+        ("gzip", gzip(b"1\n"), 8, Some(1), 0, BodyState::Truncated),
+    ] {
+        let (origin, server) = one_reply(response(
+            "200 OK",
+            &format!("Content-Encoding: {coding}\r\n"),
+            &bytes,
+        ))
+        .await;
+        let mut probe = Probe {
+            retain,
+            ..Probe::default()
+        };
+        let out = observed(
+            &client,
+            &document(&origin, limit, false),
+            Cancellation::default(),
+            &mut probe,
+        )
+        .await;
+        server.await.unwrap();
+        assert_eq!(probe.bytes.len(), seen);
+        assert_eq!(out.body_state(), Some(state));
+        if limit == 8 {
+            assert_eq!(out.streamed_bytes(), Some(0));
+            assert_eq!(out.host_error_detail(), None);
+            assert!(out.error().is_none());
+            assert_eq!(out.stream_limit(), Some(StreamLimit::Wire));
+            let error = out.body_json().unwrap_err();
+            assert_eq!(error.code(), Code::IncompleteBody);
+            assert!(matches!(
+                error.reason(),
+                Some(DiagnosticReason::Limit {
+                    kind: LimitKind::BodyBytes,
+                    maximum: 8,
+                    actual: 9
+                })
+            ));
+        } else if seen > 0 {
+            assert_eq!(probe.bytes, plain[..seen]);
+            assert_eq!(out.streamed_bytes(), Some(seen));
+            assert_eq!(
+                out.stream_limit(),
+                (state == BodyState::Truncated).then_some(StreamLimit::Decoded)
+            );
+            assert_eq!(out.host_error_detail(), None);
+            assert_eq!(out.stream_prefix(), Some(&plain[..retain.unwrap()]));
+        } else {
+            assert_eq!(out.streamed_bytes(), None);
+            assert_eq!(
+                out.raw(),
+                Some(if bytes.is_empty() {
+                    &[][..]
+                } else {
+                    plain.as_slice()
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn observed_gzip_backpressure_limits_and_cancellation() {
+    for action in ["deadline", "cancel", "stop"] {
+        let (origin, server) = one_reply(response(
+            "200 OK",
+            "Content-Encoding: gzip\r\n",
+            &gzip(&vec![b'x'; 200000]),
+        ))
+        .await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut probe = Probe {
+            first: Some(tx),
+            retain: Some(0),
+            stop: action == "stop",
+            block: action != "stop",
+            ..Probe::default()
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(1))
+            .decode_gzip(true)
+            .build()
+            .unwrap();
+        let token = Cancellation::default();
+        let cancel = token.clone();
+        let signal = tokio::spawn(async move {
+            rx.await.unwrap();
+            if action == "cancel" {
+                cancel.cancel();
+            }
+        });
+        let out = observed(
+            &client,
+            &document(&origin, 200000, false),
+            token,
+            &mut probe,
+        )
+        .await;
+        server.await.unwrap();
+        signal.await.unwrap();
+        assert!((1..=8192).contains(&probe.bytes.len()));
+        assert_eq!(out.streamed_bytes(), Some(probe.bytes.len()));
+        assert_eq!(out.cancelled(), action == "cancel");
+        assert_eq!(out.body_state(), Some(BodyState::Failed));
+        assert_eq!(
+            out.host_error_detail(),
+            Some(match action {
+                "cancel" => "local cancellation during response body",
+                "stop" => "response observation stopped",
+                _ => "response body deadline exceeded",
+            })
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn observed_gzip_yields_while_decoding_empty_members() {
+    struct CancelOnRead(Cancellation);
+    impl advanced::ResponseObserver for CancelOnRead {
+        fn retain_prefix(&mut self, _: u16, _: &[Header]) -> Option<usize> {
+            let token = self.0.clone();
+            tokio::spawn(async move { token.cancel() });
+            Some(0)
+        }
+        async fn chunk(&mut self, _: u16, _: &[Header], _: &[u8]) -> bool {
+            panic!("should be cancelled before data")
+        }
+    }
+    let mut wire = gzip(b"").repeat(2000);
+    wire.extend(gzip(b"1\n"));
+    let (origin, server) = one_reply(response("200 OK", "Content-Encoding: gzip\r\n", &wire)).await;
+    let client = Client::builder().decode_gzip(true).build().unwrap();
+    let token = Cancellation::default();
+    let req = prepared(&document(&origin, wire.len(), false));
+    let out = advanced::execute_tracked_observed(
+        &client,
+        &req,
+        token.clone(),
+        &mut SendProgress::default(),
+        &mut CancelOnRead(token),
+    )
+    .await;
+    server.await.unwrap();
+    assert!(out.cancelled());
+    assert_eq!(out.body_state(), Some(BodyState::Failed));
+    assert_eq!(
+        out.host_error_detail(),
+        Some("local cancellation during response body")
+    );
 }
