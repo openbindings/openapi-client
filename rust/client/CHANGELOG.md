@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Let the Rust reqwest companion offer response bytes to a caller as they
+  arrive, including a single gzip coding. Keep diagnostic prefixes separate
+  from complete bodies. Distinguish wire and decoded byte limits.
+
 - Count repeated Swagger query names and values before building the pairs.
   Check cancellation during encoding. Preserve query order, duplicates and
   the original spelling of numbers.

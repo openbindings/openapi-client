@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 
 mod gzip;
+mod observed;
 mod progress;
 
 pub use progress::SendProgress;
@@ -11,7 +12,7 @@ pub use progress::SendProgress;
 use dynamic_openapi_client::diagnostics::Code;
 use dynamic_openapi_client::transport::{
     BodyState, HeaderDelivery, HeaderFidelity, HostCapabilities, PreparedRequest, Provenance,
-    ResponseAdmission, ResponseInput, TransportResult, UploadState,
+    ResponseAdmission, ResponseInput, StreamEvidence, StreamLimit, TransportResult, UploadState,
 };
 use dynamic_openapi_client::{
     Cancellation, Credential, Diagnostic, Header, Outcome, RequestBuilder,
@@ -322,6 +323,7 @@ impl Client {
         request: reqwest::Request,
         admission: ResponseAdmission,
         cancellation: Cancellation,
+        observer: Option<&mut impl advanced::ResponseObserver>,
     ) -> TransportResult {
         if cancellation.is_cancelled() {
             return failed(
@@ -352,59 +354,114 @@ impl Client {
             admission.header_bytes(),
         );
         let limit = admission.body_bytes();
-        let mut bytes = Vec::new();
-        let (mut state, mut detail) = loop {
-            let chunk = tokio::select! {
-                biased;
-                () = &mut cancelled => break (BodyState::Failed, Some("local cancellation during response body")),
-                result = response.chunk() => result,
+        let layers = if decode_gzip
+            && !matches!(status, 204 | 304)
+            && header_delivery == HeaderDelivery::Complete
+        {
+            gzip::layers(&headers)
+        } else {
+            None
+        };
+        let observation = observer.and_then(|receiver| {
+            if !(100..=599).contains(&status) || header_delivery != HeaderDelivery::Complete {
+                return None;
+            }
+            let coded = response
+                .headers()
+                .contains_key(reqwest::header::CONTENT_ENCODING);
+            if coded && layers != Some(1) {
+                return None;
+            }
+            let retention = receiver
+                .retain_prefix(status, &headers)
+                .map(|n| n.min(limit));
+            if coded && retention.is_none() {
+                return None;
+            }
+            Some((receiver, retention, coded))
+        });
+        let (bytes, state, detail, provenance, stream) = if let Some((receiver, retention, gzip)) =
+            observation
+        {
+            // Only observation carries the incremental decoder and callback future.
+            // Reuse the request's cancellation waiter across body and consumer waits.
+            Box::pin(
+                observed::Body {
+                    observer: receiver,
+                    status,
+                    headers: &headers,
+                    started,
+                    timeout: self.timeout,
+                    cancellation: &cancellation,
+                    retained: retention.unwrap_or(limit),
+                    offered: 0,
+                    bytes: Vec::new(),
+                    wire: 0,
+                    cutoff: None,
+                }
+                .read(
+                    &mut response,
+                    limit,
+                    gzip,
+                    retention.is_some(),
+                    cancelled.as_mut(),
+                ),
+            )
+            .await
+        } else {
+            let mut bytes = Vec::new();
+            let (mut state, mut detail) = loop {
+                let chunk = tokio::select! {
+                    biased;
+                    () = &mut cancelled => break (BodyState::Failed, Some("local cancellation during response body")),
+                    result = response.chunk() => result,
+                };
+                match chunk {
+                    Ok(None) => break (BodyState::Complete, None),
+                    Ok(Some(chunk)) => {
+                        if !append_bounded(&mut bytes, &chunk, limit) {
+                            break (BodyState::Truncated, None);
+                        }
+                    }
+                    Err(error) => break (BodyState::Failed, Some(body_error(&error))),
+                }
             };
-            match chunk {
-                Ok(None) => break (BodyState::Complete, None),
-                Ok(Some(chunk)) => {
-                    if !append_bounded(&mut bytes, &chunk, limit) {
-                        break (BodyState::Truncated, None);
+            let mut provenance = Provenance::Wire;
+            if state == BodyState::Complete
+                && !bytes.is_empty()
+                && let Some(layers) = layers
+            {
+                let remaining = self.timeout.saturating_sub(started.elapsed());
+                let decoded = tokio::select! {
+                    biased;
+                    () = &mut cancelled => Err("local cancellation during response body"),
+                    result = tokio::time::timeout(remaining, gzip::decode(&bytes, layers, limit)) =>
+                        result.map_err(|_| "response body deadline exceeded"),
+                };
+                match decoded {
+                    Ok(Some((body, delivery))) => {
+                        bytes = body;
+                        state = delivery;
+                        provenance = if state == BodyState::Complete {
+                            Provenance::Decoded
+                        } else {
+                            Provenance::HostDelivered
+                        };
+                    }
+                    Ok(None) => {} // Preserve wire evidence when any layer fails to decode.
+                    Err(message) => {
+                        state = BodyState::Failed;
+                        detail = Some(message);
                     }
                 }
-                Err(error) => break (BodyState::Failed, Some(body_error(&error))),
             }
+            (bytes, state, detail, provenance, None)
         };
-        let mut provenance = Provenance::Wire;
-        if decode_gzip
-            && !matches!(status, 204 | 304)
-            && state == BodyState::Complete
-            && header_delivery == HeaderDelivery::Complete
-            && !bytes.is_empty()
-            && let Some(layers) = gzip::layers(&headers)
-        {
-            let remaining = self.timeout.saturating_sub(started.elapsed());
-            let decoded = tokio::select! {
-                biased;
-                () = &mut cancelled => Err("local cancellation during response body"),
-                result = tokio::time::timeout(remaining, gzip::decode(&bytes, layers, limit)) =>
-                    result.map_err(|_| "response body deadline exceeded"),
-            };
-            match decoded {
-                Ok(Some((body, delivery))) => {
-                    bytes = body;
-                    state = delivery;
-                    provenance = if state == BodyState::Complete {
-                        Provenance::Decoded
-                    } else {
-                        Provenance::HostDelivered
-                    };
-                }
-                Ok(None) => {} // Preserve wire evidence when any layer fails to decode.
-                Err(message) => {
-                    state = BodyState::Failed;
-                    detail = Some(message);
-                }
-            }
-        }
         TransportResult {
             response: Some({
                 let mut response =
                     ResponseInput::new(status, headers, bytes.into(), state, provenance);
+                response.stream = stream;
                 response.header_fidelity = HeaderFidelity::HostProcessed;
                 response.header_delivery = header_delivery;
                 response
@@ -446,11 +503,80 @@ pub mod advanced {
         execute_inner(client, prepared, cancellation, Some(progress)).await
     }
 
-    pub(super) async fn execute_inner(
+    /// Asynchronous observation of admitted body bytes before the next read.
+    /// Boundaries are arbitrary. A record may span many chunks, or a chunk
+    /// may contain many records. No chunk establishes successful completion.
+    pub trait ResponseObserver {
+        /// Select a diagnostic prefix bound after headers and before body reads.
+        /// `Some(n)` retains at most n bytes for diagnostics. `None` retains
+        /// the ordinary body. Uncoded chunks are offered in both modes.
+        /// A gzip response stays buffered without callbacks unless `Some` is
+        /// selected. This synchronous choice should return promptly.
+        fn retain_prefix(&mut self, _status: u16, _headers: &[Header]) -> Option<usize> {
+            None
+        }
+        /// Resolve true to continue, false to end this exchange with a failed
+        /// body. The request deadline and cancellation apply during the wait.
+        fn chunk(
+            &mut self,
+            status: u16,
+            headers: &[Header],
+            bytes: &[u8],
+        ) -> impl std::future::Future<Output = bool>;
+    }
+
+    struct Unobserved;
+    impl ResponseObserver for Unobserved {
+        async fn chunk(&mut self, _: u16, _: &[Header], _: &[u8]) -> bool {
+            true
+        }
+    }
+
+    /// Like [`execute_tracked`], offering admitted body bytes while reading.
+    /// The observer receives no chunk callbacks on an empty body, incomplete headers
+    /// or an unsupported coding. When gzip decoding is enabled, selecting a prefix
+    /// for a single gzip coding receives decoded chunks. The original headers stay
+    /// intact. Trailer checks may fail after output. It must select applicable statuses and
+    /// representations from the headers. Always inspect the final [`Outcome`],
+    /// which distinguishes streaming evidence from buffered bodies, even on late failure.
+    pub async fn execute_tracked_observed(
+        client: &Client,
+        prepared: &PreparedRequest,
+        cancellation: Cancellation,
+        progress: &mut SendProgress,
+        observer: &mut impl ResponseObserver,
+    ) -> Outcome {
+        execute_maybe_observed(
+            client,
+            prepared,
+            cancellation,
+            Some(progress),
+            Some(observer),
+        )
+        .await
+    }
+
+    pub(super) fn execute_inner(
         client: &Client,
         prepared: &PreparedRequest,
         cancellation: Cancellation,
         progress: Option<&mut SendProgress>,
+    ) -> impl std::future::Future<Output = Outcome> {
+        execute_maybe_observed(
+            client,
+            prepared,
+            cancellation,
+            progress,
+            None::<&mut Unobserved>,
+        )
+    }
+
+    async fn execute_maybe_observed(
+        client: &Client,
+        prepared: &PreparedRequest,
+        cancellation: Cancellation,
+        progress: Option<&mut SendProgress>,
+        observer: Option<&mut impl ResponseObserver>,
     ) -> Outcome {
         if let Err(error) = cancellation.check() {
             return Outcome::not_dispatched(error, true, None);
@@ -501,7 +627,7 @@ pub mod advanced {
                     let body = request.body_mut().take().unwrap_or_default();
                     *request.body_mut() = Some(progress.observe(body));
                 }
-                client.exchange(request, admission, cancellation)
+                client.exchange(request, admission, cancellation, observer)
             })
             .await
     }
