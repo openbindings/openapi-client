@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- Allow explicit OpenAPI 3.2 event-stream Accept selection from concrete
+  inline or referenced declarations. Keep automatic headers unchanged.
+
+- Add `Operation::describe_for_negotiation` for callers that need resolved
+  response keys. In 3.2 it leaves response media references unresolved.
+
 - Let the Rust reqwest companion offer response bytes to a caller as they
   arrive, including a single gzip coding. Keep diagnostic prefixes separate
   from complete bodies. Distinguish wire and decoded byte limits.
