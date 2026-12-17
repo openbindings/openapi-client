@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Count repeated Swagger query names and values before building the pairs.
+  Check cancellation during encoding. Preserve query order, duplicates and
+  the original spelling of numbers.
+
 - Send a JSON whole query and write a nested URL form or positional mixed
   part within a named OpenAPI 3.2 multipart request. Borrow staged nested
   field names until their emitted metadata is checked.

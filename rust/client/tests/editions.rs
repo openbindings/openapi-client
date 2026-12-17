@@ -1302,3 +1302,120 @@ fn dialect(schema: &SchemaDescription) -> Option<&str> {
         _ => None,
     }
 }
+
+#[test]
+fn swagger_multi_exact_wire_bounds() {
+    let api = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+       "paths":{"/list":{"get":{"operationId":"list",
+       "parameters":[{"name":"é","in":"query","type":"array","items":{"type":"number"},"collectionFormat":"multi"}],
+       "responses":{"204":{"description":"empty"}}}}}});
+    let expected = "https://api.example/list?%C3%A9=9007199254740993&%C3%A9=1.2300e-2&%C3%A9=-0";
+    for n in [expected.len(), expected.len() - 1] {
+        let limits = Limits {
+            target_bytes: n,
+            ..Limits::default()
+        };
+        let doc =
+            Document::parse(api.to_string(), Some("https://api.example/spec"), limits).unwrap();
+        let op = doc.operation_id("list").unwrap();
+        let array = Value::parse(br#"[9007199254740993,1.2300e-2,-0]"#, Limits::default()).unwrap();
+        let result = op
+            .request()
+            .parameter_exact(ParameterLocation::Query, "é", &array)
+            .prepare();
+        if n == expected.len() {
+            assert_eq!(result.unwrap().target(), expected);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn swagger_multi_checks_encoded_names_before_visiting_later_items() {
+    let name = "é".repeat(32);
+    let api = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+       "paths":{"/list":{"get":{"operationId":"list",
+       "parameters":[{"name":name,"in":"query","type":"array","items":{"type":"string"},"collectionFormat":"multi"}],
+       "responses":{"204":{"description":"empty"}}}}}});
+    let limits = Limits {
+        target_bytes: 256,
+        ..Limits::default()
+    };
+    let doc = Document::parse(api.to_string(), Some("https://api.example/spec"), limits).unwrap();
+    let op = doc.operation_id("list").unwrap();
+    // Each encoded name alone costs 192 bytes. Admission must stop on the
+    // second name before reaching the unrepresentable third item.
+    let items = Value::parse(br#"["x","y",{}]"#, Limits::default()).unwrap();
+    let error = op
+        .request()
+        .parameter_exact(ParameterLocation::Query, &name, &items)
+        .prepare()
+        .unwrap_err();
+    assert!(
+        matches!(error.reason(), Some(DiagnosticReason::Limit{kind: LimitKind::TargetBytes, maximum: 256, actual}) if *actual>256),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn swagger_multi_placed_under_short_alias() {
+    let name = "q".repeat(96);
+    for raw in [r#""v""#, r#"["v"]"#, r#"["v","w"]"#] {
+        let api = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+          "paths":{(format!("/list?a={{{name}}}")):{"get":{"operationId":"list",
+          "parameters":[{"name":name,"in":"query","type":"array","items":{"type":"string"},"collectionFormat":"multi"}],
+          "responses":{"204":{"description":"empty"}}}}}});
+        let doc = Document::parse(
+            api.to_string(),
+            Some("https://api.example/spec"),
+            Limits {
+                target_bytes: 64,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let op = doc.operation_id("list").unwrap();
+        let data = Value::parse(raw.as_bytes(), Limits::default()).unwrap();
+        let req = op
+            .request()
+            .parameter_exact(ParameterLocation::Query, &name, &data)
+            .prepare();
+        if raw.contains(',') {
+            assert!(req.is_err());
+        } else {
+            assert_eq!(req.unwrap().target(), "https://api.example/list?a=v");
+        }
+    }
+}
+
+#[test]
+fn swagger_multi_keeps_order_empty_items_and_escaped_data() {
+    let api = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+        "paths":{"/list":{"get":{"operationId":"list","parameters":[
+        {"name":"tag","in":"query","type":"array","items":{"type":"string"},"allowEmptyValue":true,"collectionFormat":"multi"}],
+        "responses":{"204":{"description":"empty"}}}}}});
+    let doc = document(&api);
+    let op = doc.operation_id("list").unwrap();
+    let values = Value::parse(r#"["a,b","%2F","", "é +&=", "a,b"]"#, Limits::default()).unwrap();
+    let req = op
+        .request()
+        .parameter_exact(ParameterLocation::Query, "tag", &values)
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        req.target(),
+        "https://api.example/list?tag=a%2Cb&tag=%252F&tag=&tag=%C3%A9%20%2B%26%3D&tag=a%2Cb"
+    );
+    for raw in ["[1,null]", "[null,1]", "[{},1]", "[1,[]]"] {
+        let data = Value::parse(raw, Limits::default()).unwrap();
+        assert_eq!(
+            op.request()
+                .parameter_exact(ParameterLocation::Query, "tag", &data)
+                .prepare()
+                .unwrap_err()
+                .code(),
+            Code::UnsupportedValue
+        );
+    }
+}
