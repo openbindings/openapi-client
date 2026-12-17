@@ -1419,3 +1419,92 @@ fn swagger_multi_keeps_order_empty_items_and_escaped_data() {
         );
     }
 }
+
+#[test]
+fn swagger_collections_default_to_csv_and_escape_each_item() {
+    // No item holds its own delimiter, so each join is unambiguous.
+    for (format, expected) in [
+        (None, "a%2Fb,%C3%A9,%252F,%2B%26%3D"),
+        (Some("csv"), "a%2Fb,%C3%A9,%252F,%2B%26%3D"),
+        (Some("ssv"), "a%2Fb%20%C3%A9%20%252F%20%2B%26%3D"),
+        (Some("tsv"), "a%2Fb%09%C3%A9%09%252F%09%2B%26%3D"),
+        (Some("pipes"), "a%2Fb%7C%C3%A9%7C%252F%7C%2B%26%3D"),
+        (Some("multi"), "a%2Fb&q=%C3%A9&q=%252F&q=%2B%26%3D"),
+    ] {
+        let mut parameter =
+            json!({"name":"q","in":"query","type":"array","items":{"type":"string"}});
+        if let Some(format) = format {
+            parameter["collectionFormat"] = json!(format);
+        }
+        let api = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+            "paths":{"/list":{"get":{"operationId":"list","parameters":[parameter],
+            "responses":{"204":{"description":"empty"}}}}}});
+        let doc = document(&api);
+        let op = doc.operation_id("list").unwrap();
+        let values = Value::parse(r#"["a/b","é","%2F","+&="]"#, Limits::default()).unwrap();
+        let req = op
+            .request()
+            .parameter_exact(ParameterLocation::Query, "q", &values)
+            .prepare()
+            .unwrap();
+        assert_eq!(
+            req.target(),
+            format!("https://api.example/list?q={expected}"),
+            "{format:?}"
+        );
+        // One item is one pair whatever the format.
+        let one = Value::parse(r#"["é /"]"#, Limits::default()).unwrap();
+        let req = op
+            .request()
+            .parameter_exact(ParameterLocation::Query, "q", &one)
+            .prepare()
+            .unwrap();
+        assert_eq!(
+            req.target(),
+            "https://api.example/list?q=%C3%A9%20%2F",
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn swagger_multi_api_key_repeats_supplied_values_and_sends_a_credential_once() {
+    let api = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+        "securityDefinitions":{"key":{"type":"apiKey","in":"query","name":"tag"}},
+        "security":[{"key":[]}],
+        "paths":{"/list":{"get":{"operationId":"list","parameters":[
+        {"name":"tag","in":"query","type":"array","items":{"type":"string"},"collectionFormat":"multi"},
+        {"name":"other","in":"query","type":"array","items":{"type":"string"},"collectionFormat":"multi"}],
+        "responses":{"204":{"description":"empty"}}}}}});
+    let doc = document(&api);
+    let op = doc.operation_id("list").unwrap();
+    let tags = Value::parse(r#"["a","a"]"#, Limits::default()).unwrap();
+    let others = Value::parse(r#"["é","é"]"#, Limits::default()).unwrap();
+    // Equal values stay distinct pairs, in the caller's order.
+    let req = op
+        .request()
+        .parameter_exact(ParameterLocation::Query, "tag", &tags)
+        .parameter_exact(ParameterLocation::Query, "other", &others)
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        req.target(),
+        "https://api.example/list?tag=a&tag=a&other=%C3%A9&other=%C3%A9"
+    );
+    assert_eq!(req.credential_schemes(), ["key"]);
+    // A credential is one opaque value: never split on a delimiter or repeated.
+    let req = op
+        .request()
+        .parameter_exact(ParameterLocation::Query, "other", &others)
+        .credential(
+            "key",
+            Credential::api_key("a b,c", vec!["https://api.example".into()]),
+        )
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        req.target(),
+        "https://api.example/list?tag=a%20b%2Cc&other=%C3%A9&other=%C3%A9"
+    );
+    assert_eq!(req.credential_schemes(), ["key"]);
+}

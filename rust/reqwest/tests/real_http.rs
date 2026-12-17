@@ -1570,6 +1570,15 @@ async fn observed(
     result
 }
 
+// Bounds a loopback task. Drop any gate sender it waits on first, so a missing
+// signal fails the task instead of hanging the test.
+async fn joined<T>(task: tokio::task::JoinHandle<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("loopback task did not finish")
+        .unwrap()
+}
+
 #[tokio::test]
 async fn observer_sees_a_prefix_before_the_server_sends_the_tail() {
     for complete in [true, false] {
@@ -1597,7 +1606,8 @@ async fn observer_sees_a_prefix_before_the_server_sends_the_tail() {
             &mut probe,
         )
         .await;
-        server.await.unwrap();
+        drop(probe.first.take());
+        joined(server).await;
         assert_eq!(
             probe.bytes.as_slice(),
             if complete { &b"1\n2\n"[..] } else { b"1\n" }
@@ -1633,14 +1643,15 @@ async fn observer_wait_honors_refusal_cancellation_and_deadline() {
         let token = Cancellation::default();
         let cancel = token.clone();
         let signal = tokio::spawn(async move {
-            rx.await.unwrap();
+            rx.await.expect("observer must receive the body");
             if action == "cancel" {
                 cancel.cancel();
             }
         });
         let out = observed(&client, &document(&origin, 10, false), token, &mut probe).await;
-        signal.await.unwrap();
-        server.await.unwrap();
+        drop(probe.first.take());
+        joined(signal).await;
+        joined(server).await;
         assert!(!probe.bytes.is_empty());
         assert_eq!(out.raw(), Some(probe.bytes.as_slice()));
         assert_eq!(out.body_state(), Some(BodyState::Failed));
@@ -1672,7 +1683,7 @@ async fn observer_only_sees_the_admitted_prefix_with_complete_uncoded_headers() 
             &mut probe,
         )
         .await;
-        server.await.unwrap();
+        joined(server).await;
         assert_eq!(probe.bytes, seen);
         assert_eq!(out.raw(), Some(&b"1234"[..limit.min(4)]));
         assert_eq!(
@@ -1708,7 +1719,7 @@ async fn observer_only_sees_the_admitted_prefix_with_complete_uncoded_headers() 
         &mut probe,
     )
     .await;
-    server.await.unwrap();
+    joined(server).await;
     assert!(probe.bytes.is_empty());
     assert_eq!(
         out.header_delivery(),
@@ -1732,7 +1743,7 @@ async fn observer_retention_is_independent_of_admission_and_decoding() {
             &mut probe,
         )
         .await;
-        server.await.unwrap();
+        joined(server).await;
         assert_eq!(probe.bytes, body[..limit]);
         assert_eq!(out.streamed_bytes(), Some(limit));
         assert_eq!(out.stream_prefix(), Some(&body[..retain]));
@@ -1796,7 +1807,8 @@ async fn observed_gzip_progress_before_trailer_even_on_late_error() {
             &mut probe,
         )
         .await;
-        server.await.unwrap();
+        drop(probe.first.take());
+        joined(server).await;
         let expected: &[u8] = match action {
             "concat" => b"1\n2\n3\n",
             "http" => b"1\n",
@@ -1830,6 +1842,259 @@ async fn observed_gzip_progress_before_trailer_even_on_late_error() {
                 Some("invalid or incomplete gzip response")
             );
         }
+    }
+}
+
+// A gzip member with `early` sync-flushed; returns it and the flushed prefix length.
+fn flushed_member(early: &[u8], late: &[u8]) -> (Vec<u8>, usize) {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(early).unwrap();
+    gz.flush().unwrap();
+    let cut = gz.get_ref().len();
+    gz.write_all(late).unwrap();
+    (gz.finish().unwrap(), cut)
+}
+
+// As flushed_member, with FEXTRA, FNAME, FCOMMENT and FHCRC (RFC 1952 §2.3.1).
+// Also returns the header length.
+fn flagged_member(early: &[u8], late: &[u8]) -> (Vec<u8>, usize, usize) {
+    use std::io::Write;
+    let mut header: Vec<u8> = vec![0x1f, 0x8b, 8, 0x1e, 0, 0, 0, 0, 0, 255];
+    header.extend([6, 0, b'O', b'B', 2, 0, b'x', b'1']);
+    header.extend(b"records.ndjson\0");
+    header.extend(b"split header\0");
+    let mut crc = flate2::Crc::new();
+    crc.update(&header);
+    header.extend((crc.sum() as u16).to_le_bytes());
+    let length = header.len();
+    let mut deflate = flate2::write::DeflateEncoder::new(header, flate2::Compression::fast());
+    deflate.write_all(early).unwrap();
+    deflate.flush().unwrap();
+    let cut = deflate.get_ref().len();
+    deflate.write_all(late).unwrap();
+    let mut member = deflate.finish().unwrap();
+    let mut crc = flate2::Crc::new();
+    crc.update(early);
+    crc.update(late);
+    member.extend(crc.sum().to_le_bytes());
+    member.extend(crc.amount().to_le_bytes());
+    (member, length, cut)
+}
+
+fn http_chunk(piece: &[u8]) -> Vec<u8> {
+    let mut framed = format!("{:x}\r\n", piece.len()).into_bytes();
+    framed.extend_from_slice(piece);
+    framed.extend_from_slice(b"\r\n");
+    framed
+}
+
+// Each early piece is its own HTTP chunk, so splits reach the decoder at those
+// boundaries. The tail and the terminating chunk are withheld until `gate` resolves.
+async fn withholding_peer(
+    coding: &str,
+    early: Vec<Vec<u8>>,
+    tail: Vec<u8>,
+    gate: impl std::future::Future<Output = ()> + Send + 'static,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let fields = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Encoding: {coding}\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.set_nodelay(true).unwrap();
+        capture(&mut stream).await;
+        stream.write_all(fields.as_bytes()).await.unwrap();
+        for piece in early.iter().filter(|piece| !piece.is_empty()) {
+            stream.write_all(&http_chunk(piece)).await.unwrap();
+        }
+        gate.await;
+        let mut rest = if tail.is_empty() {
+            Vec::new()
+        } else {
+            http_chunk(&tail)
+        };
+        rest.extend_from_slice(b"0\r\n\r\n");
+        // The client may already have closed after a local ending.
+        let _ = stream.write_all(&rest).await;
+    });
+    (origin, task)
+}
+
+#[tokio::test]
+async fn observed_gzip_record_precedes_withheld_tail_across_fields_and_members() {
+    for case in ["fields", "member", "deflate", "header-eof"] {
+        let (early, tail, signal_after, expected) = match case {
+            "fields" => {
+                let (member, header, cut) = flagged_member(b"1\n", b"2\n");
+                let mut early = member[..header]
+                    .chunks(1)
+                    .map(<[u8]>::to_vec)
+                    .collect::<Vec<_>>();
+                early.push(member[header..cut].to_vec());
+                (early, member[cut..].to_vec(), 2, &b"1\n2\n"[..])
+            }
+            "member" => {
+                let (second, cut) = flushed_member(b"2\n", b"3\n");
+                (
+                    vec![[gzip(b"1\n"), second[..cut].to_vec()].concat()],
+                    second[cut..].to_vec(),
+                    4,
+                    &b"1\n2\n3\n"[..],
+                )
+            }
+            "deflate" => {
+                let (member, cut) = flushed_member(b"1\n", b"2\n");
+                let mut tail = member[cut..].to_vec();
+                // The sync flush byte-aligns the next block; 0xff is BFINAL with reserved type 3.
+                tail[0] = 0xff;
+                (vec![member[..cut].to_vec()], tail, 2, &b"1\n"[..])
+            }
+            _ => {
+                let (first, cut) = flushed_member(b"1\n", b"2\n");
+                let (next, header, _) = flagged_member(b"3\n", b"");
+                (
+                    vec![first[..cut].to_vec()],
+                    [&first[cut..], &next[..header - 3]].concat(),
+                    2,
+                    &b"1\n2\n"[..],
+                )
+            }
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (origin, server) = withholding_peer(
+            if case == "member" { "x-gzip" } else { "gzip" },
+            early,
+            tail,
+            async move { rx.await.expect("observation must precede the tail") },
+        )
+        .await;
+        let mut probe = Probe {
+            signal_after,
+            first: Some(tx),
+            retain: Some(1),
+            ..Probe::default()
+        };
+        let out = observed(
+            &Client::builder().decode_gzip(true).build().unwrap(),
+            &document(&origin, 4096, false),
+            Cancellation::default(),
+            &mut probe,
+        )
+        .await;
+        drop(probe.first.take());
+        joined(server).await;
+        let ok = matches!(case, "fields" | "member");
+        assert_eq!(probe.bytes, expected, "{case}");
+        assert_eq!(out.streamed_bytes(), Some(expected.len()));
+        assert_eq!(out.stream_prefix(), Some(&b"1"[..]));
+        assert!(out.raw().is_none());
+        assert_eq!(
+            out.provenance(),
+            Some(if ok {
+                Provenance::Decoded
+            } else {
+                Provenance::HostDelivered
+            })
+        );
+        assert_eq!(
+            out.body_state(),
+            Some(if ok {
+                BodyState::Complete
+            } else {
+                BodyState::Failed
+            }),
+            "{case}"
+        );
+        assert_eq!(out.error().is_none(), ok);
+        assert_eq!(
+            out.host_error_detail(),
+            (!ok).then_some("invalid or incomplete gzip response")
+        );
+    }
+}
+
+#[tokio::test]
+async fn observed_gzip_ends_locally_while_the_peer_withholds_the_tail() {
+    for action in ["decoded", "wire", "stop", "cancel", "deadline"] {
+        let (member, cut) = if action == "decoded" {
+            flushed_member(&vec![b'x'; 65536], b"y\n")
+        } else {
+            flushed_member(b"1\n", b"2\n")
+        };
+        assert!(cut < 4096, "the flushed prefix must fit the wire bound");
+        let limit = if action == "wire" { cut - 1 } else { 4096 };
+        // The tail is released only after the outcome exists.
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (origin, server) = withholding_peer(
+            "gzip",
+            vec![member[..cut].to_vec()],
+            member[cut..].to_vec(),
+            async move {
+                let _ = released.await;
+            },
+        )
+        .await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut probe = Probe {
+            first: Some(tx),
+            retain: Some(1),
+            stop: action == "stop",
+            ..Probe::default()
+        };
+        let token = Cancellation::default();
+        let cancel = token.clone();
+        let signal = tokio::spawn(async move {
+            if rx.await.is_ok() && action == "cancel" {
+                cancel.cancel();
+            }
+        });
+        let client = Client::builder()
+            .timeout(Duration::from_secs(if action == "deadline" {
+                1
+            } else {
+                30
+            }))
+            .decode_gzip(true)
+            .build()
+            .unwrap();
+        let out = observed(&client, &document(&origin, limit, false), token, &mut probe).await;
+        let _ = release.send(());
+        joined(server).await;
+        drop(probe.first.take());
+        joined(signal).await;
+        match action {
+            "decoded" => assert_eq!(probe.bytes, vec![b'x'; 4096]),
+            "wire" => assert!(b"1\n".starts_with(&probe.bytes)),
+            _ => assert_eq!(probe.bytes, b"1\n", "{action}"),
+        }
+        assert_eq!(out.streamed_bytes(), Some(probe.bytes.len()));
+        assert_eq!(out.cancelled(), action == "cancel");
+        assert_eq!(out.provenance(), Some(Provenance::HostDelivered));
+        let (state, cutoff, detail) = match action {
+            "decoded" => (BodyState::Truncated, Some(StreamLimit::Decoded), None),
+            "wire" => (BodyState::Truncated, Some(StreamLimit::Wire), None),
+            "stop" => (
+                BodyState::Failed,
+                None,
+                Some("response observation stopped"),
+            ),
+            "cancel" => (
+                BodyState::Failed,
+                None,
+                Some("local cancellation during response body"),
+            ),
+            _ => (
+                BodyState::Failed,
+                None,
+                Some("response body deadline exceeded"),
+            ),
+        };
+        assert_eq!(out.body_state(), Some(state), "{action}");
+        assert_eq!(out.stream_limit(), cutoff, "{action}");
+        assert_eq!(out.host_error_detail(), detail, "{action}");
     }
 }
 
@@ -1899,7 +2164,7 @@ async fn observed_gzip_limits_and_buffered_controls() {
             &mut probe,
         )
         .await;
-        server.await.unwrap();
+        joined(server).await;
         assert_eq!(probe.bytes.len(), seen);
         assert_eq!(out.body_state(), Some(state));
         if limit == 8 {
@@ -1965,7 +2230,7 @@ async fn observed_gzip_backpressure_limits_and_cancellation() {
         let token = Cancellation::default();
         let cancel = token.clone();
         let signal = tokio::spawn(async move {
-            rx.await.unwrap();
+            rx.await.expect("observer must receive decoded bytes");
             if action == "cancel" {
                 cancel.cancel();
             }
@@ -1977,8 +2242,9 @@ async fn observed_gzip_backpressure_limits_and_cancellation() {
             &mut probe,
         )
         .await;
-        server.await.unwrap();
-        signal.await.unwrap();
+        drop(probe.first.take());
+        joined(server).await;
+        joined(signal).await;
         assert!((1..=8192).contains(&probe.bytes.len()));
         assert_eq!(out.streamed_bytes(), Some(probe.bytes.len()));
         assert_eq!(out.cancelled(), action == "cancel");
@@ -2013,15 +2279,19 @@ async fn observed_gzip_yields_while_decoding_empty_members() {
     let client = Client::builder().decode_gzip(true).build().unwrap();
     let token = Cancellation::default();
     let req = prepared(&document(&origin, wire.len(), false));
-    let out = advanced::execute_tracked_observed(
-        &client,
-        &req,
-        token.clone(),
-        &mut SendProgress::default(),
-        &mut CancelOnRead(token),
+    let out = tokio::time::timeout(
+        Duration::from_secs(5),
+        advanced::execute_tracked_observed(
+            &client,
+            &req,
+            token.clone(),
+            &mut SendProgress::default(),
+            &mut CancelOnRead(token),
+        ),
     )
-    .await;
-    server.await.unwrap();
+    .await
+    .expect("observer stalled");
+    joined(server).await;
     assert!(out.cancelled());
     assert_eq!(out.body_state(), Some(BodyState::Failed));
     assert_eq!(
