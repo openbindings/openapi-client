@@ -1646,6 +1646,69 @@ fn swagger_concrete_path_guard_checks_every_effective_scheme() {
 }
 
 #[test]
+fn swagger_concrete_path_guard_propagates_competing_descriptor_limits() {
+    // The concrete key repeats the long basePath once per scheme, so only its
+    // description exceeds the byte budget. Its http scheme is the template's
+    // destination, so an unknown destination must not count as another server.
+    let base = format!("/{}", "b".repeat(2048));
+    let value = json!({"swagger":"2.0","host":"api.example","basePath":base,"paths":{
+        "/items/{id}":{"get":{"operationId":"item","schemes":["http"],"parameters":[{"name":"id","in":"path","required":true,"type":"string"}],"responses":{"204":{"description":"empty"}}}},
+        "/items/me":{"get":{"operationId":"me","schemes":["https","ws","wss","http"],"responses":{"204":{"description":"empty"}}}}}});
+    let source = value.to_string();
+    let maximum = 6144;
+    assert!(source.len() < maximum);
+    let doc = Document::parse(
+        source,
+        Some("https://api.example/spec.json"),
+        Limits {
+            document_bytes: maximum,
+            target_bytes: 16384,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let op = doc.operation_id("item").unwrap();
+    assert_eq!(op.servers().unwrap().len(), 1);
+    let concrete = doc.operation_id("me").unwrap();
+    assert_descriptor_limit(
+        &concrete.servers().unwrap_err(),
+        LimitKind::DescriptorBytes,
+        maximum,
+        &doc,
+    );
+    let prepare = |id: &str| {
+        op.request()
+            .parameter(ParameterLocation::Path, "id", &id)
+            .prepare()
+    };
+    let error = prepare("me").unwrap_err();
+    assert_descriptor_limit(&error, LimitKind::DescriptorBytes, maximum, &doc);
+    assert!(
+        error
+            .location()
+            .unwrap()
+            .pointer
+            .starts_with("/paths/~1items~1me/get/schemes/"),
+        "{error:?}"
+    );
+    assert_eq!(
+        prepare("you").unwrap().target(),
+        format!("http://api.example{base}/items/you")
+    );
+    // An explicit base still refuses the concrete key without describing it.
+    let error = op
+        .request()
+        .base_url("http://api.example/v1")
+        .parameter(ParameterLocation::Path, "id", &"me")
+        .prepare()
+        .unwrap_err();
+    assert!(
+        matches!(error.reason(), Some(DiagnosticReason::ConcretePath { .. })),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn swagger_explicit_empty_schemes_never_fall_back_to_retrieval() {
     for retrieval in [
         Some("http://api.example/spec.json"),
