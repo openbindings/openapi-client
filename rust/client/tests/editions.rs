@@ -1508,3 +1508,91 @@ fn swagger_multi_api_key_repeats_supplied_values_and_sends_a_credential_once() {
     );
     assert_eq!(req.credential_schemes(), ["key"]);
 }
+
+#[test]
+fn swagger_missing_retrieval_evidence_does_not_hide_malformed_destinations() {
+    for (root, operation, pointer) in [
+        (json!({"host":""}), json!({}), "/host"),
+        (json!({"host":"u@api.example"}), json!({}), "/host"),
+        (json!({"basePath":"v1"}), json!({}), "/basePath"),
+        (json!({"basePath":"/{tenant}"}), json!({}), "/basePath"),
+        (json!({"basePath":"/x\\y"}), json!({}), "/basePath"),
+        (json!({"basePath":"/x?y"}), json!({}), "/basePath"),
+        (json!({"schemes":["https","ftp"]}), json!({}), "/schemes/1"),
+        (
+            json!({"schemes":["https"]}),
+            json!({"schemes":["ftp"]}),
+            "/paths/~1ping/get/schemes/0",
+        ),
+    ] {
+        let mut value = root;
+        value["swagger"] = json!("2.0");
+        value["paths"] = json!({"/ping":{"get":operation}});
+        let doc = Document::parse(value.to_string(), None, Limits::default()).unwrap();
+        let op = doc.operations().next().unwrap();
+        for e in [
+            op.servers().unwrap_err(),
+            op.request().prepare().unwrap_err(),
+        ] {
+            assert_eq!(e.code(), Code::InvalidDeclaration);
+            assert_eq!(e.location().unwrap().pointer, pointer);
+        }
+    }
+    let incomplete = Document::parse(
+        r#"{"swagger":"2.0","schemes":["https"],"basePath":"/v1","paths":{"/ping":{"get":{}}}}"#,
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let op = incomplete.operations().next().unwrap();
+    assert_eq!(op.servers().unwrap_err().code(), Code::MissingBase);
+    assert_eq!(
+        op.request()
+            .base_url("https://supplied.example/v2")
+            .prepare()
+            .unwrap()
+            .target(),
+        "https://supplied.example/v2/ping"
+    );
+}
+
+#[test]
+fn swagger_override_preserves_protocol_choices_and_retrieval_authority() {
+    let doc = Document::parse(
+        r#"{"swagger":"2.0","schemes":["http"],"basePath":"/v1","paths":{"/ping":{"get":{"schemes":["ws","https","wss"]}}}}"#,
+        Some("http://[::1]:8443/docs/description.json"),
+        Limits::default(),
+    ).unwrap();
+    let op = doc.operations().next().unwrap();
+    let servers = op.servers().unwrap();
+    assert_eq!(
+        servers.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
+        [
+            "ws://[::1]:8443/v1",
+            "https://[::1]:8443/v1",
+            "wss://[::1]:8443/v1"
+        ]
+    );
+    assert_eq!(
+        servers[1].authored.last().unwrap().location().pointer,
+        "/paths/~1ping/get/schemes/1"
+    );
+    assert_eq!(
+        op.request().prepare().unwrap().target(),
+        "https://[::1]:8443/v1/ping"
+    );
+    for index in [0, 2] {
+        assert_eq!(
+            op.request().server(index).prepare().unwrap_err().code(),
+            Code::InvalidDestination
+        );
+    }
+    let cancellation = Cancellation::default();
+    cancellation.cancel();
+    assert_eq!(
+        op.servers_with_cancellation(&cancellation)
+            .unwrap_err()
+            .code(),
+        Code::Cancelled
+    );
+}

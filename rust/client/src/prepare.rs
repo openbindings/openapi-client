@@ -935,6 +935,12 @@ impl Operation {
         }
         Ok(parameters)
     }
+    // Presence overrides the root even when the operation clears the list.
+    fn swagger_media(&self, key: &str) -> Option<Value> {
+        self.value()
+            .get(key)
+            .or_else(|| self.store.json.root().get(key))
+    }
     fn media_descriptions(
         &self,
         node: &Value,
@@ -942,10 +948,7 @@ impl Operation {
         work: &mut DescriptorWork<'_>,
     ) -> Result<Vec<MediaDeclaration>, Diagnostic> {
         if let Some(key) = legacy_key {
-            let declared = self
-                .value()
-                .get(key)
-                .or_else(|| self.store.json.root().get(key));
+            let declared = self.swagger_media(key);
             return declared
                 .map(|v| {
                     v.elements()
@@ -1137,9 +1140,7 @@ impl Operation {
             };
             let mut media = self.media_descriptions(&declaration.target, Some("consumes"), work)?;
             let media_unrestricted = self
-                .value()
-                .get("consumes")
-                .or_else(|| self.store.json.root().get("consumes"))
+                .swagger_media("consumes")
                 .is_none_or(|v| v.elements().is_some_and(|mut v| v.next().is_none()));
             if has_forms && media_unrestricted {
                 // formData itself supplies a protocol constraint even without
@@ -1266,6 +1267,38 @@ impl Operation {
             .map(fluent_uri::UriRef::parse)
             .transpose()
             .map_err(|_| root.error(Code::InvalidDestination))?;
+        // Check the authored path and effective schemes before falling back to
+        // retrieval data. MissingBase can prompt a caller for a replacement URL.
+        let path = work.optional(&root, "basePath")?.unwrap_or_default();
+        if !path.is_empty() && !path.starts_with('/') || path.contains(['?', '#', '{', '}', '\\']) {
+            return Err(path_node
+                .as_ref()
+                .unwrap_or(&root)
+                .error(Code::InvalidDeclaration));
+        }
+        let check_scheme = |scheme: &str, source: &Value| {
+            if matches!(scheme, "http" | "https" | "ws" | "wss") {
+                Ok(())
+            } else {
+                Err(source.error(Code::InvalidDeclaration))
+            }
+        };
+        let schemes = self.value().get("schemes").or_else(|| root.get("schemes"));
+        let mut scheme_values = match schemes.as_ref() {
+            Some(v) => v
+                .elements()
+                .ok_or_else(|| v.error(Code::InvalidDeclaration))?
+                .map(|v| {
+                    work.entry(&v)?;
+                    let scheme = v
+                        .as_str()
+                        .ok_or_else(|| v.error(Code::InvalidDeclaration))?;
+                    check_scheme(scheme, &v)?;
+                    Ok((work.text(&v, scheme)?, Some(v)))
+                })
+                .collect::<Result<Vec<_>, Diagnostic>>()?,
+            None => vec![],
+        };
         let host = match work.optional(&root, "host")? {
             Some(host) => host,
             None => work.text(
@@ -1285,62 +1318,30 @@ impl Operation {
         )?;
         let authority = fluent_uri::UriRef::parse(format!("//{host}"))
             .map_err(|_| root.error(Code::InvalidDestination))?;
-        if authority.authority().is_none()
+        if authority
+            .authority()
+            .is_none_or(|a| a.host().is_empty() || a.userinfo().is_some())
             || !authority.path().is_empty()
             || authority.query().is_some()
             || authority.fragment().is_some()
         {
-            return Err(host_node
-                .as_ref()
-                .unwrap_or(&root)
-                .error(Code::InvalidDeclaration));
+            return Err(match host_node.as_ref() {
+                Some(node) => node.error(Code::InvalidDeclaration),
+                None => root.error(Code::InvalidDestination),
+            });
         }
-        let path = work.optional(&root, "basePath")?.unwrap_or_default();
-        if !path.is_empty() && !path.starts_with('/') || path.contains(['?', '#']) {
-            return Err(path_node
-                .as_ref()
-                .unwrap_or(&root)
-                .error(Code::InvalidDeclaration));
-        }
-        let schemes = self.value().get("schemes").or_else(|| root.get("schemes"));
-        let mut scheme_values = match schemes.as_ref() {
-            Some(v) => v
-                .elements()
-                .ok_or_else(|| v.error(Code::InvalidDeclaration))?
-                .map(|v| {
-                    work.entry(&v)?;
-                    work.text(
-                        &v,
-                        v.as_str()
-                            .ok_or_else(|| v.error(Code::InvalidDeclaration))?,
-                    )
-                    .map(|s| (s, Some(v.clone())))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            None => vec![],
-        };
         if scheme_values.is_empty() {
             work.entry(&root)?;
-            scheme_values.push((
-                work.text(
-                    &root,
-                    base.as_ref()
-                        .and_then(|b| b.scheme())
-                        .ok_or_else(|| root.error(Code::MissingBase))?
-                        .as_str(),
-                )?,
-                None,
-            ));
+            let scheme = base
+                .as_ref()
+                .and_then(|b| b.scheme())
+                .ok_or_else(|| root.error(Code::MissingBase))?;
+            check_scheme(scheme.as_str(), &root)?;
+            scheme_values.push((work.text(&root, scheme.as_str())?, None));
         }
         scheme_values
             .into_iter()
             .map(|(scheme, source)| {
-                if !matches!(scheme.as_str(), "http" | "https" | "ws" | "wss") {
-                    return Err(source
-                        .as_ref()
-                        .unwrap_or(&root)
-                        .error(Code::InvalidDeclaration));
-                }
                 work.entry(&root)?;
                 DescriptorWork::admit(
                     &mut work.usage.bytes,
@@ -2573,6 +2574,10 @@ impl Operation {
     /// declarations. This does not offer SSE automatically or validate payloads.
     /// A matching wildcard alone still allows an Accept header and says nothing
     /// about the framing or schemas of a response.
+    /// In Swagger 2.0 this uses the effective produces list. None requests
+    /// all declared ranges for responses that can have bodies. Supplying a
+    /// type requires a matching success representation. This explicit choice
+    /// leaves ordinary request preparation unchanged.
     pub fn accept(
         &self,
         media: Option<&str>,
@@ -2581,8 +2586,12 @@ impl Operation {
         let cancel = crate::Cancellation::default();
         let compiled = self.compiled(&cancel)?;
         let declarations = self.request_declarations(&compiled, &cancel)?;
-        accept_header(self, &declarations.responses, media, failure_statuses)
-            .map_err(|e| e.bind_graph(&self.store))
+        if self.store.edition == Ok(Edition::Swagger20) {
+            swagger_accept(self, &declarations.responses, media, failure_statuses)
+        } else {
+            accept_header(self, &declarations.responses, media, failure_statuses)
+        }
+        .map_err(|e| e.bind_graph(&self.store))
     }
     /// Prepare supported parameters, body and scoped credentials into a finite immutable request.
     /// Inspection remains usable when preparation returns a located refusal.
@@ -4082,10 +4091,7 @@ fn accept_header(
             }
             success_range |= success;
             if covers_success && let Some(media) = &selected {
-                matched |= specificity(&range, media).is_some()
-                    && range
-                        .parameters()
-                        .all(|(name, value)| media.parameter(name).is_none_or(|s| s == value));
+                matched |= accepts_choice(&range, media);
             }
             if include && ranges.insert(range.to_string()) {
                 bytes = bytes.saturating_add(name.len() + 2);
@@ -4114,8 +4120,117 @@ fn accept_header(
     } else if success_keys && !success_range {
         return Ok(None);
     }
-    Ok((!ranges.is_empty())
-        .then(|| Header::new("Accept", ranges.into_iter().collect::<Vec<_>>().join(", "))))
+    Ok(accept_field(ranges))
+}
+// A selector narrows only the parameters that it names. Shared with the
+// OpenAPI content-key path, including support for wildcard ranges.
+fn accepts_choice(range: &MediaType, media: &MediaType) -> bool {
+    specificity(range, media).is_some()
+        && range
+            .parameters()
+            .all(|(name, value)| media.parameter(name).is_none_or(|s| s == value))
+}
+
+// Swagger has one list for the entire operation. Only a response with a
+// schema can carry a body. Resolve status precedence before looking at it.
+fn swagger_accept(
+    operation: &Operation,
+    responses: &[(String, Value)],
+    selected: Option<&str>,
+    failures: &[u16],
+) -> Result<Option<Header>, Diagnostic> {
+    let unavailable = || match selected {
+        None => Ok(None),
+        Some(_) => Err(Diagnostic::new(Code::InvalidMedia)),
+    };
+    let Some(list) = operation.swagger_media("produces") else {
+        return unavailable();
+    };
+    if operation.method() == Method::Head {
+        return unavailable();
+    }
+    let limits = &operation.store.limits;
+    let has_body = |status| {
+        !matches!(status, 204 | 205 | 304)
+            && response_for_status(responses, status).is_some_and(|(_, response)| {
+                response
+                    .get("schema")
+                    .is_some_and(|schema| schema.kind() == ValueKind::Object)
+            })
+    };
+    let success = (200..300).any(has_body);
+    if !success && (selected.is_some() || !(300..600).any(has_body)) {
+        return unavailable();
+    }
+    let check_bytes = |n: usize| {
+        if n > limits.document_bytes {
+            Err(Diagnostic::limited(
+                LimitKind::InputBytes,
+                limits.document_bytes,
+                n,
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    let mut ranges = std::collections::BTreeSet::new();
+    let mut include = true;
+    let mut matched = false;
+    let choice = if let Some(text) = selected {
+        check_bytes(text.len().saturating_add(std::mem::size_of_val(failures)))?;
+        let choice = parse_media(text, false)?;
+        if choice.parameter("q").is_some() {
+            return unavailable();
+        }
+        // Bounded by the status space even for repeated caller codes.
+        let mut seen = [false; 600];
+        include = failures.iter().copied().any(|n| {
+            (300..600).contains(&n)
+                && !std::mem::replace(&mut seen[n as usize], true)
+                && has_body(n)
+        });
+        Some(choice)
+    } else {
+        None
+    };
+    let mut work = DescriptorWork::new(limits);
+    for item in list
+        .elements()
+        .ok_or_else(|| list.error(Code::InvalidDeclaration))?
+    {
+        let name = item
+            .as_str()
+            .ok_or_else(|| item.error(Code::InvalidDeclaration))?;
+        work.admit_text(&item, name)?;
+        let range = parse_media(name, true).map_err(|e| item.locate(e))?;
+        if range.parameter("q").is_some() {
+            return Err(item.error(Code::InvalidMedia));
+        }
+        if let Some(media) = &choice {
+            matched |= accepts_choice(&range, media);
+        }
+        if include {
+            ranges.insert(range.to_string());
+        }
+    }
+    if let Some(media) = choice {
+        if !matched {
+            return unavailable();
+        }
+        ranges.insert(media.to_string());
+    }
+    // Canonical parameter spelling can occupy more bytes than the input.
+    let size = ranges
+        .iter()
+        .fold(ranges.len().saturating_sub(1).saturating_mul(2), |n, s| {
+            n.saturating_add(s.len())
+        });
+    check_bytes(size)?;
+    Ok(accept_field(ranges))
+}
+fn accept_field(ranges: std::collections::BTreeSet<String>) -> Option<Header> {
+    (!ranges.is_empty())
+        .then(|| Header::new("Accept", ranges.into_iter().collect::<Vec<_>>().join(", ")))
 }
 pub(crate) fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
