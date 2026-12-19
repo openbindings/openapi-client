@@ -1299,6 +1299,11 @@ impl Operation {
                 .collect::<Result<Vec<_>, Diagnostic>>()?,
             None => vec![],
         };
+        // Only an absent list defaults to the retrieval scheme. An explicit empty
+        // list declares no usable scheme, so it never asks for a missing base.
+        if let Some(declared) = schemes.as_ref().filter(|_| scheme_values.is_empty()) {
+            return Err(declared.error(Code::InvalidDestination));
+        }
         let host = match work.optional(&root, "host")? {
             Some(host) => host,
             None => work.text(
@@ -1316,8 +1321,13 @@ impl Operation {
             LimitKind::DescriptorBytes,
             host_node.as_ref().unwrap_or(&root),
         )?;
-        let authority = fluent_uri::UriRef::parse(format!("//{host}"))
-            .map_err(|_| root.error(Code::InvalidDestination))?;
+        let authority =
+            fluent_uri::UriRef::parse(format!("//{host}")).map_err(|_| {
+                match host_node.as_ref() {
+                    Some(node) => node.error(Code::InvalidDeclaration),
+                    None => root.error(Code::InvalidDestination),
+                }
+            })?;
         if authority
             .authority()
             .is_none_or(|a| a.host().is_empty() || a.userinfo().is_some())
@@ -1336,8 +1346,13 @@ impl Operation {
                 .as_ref()
                 .and_then(|b| b.scheme())
                 .ok_or_else(|| root.error(Code::MissingBase))?;
-            check_scheme(scheme.as_str(), &root)?;
-            scheme_values.push((work.text(&root, scheme.as_str())?, None));
+            // A retrieval scheme is case-insensitive (RFC 3986 §3.1) and is not
+            // authored, so an unusable one is a destination refusal.
+            let scheme = ["http", "https", "ws", "wss"]
+                .into_iter()
+                .find(|s| scheme.as_str().eq_ignore_ascii_case(s))
+                .ok_or_else(|| root.error(Code::InvalidDestination))?;
+            scheme_values.push((work.text(&root, scheme)?, None));
         }
         scheme_values
             .into_iter()
@@ -1403,7 +1418,7 @@ impl Operation {
             return Err(root.error(Code::InvalidSelection));
         }
         let servers = self.server_descriptions(&mut DescriptorWork::new(&self.store.limits))?;
-        let expand = |s: &ServerDescription| uri::server_target(&s.url, self.store.base.as_deref());
+        let expand = |s: &ServerDescription| self.swagger_target(s);
         if let Some(i) = selection.server {
             return expand(
                 servers
@@ -1422,6 +1437,9 @@ impl Operation {
             _ => Err(root.error(Code::AmbiguousSelection)),
         }
     }
+    fn swagger_target(&self, server: &ServerDescription) -> Result<String, Diagnostic> {
+        uri::server_target(&server.url, self.store.base.as_deref())
+    }
     // Server indices are local to the operation. A concrete key can use a
     // different index or inherit a different list at the same destination.
     fn has_server_at(&self, target: &str, election: &Selection) -> bool {
@@ -1431,6 +1449,18 @@ impl Operation {
         let same = |base: String| {
             base.strip_suffix('/').unwrap_or(&base) == target.strip_suffix('/').unwrap_or(target)
         };
+        if self.store.edition == Ok(Edition::Swagger20) {
+            // Each effective scheme is a destination, in any order. One bounded
+            // description pass checks them all, as an unelected choice may be
+            // ambiguous.
+            return self
+                .server_descriptions(&mut DescriptorWork::new(&self.store.limits))
+                .is_ok_and(|servers| {
+                    servers
+                        .iter()
+                        .any(|server| self.swagger_target(server).is_ok_and(&same))
+                });
+        }
         let Some(servers) = self.inspect().servers else {
             return self.choose_target(&Selection::default()).is_ok_and(same);
         };
