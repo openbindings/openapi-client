@@ -93,10 +93,19 @@ fn append_literal(
     Ok(())
 }
 
-pub(crate) fn fixed_names(query: &str) -> std::collections::HashSet<String> {
+fn fixed_pairs(query: &str) -> impl Iterator<Item = &str> {
     query
         .split('&')
         .filter(|pair| !pair.is_empty() && !pair.contains('{'))
+}
+pub(crate) fn fixed_names(query: &str) -> std::collections::HashSet<String> {
+    fixed_pairs(query).map(decoded_name).collect()
+}
+/// Decoded names of literal pairs sent with an empty value. A pair without `=`
+/// has an empty value, as `AppliedCredential::carried_by` reads it.
+pub(crate) fn empty_fixed_names(query: &str) -> std::collections::HashSet<String> {
+    fixed_pairs(query)
+        .filter(|pair| pair.split_once('=').is_none_or(|(_, v)| v.is_empty()))
         .map(decoded_name)
         .collect()
 }

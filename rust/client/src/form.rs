@@ -1163,6 +1163,13 @@ fn plan<'a>(
                     Piece::Scalar(value.clone()).bytes()?;
                     push_piece(&mut pieces, Piece::Scalar(value), work)?;
                 }
+                // Only a single empty item joins to an empty field.
+                if let [Piece::Scalar(only)] = pieces.as_slice() {
+                    swagger_empty(
+                        schema.expect("declared Swagger form field"),
+                        only.as_str() == Some(""),
+                    )?;
+                }
                 if !pieces.is_empty() {
                     emit(
                         name,
@@ -1177,6 +1184,13 @@ fn plan<'a>(
             } else {
                 for (index, value) in value.elements().unwrap().enumerate() {
                     work.visit()?;
+                    // Each multi item is its own field occurrence.
+                    if edition == Edition::Swagger20 {
+                        swagger_empty(
+                            schema.expect("declared Swagger form field"),
+                            value.as_str() == Some(""),
+                        )?;
+                    }
                     let selection = item_schemas.as_ref().map(|s| s.at(index));
                     plan_item(
                         name,
@@ -1441,19 +1455,33 @@ fn validate_part(
     schema: Option<&Value>,
     edition: Edition,
 ) -> Result<(), Diagnostic> {
-    if let Some(s) = schema {
-        if edition == Edition::Swagger20
-            && s.get("type").is_some_and(|v| v.as_str() == Some("file"))
-            && !matches!(part.payload, Payload::Bytes(_))
-        {
+    if let Some(s) = schema
+        && edition == Edition::Swagger20
+    {
+        let file = s.get("type").is_some_and(|v| v.as_str() == Some("file"));
+        if file && !matches!(part.payload, Payload::Bytes(_)) {
             return Err(located(s, Code::UnsupportedValue, FormReason::ValueShape));
         }
-        if edition == Edition::Swagger20
-            && !bool_field(s, "allowEmptyValue", false)?
-            && matches!(&part.payload,Payload::Value(v) if v.as_str()==Some(""))
-        {
-            return Err(located(s, Code::UnsupportedValue, FormReason::ValueShape));
-        }
+        // Zero octets for a file field are an empty file. Any other field
+        // sends them as an empty value, like an empty string.
+        let empty = match &part.payload {
+            Payload::Value(v) => v.as_str() == Some(""),
+            Payload::Bytes(b) => !file && b.bytes().is_empty(),
+        };
+        swagger_empty(s, empty)?;
+    }
+    Ok(())
+}
+/// Swagger 2.0 §6.4.9 permits an empty formData value only when the field's own
+/// declaration sets allowEmptyValue. The flag is read first, so a malformed one
+/// refuses every value.
+fn swagger_empty(declaration: &Value, empty: bool) -> Result<(), Diagnostic> {
+    if !bool_field(declaration, "allowEmptyValue", false)? && empty {
+        return Err(located(
+            declaration,
+            Code::UnsupportedValue,
+            FormReason::ValueShape,
+        ));
     }
     Ok(())
 }
