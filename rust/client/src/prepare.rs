@@ -193,6 +193,8 @@ pub struct Parameter {
     unsupported: Option<&'static DiagnosticReason>,
     content: Option<crate::style::ContentCodec>,
     fixed: bool,
+    /// A Swagger 2.0 literal pair of this name has an empty value.
+    fixed_empty: bool,
     pub(crate) query_form: Option<Box<MediaDeclaration>>,
     collection: Option<String>,
     schema_context: Option<SchemaDeclaration>,
@@ -2136,6 +2138,12 @@ impl Operation {
                 .reasoned(DiagnosticReason::UnsupportedReferencePosition));
         }
         let (path, key_query) = crate::paths_key::components(self.path());
+        // One pass over the key, so each parameter's lookup is constant work.
+        let empty_fixed = if edition == Edition::Swagger20 {
+            crate::paths_key::empty_fixed_names(key_query)
+        } else {
+            HashSet::new()
+        };
         let mut parameters: Vec<Parameter> = vec![];
         for resolved in self.effective_parameter_references(work)? {
             let p = resolved.target.clone();
@@ -2404,6 +2412,7 @@ impl Operation {
                 node: p.clone(),
                 query_form,
                 fixed: location == ParameterLocation::Query && fixed_names.contains(&name),
+                fixed_empty: location == ParameterLocation::Query && empty_fixed.contains(&name),
                 name: work.text(&p, &name)?,
                 location,
                 required,
@@ -2831,6 +2840,12 @@ impl Operation {
                 if !values.is_empty() {
                     return Err(p.node.error(Code::InvalidSelection));
                 }
+                // Swagger 2.0 §6.4.9 also governs a literal pair supplying this
+                // parameter, as in the check below. No caller entry supplied the
+                // value, so the refusal has no parameter context.
+                if p.fixed_empty && !bool_field(&p.node, "allowEmptyValue", false)? {
+                    return Err(p.node.error(Code::UnsupportedValue));
+                }
                 if let Some(name) = key_name {
                     record(
                         p.location,
@@ -2950,6 +2965,24 @@ impl Operation {
                 )
             }
             .map_err(|e| e.contextual(parameter_context(index, value)))?;
+            // Swagger 2.0 §6.4.9 permits an empty query parameter only when
+            // allowEmptyValue is true. Each emitted pair counts, so one empty multi
+            // item needs it, and a joined value needs it only when the whole join is
+            // empty. A credential supplied through the parameter counts too. Its
+            // refusal names the scheme, as no caller parameter entry supplied it.
+            if self.store.edition == Ok(Edition::Swagger20)
+                && p.location == ParameterLocation::Query
+                && scalar.pairs.iter().any(|(_, v)| v.is_empty())
+                && !bool_field(&p.node, "allowEmptyValue", false)?
+            {
+                let error = p.node.error(Code::UnsupportedValue);
+                return Err(match &grant {
+                    Some((scheme, _)) => error.contextual(DiagnosticContext::Credential {
+                        scheme: (*scheme).into(),
+                    }),
+                    None => error.contextual(parameter_context(index, value)),
+                });
+            }
             if let Some(name) = key_name {
                 let carrier = match p.location {
                     ParameterLocation::Header => {

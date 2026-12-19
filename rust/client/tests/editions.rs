@@ -1421,6 +1421,38 @@ fn swagger_multi_keeps_order_empty_items_and_escaped_data() {
 }
 
 #[test]
+fn swagger_multi_empty_items_need_allow_empty_value() {
+    for flag in [None, Some(false)] {
+        let mut parameter = json!({"name":"tag","in":"query","type":"array",
+            "items":{"type":"string"},"collectionFormat":"multi"});
+        if let Some(flag) = flag {
+            parameter["allowEmptyValue"] = json!(flag);
+        }
+        let api = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+            "paths":{"/list":{"get":{"operationId":"list","parameters":[parameter],
+            "responses":{"204":{"description":"empty"}}}}}});
+        let doc = document(&api);
+        let op = doc.operation_id("list").unwrap();
+        let prepare = |raw: &str| {
+            let values = Value::parse(raw, Limits::default()).unwrap();
+            op.request()
+                .parameter_exact(ParameterLocation::Query, "tag", &values)
+                .prepare()
+        };
+        let error = prepare(r#"["a","","b"]"#).unwrap_err();
+        assert_eq!(error.code(), Code::UnsupportedValue, "{flag:?}");
+        assert_eq!(
+            error.location().unwrap().pointer,
+            "/paths/~1list/get/parameters/0"
+        );
+        assert_eq!(
+            prepare(r#"["a"," ","b"]"#).unwrap().target(),
+            "https://api.example/list?tag=a&tag=%20&tag=b"
+        );
+    }
+}
+
+#[test]
 fn swagger_collections_default_to_csv_and_escape_each_item() {
     // No item holds its own delimiter, so each join is unambiguous.
     for (format, expected) in [
