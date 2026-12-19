@@ -1508,3 +1508,330 @@ fn swagger_multi_api_key_repeats_supplied_values_and_sends_a_credential_once() {
     );
     assert_eq!(req.credential_schemes(), ["key"]);
 }
+
+#[test]
+fn swagger_missing_retrieval_evidence_does_not_hide_malformed_destinations() {
+    for (root, operation, pointer) in [
+        (json!({"host":""}), json!({}), "/host"),
+        (json!({"host":"u@api.example"}), json!({}), "/host"),
+        (json!({"basePath":"v1"}), json!({}), "/basePath"),
+        (json!({"basePath":"/{tenant}"}), json!({}), "/basePath"),
+        (json!({"basePath":"/x\\y"}), json!({}), "/basePath"),
+        (json!({"basePath":"/x?y"}), json!({}), "/basePath"),
+        (json!({"schemes":["https","ftp"]}), json!({}), "/schemes/1"),
+        (
+            json!({"schemes":["https"]}),
+            json!({"schemes":["ftp"]}),
+            "/paths/~1ping/get/schemes/0",
+        ),
+    ] {
+        let mut value = root;
+        value["swagger"] = json!("2.0");
+        value["paths"] = json!({"/ping":{"get":operation}});
+        let doc = Document::parse(value.to_string(), None, Limits::default()).unwrap();
+        let op = doc.operations().next().unwrap();
+        for e in [
+            op.servers().unwrap_err(),
+            op.request().prepare().unwrap_err(),
+        ] {
+            assert_eq!(e.code(), Code::InvalidDeclaration);
+            assert_eq!(e.location().unwrap().pointer, pointer);
+        }
+    }
+    let incomplete = Document::parse(
+        r#"{"swagger":"2.0","schemes":["https"],"basePath":"/v1","paths":{"/ping":{"get":{}}}}"#,
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let op = incomplete.operations().next().unwrap();
+    assert_eq!(op.servers().unwrap_err().code(), Code::MissingBase);
+    assert_eq!(
+        op.request()
+            .base_url("https://supplied.example/v2")
+            .prepare()
+            .unwrap()
+            .target(),
+        "https://supplied.example/v2/ping"
+    );
+}
+
+#[test]
+fn swagger_override_preserves_protocol_choices_and_retrieval_authority() {
+    let doc = Document::parse(
+        r#"{"swagger":"2.0","schemes":["http"],"basePath":"/v1","paths":{"/ping":{"get":{"schemes":["ws","https","wss"]}}}}"#,
+        Some("http://[::1]:8443/docs/description.json"),
+        Limits::default(),
+    ).unwrap();
+    let op = doc.operations().next().unwrap();
+    let servers = op.servers().unwrap();
+    assert_eq!(
+        servers.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
+        [
+            "ws://[::1]:8443/v1",
+            "https://[::1]:8443/v1",
+            "wss://[::1]:8443/v1"
+        ]
+    );
+    assert_eq!(
+        servers[1].authored.last().unwrap().location().pointer,
+        "/paths/~1ping/get/schemes/1"
+    );
+    assert_eq!(
+        op.request().prepare().unwrap().target(),
+        "https://[::1]:8443/v1/ping"
+    );
+    for index in [0, 2] {
+        assert_eq!(
+            op.request().server(index).prepare().unwrap_err().code(),
+            Code::InvalidDestination
+        );
+    }
+    let cancellation = Cancellation::default();
+    cancellation.cancel();
+    assert_eq!(
+        op.servers_with_cancellation(&cancellation)
+            .unwrap_err()
+            .code(),
+        Code::Cancelled
+    );
+}
+
+#[test]
+fn swagger_concrete_path_guard_checks_every_effective_scheme() {
+    // The template elects its second scheme. The concrete key reaches the same
+    // destination at another index, or only through an ambiguous inherited list.
+    for (schemes, collides) in [
+        (Some(json!(["https", "http"])), true),
+        (None, true),
+        (Some(json!(["http"])), false),
+    ] {
+        let mut concrete = json!({"operationId":"me","responses":{"204":{"description":"empty"}}});
+        if let Some(schemes) = schemes.clone() {
+            concrete["schemes"] = schemes;
+        }
+        let doc = document(
+            &json!({"swagger":"2.0","host":"api.example","schemes":["http","https"],"paths":{
+                "/items/{id}":{"get":{"operationId":"item","parameters":[{"name":"id","in":"path","required":true,"type":"string"}],"responses":{"204":{"description":"empty"}}}},
+                "/items/me":{"get":concrete}}}),
+        );
+        let op = doc.operation_id("item").unwrap();
+        let prepare = |server: usize, id: &str| {
+            op.request()
+                .server(server)
+                .parameter(ParameterLocation::Path, "id", &id)
+                .prepare()
+        };
+        let result = prepare(1, "me");
+        if collides {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), Code::InvalidDestination, "{schemes:?}");
+            assert!(
+                matches!(error.reason(), Some(DiagnosticReason::ConcretePath { .. })),
+                "{error:?}"
+            );
+        } else {
+            assert_eq!(result.unwrap().target(), "https://api.example/items/me");
+            // The concrete key's only destination is the template's first scheme.
+            assert!(matches!(
+                prepare(0, "me").unwrap_err().reason(),
+                Some(DiagnosticReason::ConcretePath { .. })
+            ));
+        }
+        assert_eq!(
+            prepare(1, "you").unwrap().target(),
+            "https://api.example/items/you"
+        );
+    }
+}
+
+#[test]
+fn swagger_concrete_path_guard_propagates_competing_descriptor_limits() {
+    // The concrete key repeats the long basePath once per scheme, so only its
+    // description exceeds the byte budget. Its http scheme is the template's
+    // destination, so an unknown destination must not count as another server.
+    let base = format!("/{}", "b".repeat(2048));
+    let value = json!({"swagger":"2.0","host":"api.example","basePath":base,"paths":{
+        "/items/{id}":{"get":{"operationId":"item","schemes":["http"],"parameters":[{"name":"id","in":"path","required":true,"type":"string"}],"responses":{"204":{"description":"empty"}}}},
+        "/items/me":{"get":{"operationId":"me","schemes":["https","ws","wss","http"],"responses":{"204":{"description":"empty"}}}}}});
+    let source = value.to_string();
+    let maximum = 6144;
+    assert!(source.len() < maximum);
+    let doc = Document::parse(
+        source,
+        Some("https://api.example/spec.json"),
+        Limits {
+            document_bytes: maximum,
+            target_bytes: 16384,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let op = doc.operation_id("item").unwrap();
+    assert_eq!(op.servers().unwrap().len(), 1);
+    let concrete = doc.operation_id("me").unwrap();
+    assert_descriptor_limit(
+        &concrete.servers().unwrap_err(),
+        LimitKind::DescriptorBytes,
+        maximum,
+        &doc,
+    );
+    let prepare = |id: &str| {
+        op.request()
+            .parameter(ParameterLocation::Path, "id", &id)
+            .prepare()
+    };
+    let error = prepare("me").unwrap_err();
+    assert_descriptor_limit(&error, LimitKind::DescriptorBytes, maximum, &doc);
+    assert!(
+        error
+            .location()
+            .unwrap()
+            .pointer
+            .starts_with("/paths/~1items~1me/get/schemes/"),
+        "{error:?}"
+    );
+    assert_eq!(
+        prepare("you").unwrap().target(),
+        format!("http://api.example{base}/items/you")
+    );
+    // An explicit base still refuses the concrete key without describing it.
+    let error = op
+        .request()
+        .base_url("http://api.example/v1")
+        .parameter(ParameterLocation::Path, "id", &"me")
+        .prepare()
+        .unwrap_err();
+    assert!(
+        matches!(error.reason(), Some(DiagnosticReason::ConcretePath { .. })),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn swagger_explicit_empty_schemes_never_fall_back_to_retrieval() {
+    for retrieval in [
+        Some("http://api.example/spec.json"),
+        Some("https://api.example/spec.json"),
+        None,
+    ] {
+        for (root, operation, pointer) in [
+            (json!({"schemes":[]}), json!({}), "/schemes"),
+            (
+                json!({"host":"api.example","schemes":[]}),
+                json!({}),
+                "/schemes",
+            ),
+            (
+                json!({"schemes":["https"]}),
+                json!({"schemes":[]}),
+                "/paths/~1ping/get/schemes",
+            ),
+            (
+                json!({}),
+                json!({"schemes":[]}),
+                "/paths/~1ping/get/schemes",
+            ),
+        ] {
+            let mut value = root;
+            value["swagger"] = json!("2.0");
+            value["paths"] = json!({"/ping":{"get":operation}});
+            let doc = Document::parse(value.to_string(), retrieval, Limits::default()).unwrap();
+            let op = doc.operations().next().unwrap();
+            for e in [
+                op.servers().unwrap_err(),
+                op.request().prepare().unwrap_err(),
+            ] {
+                assert_eq!(e.code(), Code::InvalidDestination, "{retrieval:?} {value}");
+                assert_eq!(e.location().unwrap().pointer, pointer);
+            }
+            assert_eq!(
+                op.request()
+                    .base_url("https://supplied.example/v2")
+                    .prepare()
+                    .unwrap()
+                    .target(),
+                "https://supplied.example/v2/ping"
+            );
+        }
+    }
+    // Absent schemes default to the retrieval scheme; a non-empty operation list
+    // overrides an empty root list.
+    for (root, operation, expected) in [
+        (json!({}), json!({}), "http://api.example/ping"),
+        (
+            json!({"schemes":[]}),
+            json!({"schemes":["https"]}),
+            "https://api.example/ping",
+        ),
+        (
+            json!({"schemes":["https"]}),
+            json!({}),
+            "https://api.example/ping",
+        ),
+    ] {
+        let mut value = root;
+        value["swagger"] = json!("2.0");
+        value["host"] = json!("api.example");
+        value["paths"] = json!({"/ping":{"get":operation}});
+        let doc = Document::parse(
+            value.to_string(),
+            Some("http://docs.example/spec.json"),
+            Limits::default(),
+        )
+        .unwrap();
+        let op = doc.operations().next().unwrap();
+        assert_eq!(
+            op.request().prepare().unwrap().target(),
+            expected,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn swagger_retrieval_scheme_is_case_insensitive_and_unusable_ones_refuse() {
+    let value = json!({"swagger":"2.0","host":"api.example","paths":{"/ping":{"get":{}}}});
+    for (retrieval, expected) in [
+        (
+            "HTTPS://docs.example/spec.json",
+            Ok("https://api.example/ping"),
+        ),
+        (
+            "Http://docs.example/spec.json",
+            Ok("http://api.example/ping"),
+        ),
+        (
+            "ftp://docs.example/spec.json",
+            Err(Code::InvalidDestination),
+        ),
+    ] {
+        let doc = Document::parse(value.to_string(), Some(retrieval), Limits::default()).unwrap();
+        let op = doc.operations().next().unwrap();
+        let result = op.request().prepare();
+        match expected {
+            Ok(target) => assert_eq!(result.unwrap().target(), target, "{retrieval}"),
+            Err(code) => {
+                assert_eq!(result.unwrap_err().code(), code, "{retrieval}");
+                assert_eq!(op.servers().unwrap_err().code(), code, "{retrieval}");
+            }
+        }
+    }
+}
+
+#[test]
+fn swagger_unparseable_authored_host_is_located_at_host() {
+    for host in ["api example", "[::1", "api.example:http"] {
+        let value =
+            json!({"swagger":"2.0","host":host,"schemes":["https"],"paths":{"/ping":{"get":{}}}});
+        let doc = Document::parse(value.to_string(), None, Limits::default()).unwrap();
+        let op = doc.operations().next().unwrap();
+        for e in [
+            op.servers().unwrap_err(),
+            op.request().prepare().unwrap_err(),
+        ] {
+            assert_eq!(e.code(), Code::InvalidDeclaration, "{host}");
+            assert_eq!(e.location().unwrap().pointer, "/host", "{host}");
+        }
+    }
+}
