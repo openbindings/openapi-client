@@ -149,7 +149,7 @@ pub struct Server {
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
-trait Socket: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait Socket: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Socket for T {}
 impl Server {
     pub async fn start(tls: bool) -> Self {
@@ -357,11 +357,15 @@ async fn serve(
     state.push(Observation::Closed(id));
 }
 fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+    tokio_rustls::TlsAcceptor::from(Arc::new(tls_config()))
+}
+
+pub fn tls_config() -> tokio_rustls::rustls::ServerConfig {
     use tokio_rustls::rustls::{
         ServerConfig,
         pki_types::{CertificateDer, PrivateKeyDer},
     };
-    let config = ServerConfig::builder()
+    ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(
@@ -369,6 +373,5 @@ fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
             )],
             PrivateKeyDer::try_from(include_bytes!("../fixtures/server-key.der").to_vec()).unwrap(),
         )
-        .unwrap();
-    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+        .unwrap()
 }
