@@ -130,7 +130,7 @@ A server can send its whole response while the upload is still under way:
 
 Keep a deadline for the second case. With no deadline, meaning a `timeout` too long to matter, a server that answers early and then stops reading can hold the call open without limit on macOS and Windows. A server that reads very slowly is bounded only by a deadline or a cancellation on every system.
 
-Bytes that the connection has already taken are out of reach. If the peer stops reading, a body of up to 128 KiB, the last byte of a longer one, or up to 64 KiB buffered by TLS can hold the connection after the call, until the peer or the operating system ends it. The backend sets a 30-second TCP user timeout on Linux, Android and Fuchsia. Other systems have no such setting here.
+Bytes that the connection has already taken are out of reach. If the peer stops reading, a body of up to 128 KiB, the last byte of a longer one, or up to 64 KiB buffered by TLS can hold the connection after the call, until the peer or the operating system ends it. Request headers of several hundred kilobytes can do the same, because they fill the space that the upload is taken back from. The backend sets a 30-second TCP user timeout on Linux, Android and Fuchsia. Other systems have no such setting here.
 
 ### Limiting calls in flight
 
