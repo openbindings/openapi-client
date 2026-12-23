@@ -83,7 +83,7 @@ The same check works after cooperative cancellation. A deadline during DNS, TCP,
 
 For an explicit redirect chain, pass the same handle to `advanced::execute_tracked(&client, &prepared, cancellation, &mut progress)` on every hop. An earlier request that could have been written counts even if the next TLS handshake stalls. Use a fresh handle for each independent call.
 
-The client reuses eligible HTTP/1.1 connections, configuration and TLS state. Clones share the pool; independently built clients have separate pools and trust settings. Each origin retains at most eight idle connections, with a 90-second idle timeout. This does not cap active concurrency, the number of origins, or total connections across origins. Completing an application call does not promise that its connection is already idle; the backend can race pool checkout with connection establishment.
+The client reuses eligible HTTP/1.1 connections, configuration and TLS state. Clones share the pool; independently built clients have separate pools and trust settings. Each origin retains at most eight idle connections, with a 90-second idle timeout. This does not cap active concurrency, the number of origins, or total connections across origins; [a host sets that limit](#limiting-calls-in-flight). Completing an application call does not promise that its connection is already idle; the backend can race pool checkout with connection establishment.
 
 The backend may recover an original request that it proves was never serialized when an idle connection is unusable. It never automatically repeats a request after serialization began or may have begun. Proven-unsent recovery can involve more than one connection or internal dispatch attempt within the existing total deadline. It does not authorize retries of status responses, partial writes, body failures, deadline failures after start or ambiguous outcomes. The outer reqwest retry policy remains disabled. Exact reqwest, hyper and hyper-util dependency constraints keep the qualified request-ownership behavior in ordinary consumer resolution; backend upgrades require renewed source and socket qualification.
 
@@ -103,7 +103,7 @@ Through a proxy, redirects stay unfollowed and a request is never repeated after
 
 Before dispatch, the adapter refuses targets that its URL parser would change, including normalized encoded dot segments, altered host/scheme spelling and removed explicit default ports. It also refuses caller-controlled Host, Content-Length, Transfer-Encoding, Connection, Proxy-Connection, Proxy-Authorization, Keep-Alive, Upgrade, TE, Trailer and Expect fields. By default the companion sends `Accept-Encoding: identity` when the caller omits that field. An explicit value, including an empty value, is preserved. The backend generates Host/body framing and adds its default `Accept: */*` when none was prepared. Admitted request path/query and entity bytes are preserved. Header names are normalized; header values and duplicate values are exposed through the HTTP stack's HeaderMap order. Original wire header spelling/global order and response trailers are not available. Delivered responses explicitly report `HeaderFidelity::HostProcessed`; this is an explicit metadata fidelity boundary.
 
-`Dispatched` means the core host callback was entered, not that a server received or executed the operation. Upload state is `Unknown` after backend execution starts, even when a complete response arrives. Preflight refusal and pre-cancellation have `NotStarted` upload evidence. The borrowed received-2xx reads accept complete incoming JSON without requiring complete upload. Applications requiring complete upload must check that evidence explicitly.
+`Dispatched` means the core host callback was entered, not that a server received or executed the operation. After backend execution starts, upload state is `Unknown`, even when a complete response arrives, or `Incomplete` when the call ended before the connection took the last byte of a body over 128 KiB. It is never `Complete`. Preflight refusal and pre-cancellation have `NotStarted` upload evidence. The borrowed received-2xx reads accept complete incoming JSON without requiring complete upload. Applications requiring complete upload must check that evidence explicitly.
 
 The companion continues to use strict `admit`/`invoke` and offers no host-managed replay option. Entered callbacks report `ReplayAssurance::NoReplayDeclared`; native preflight refusals report no assurance. This records the admitted declaration, not observed request attempts.
 
@@ -118,6 +118,36 @@ With decoding enabled, the companion removes each gzip layer, outermost first, i
 The companion skips decoding for HEAD, 204, 304, zero wire octets, incomplete headers or bodies, and any coding list containing a coding other than gzip or x-gzip. An empty gzip-labelled response stays empty, including on errors and redirects. If a buffered stream or its trailer is corrupt or truncated, the outcome keeps its status, headers and original wire bytes. For a complete nonempty JSON response with those coding headers, `body_json()` then returns `UnsupportedCoding`. A 401 still gives `HttpStatus` on a received-2xx read. Redirect bodies follow the same decoding rules as other responses.
 
 The wire body and the output of each gzip layer have the same `ResponseAdmission::body_bytes` limit. A layer that yields one byte too many stops there. Its bounded prefix has `BodyState::Truncated` and `Provenance::HostDelivered`, since layers or trailers can remain unchecked. As with an oversized wire body, a JSON read gives `IncompleteBody` with the `BodyBytes` limit reason. The bound applies to each buffer. Decoding retains the original wire body for error recovery and, for nested codings, the previous layer while building the next. The decoder uses flate2 with its default Rust backend. [Decoder sources and notices](GZIP-NOTICES.md).
+
+### When a call ends during its upload
+
+A call that ends takes back the part of its upload that its connection has not taken, and the connection closes. This holds for cancellation, a deadline, a failed or truncated response and a dropped call, and it does not wait for a peer that has stopped reading. Response bytes already delivered stay on the outcome, and nothing is sent again.
+
+A server can send its whole response while the upload is still under way:
+
+- After a status of 400 or above, or a response that closes the connection, the call returns at once and the rest of the upload is not sent ([RFC 9112 §9.5](https://www.rfc-editor.org/rfc/rfc9112#section-9.5)).
+- After any other response the server may still use the upload, so the call lasts until the connection has taken all of it. If the deadline or a cancellation comes first, the outcome keeps the complete response without a transport error, and `upload()` is `Incomplete`. After a cancellation `cancelled()` is also true, so `received_2xx()` refuses the outcome while `status()`, `raw()` and `body_json()` still read it. An observer gets the response bytes as they arrive in either case.
+
+Keep a deadline for the second case. With no deadline, meaning a `timeout` too long to matter, a server that answers early and then stops reading can hold the call open without limit on macOS and Windows. A server that reads very slowly is bounded only by a deadline or a cancellation on every system.
+
+Bytes that the connection has already taken are out of reach. If the peer stops reading, a body of up to 128 KiB, the last byte of a longer one, or up to 64 KiB buffered by TLS can hold the connection after the call, until the peer or the operating system ends it. Request headers of several hundred kilobytes can do the same, because they fill the space that the upload is taken back from. The backend sets a 30-second TCP user timeout on Linux, Android and Fuchsia. Other systems have no such setting here.
+
+### Limiting calls in flight
+
+The client starts every call it is given. A host that needs a limit holds a semaphore permit across each call, and shares the semaphore between every client the limit covers:
+
+```no_run
+# use dynamic_openapi_client::{Outcome, RequestBuilder};
+# use dynamic_openapi_client_reqwest::Client;
+use tokio::sync::Semaphore;
+
+async fn send(limit: &Semaphore, client: &Client, request: RequestBuilder) -> Outcome {
+    let _permit = limit.acquire().await.expect("the limit is never closed");
+    client.send(request).await
+}
+```
+
+The permit covers the whole upload, because the call does. A call that ends early releases its upload and connection when the connection's task next runs, without waiting for the peer, except for the bytes described above. Idle connections are extra, at most eight for each origin. Whether to queue or refuse, and how to divide the limit between tenants, is the host's choice.
 
 ### Observing finite responses
 

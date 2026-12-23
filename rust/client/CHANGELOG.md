@@ -1,5 +1,12 @@
 # Unreleased (0.0.0)
 
+- End an upload with its call in the native companion. Cancellation, a deadline,
+  a dropped call and an early refusal no longer leave the rest of a body over
+  128 KiB to the connection, even when the peer has stopped reading. After any
+  other early response the call now lasts until the upload is delivered or the
+  deadline passes. `Outcome::upload()` is `Incomplete` when the connection never
+  took the last byte.
+
 - Allow explicit OpenAPI 3.2 event-stream Accept selection from concrete
   inline or referenced declarations. Keep automatic headers unchanged.
 

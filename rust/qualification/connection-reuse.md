@@ -68,6 +68,34 @@ to report certainly unsent. A later explicit hop cannot clear the flag.
 Middleware can inspect a size hint before connecting, and headers can precede
 the first payload frame.
 
+## Taking back an upload
+
+In hyper 1.12.0, `Buffered::poll_shutdown` (`src/proto/h1/io.rs`) flushes the
+write buffer before it shuts the socket down. A dispatcher that closes because
+its response wait was dropped (`src/proto/h1/dispatch.rs`, `poll_read_head`)
+therefore waits for the peer to read. Reqwest 0.13.5 exposes no write timeout or
+connection abort, and its connector layer cannot wrap a connection's I/O.
+
+An error from the request body takes another path. `poll_write` returns it
+through `poll_catch`, which ends the dispatcher without a flush, and dropping the
+connection closes the socket. `src/upload.rs` relies on three facts:
+
+- Hyper polls the body only while its write buffer has room, below 417,792 bytes
+  and 16 buffers. An upload has at most three 128 KiB frames there at a time,
+  which leaves that room when the request head is below 24,576 bytes. A longer
+  head leaves it once the socket has taken the excess.
+- Hyper drops the body once it has the last byte. That byte is therefore a frame
+  of its own, offered after the rest has been written.
+- `poll_read` runs before `poll_write`, and a dropped response wait makes it
+  close with a flush. The ended call leaves that wait with the body, so the body
+  fails first. This applies only after the connection has asked for a frame, so
+  the request is no longer inside that wait.
+
+`tests/upload_release.rs` checks this over plain loopback sockets, and partly
+over TLS, with peers that stop reading. rustls accepts up to 64 KiB while its
+socket is blocked, and hyper counts those bytes as written. A tail held there,
+or a last byte or single-frame body held by hyper, is not taken back.
+
 ## Complementary test layers
 
 The deterministic backend test controls its executor and in-memory I/O. It

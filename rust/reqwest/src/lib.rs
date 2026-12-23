@@ -6,6 +6,7 @@
 mod gzip;
 mod observed;
 mod progress;
+mod upload;
 
 pub use progress::SendProgress;
 
@@ -321,6 +322,7 @@ impl Client {
     async fn exchange(
         &self,
         request: reqwest::Request,
+        upload: Option<upload::Upload>,
         admission: ResponseAdmission,
         cancellation: Cancellation,
         observer: Option<&mut impl advanced::ResponseObserver>,
@@ -336,15 +338,17 @@ impl Client {
         tokio::pin!(cancelled);
         let decode_gzip = self.decode_gzip && request.method() != reqwest::Method::HEAD;
         let started = tokio::time::Instant::now();
+        let mut call = upload::Call::new(self.inner.execute(request), upload);
         let mut response = tokio::select! {
             biased;
-            () = &mut cancelled => return failed(None, UploadState::Unknown, "local cancellation during request"),
-            result = self.inner.execute(request) => match result {
+            () = &mut cancelled => return failed(None, call.end(), "local cancellation during request"),
+            result = call.response() => match result {
                 Ok(response) => response,
-                Err(error) => return failed(None, UploadState::Unknown, request_error(&error)),
+                Err(error) => return failed(None, call.end(), request_error(&error)),
             },
         };
         let status = response.status().as_u16();
+        let refused = status >= 400 || closing(&response);
         let (headers, header_delivery) = collect_headers(
             response
                 .headers()
@@ -457,6 +461,17 @@ impl Client {
             }
             (bytes, state, detail, provenance, None)
         };
+        // A server that answers early may still use the rest of the upload, so
+        // the call lasts until that is delivered. One that refuses the request
+        // or is closing the connection has no use for it (RFC 9112 section 9.5).
+        if state == BodyState::Complete && !refused {
+            tokio::select! {
+                biased;
+                () = call.uploaded() => {}
+                () = &mut cancelled => {}
+                () = tokio::time::sleep(self.timeout.saturating_sub(started.elapsed())) => {}
+            }
+        }
         TransportResult {
             response: Some({
                 let mut response =
@@ -466,7 +481,7 @@ impl Client {
                 response.header_delivery = header_delivery;
                 response
             }),
-            upload: UploadState::Unknown,
+            upload: call.end(),
             error_detail: detail.map(Arc::from),
         }
     }
@@ -620,14 +635,17 @@ pub mod advanced {
                         .headers_mut()
                         .insert(reqwest::header::CONTENT_LENGTH, length.into());
                 }
+                let mut upload = None;
                 if let Some(body) = body {
-                    *request.body_mut() = Some(bytes::Bytes::from_owner(body.clone()).into());
+                    let (body, hold) = upload::Upload::new(body);
+                    *request.body_mut() = Some(body);
+                    upload = hold;
                 }
                 if let Some(progress) = progress {
                     let body = request.body_mut().take().unwrap_or_default();
                     *request.body_mut() = Some(progress.observe(body));
                 }
-                client.exchange(request, admission, cancellation, observer)
+                client.exchange(request, upload, admission, cancellation, observer)
             })
             .await
     }
@@ -718,6 +736,19 @@ fn backend_request(
             "identity"
         }));
     Ok(request)
+}
+
+// Whether the server closes the connection after this response.
+fn closing(response: &reqwest::Response) -> bool {
+    let option = |name: &str| {
+        response
+            .headers()
+            .get_all(reqwest::header::CONNECTION)
+            .iter()
+            .flat_map(|field| field.as_bytes().split(|&byte| byte == b','))
+            .any(|option| option.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
+    };
+    option("close") || (response.version() < reqwest::Version::HTTP_11 && !option("keep-alive"))
 }
 
 fn failed(
