@@ -514,7 +514,9 @@ pub enum Code {
     /// The callback reported a failure; response evidence may still exist.
     TransportFailure,
     /// The callback reported a failure before any of the request was sent, as when no
-    /// connection could be made: no response, and `UploadState::NotStarted`.
+    /// connection could be made: no response, and `UploadState::NotStarted`. No earlier
+    /// request of a redirect chain was sent either: one derived by
+    /// `PreparedRequest::follow_redirect` fails with `TransportFailure` instead.
     NotSent,
     /// Returned metadata violates the finite host contract.
     InvalidHostEvidence,

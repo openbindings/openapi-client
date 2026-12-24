@@ -169,7 +169,9 @@ the decode result. Metadata cutoff/conversion failure alone must not be passed a
 
 A failure has the code `TransportFailure`. With no response and `UploadState::NotStarted` it
 has the code `NotSent`: nothing of the request left the host, as when no connection could be
-made, so sending it again repeats nothing. Report `NotStarted` only where that is certain.
+made. No earlier request of a chain was sent either, since a request derived by
+`follow_redirect` keeps `TransportFailure`. Report `NotStarted` only where no attempt sent
+anything, which a host that resends by itself must know of each attempt.
 
 Complete decoded JSON can succeed with Unknown/HostProcessed fidelity and
 Unspecified delivery. A combined invalid Content-Type is not heuristically split.

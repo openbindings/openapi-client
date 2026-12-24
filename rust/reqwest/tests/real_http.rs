@@ -784,6 +784,31 @@ async fn deadline_interrupts_body_and_keeps_metadata() {
 }
 
 #[tokio::test]
+async fn a_refused_connection_after_a_redirect_does_not_say_that_nothing_was_sent() {
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let location = format!("Location: http://{}/done\r\n", dead.local_addr().unwrap());
+    drop(dead);
+    let (origin, server) = one_reply(response("303 See Other", &location, b"")).await;
+    let doc = document(&origin, 4096, false);
+    let request = doc
+        .operation_id("run")
+        .unwrap()
+        .request()
+        .parameter(ParameterLocation::Path, "id", &"alpha")
+        .json(&serde_json::json!({"order": 1}))
+        .prepare()
+        .unwrap();
+    let client = Client::new().unwrap();
+    let first = execute(&client, &request, Cancellation::default()).await;
+    assert_eq!(server.await.unwrap().body, br#"{"order":1}"#);
+    let next = request.follow_redirect(&first).unwrap().unwrap();
+    let outcome = execute(&client, &next, Cancellation::default()).await;
+    assert_eq!(outcome.host_error_detail(), Some("connection refused"));
+    assert_eq!(outcome.upload(), UploadState::NotStarted);
+    assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+}
+
+#[tokio::test]
 async fn refused_connection_has_its_own_detail() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

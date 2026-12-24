@@ -262,10 +262,12 @@ fn operation_references_are_ignored_and_reported() {
                 let described = op.describe().unwrap();
                 assert!(described.ignored_reference);
                 assert_eq!(described.responses.len(), usize::from(path == "/sibling"));
-                assert!(op.request().prepare().is_ok(), "{version} {path}");
+                let request = op.request().prepare().unwrap();
+                assert!(request.ignored_reference(), "{version} {path}");
             }
             let healthy = doc.operation("/healthy", Method::Get).unwrap();
             assert!(!healthy.describe().unwrap().ignored_reference);
+            assert!(!healthy.request().prepare().unwrap().ignored_reference());
             assert_eq!(
                 doc.operation_id("healthy").unwrap_err().code(),
                 Code::IncompleteDiscovery

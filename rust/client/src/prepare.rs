@@ -4878,6 +4878,12 @@ impl PreparedRequest {
     pub fn operation(&self) -> Operation {
         self.operation.clone()
     }
+    /// Whether the operation holds a `$ref`, which this request ignores. Its author may
+    /// have declared parameters, servers, security or a body where the reference points,
+    /// and this request lacks them. Show this before sending.
+    pub fn ignored_reference(&self) -> bool {
+        self.operation.value().get("$ref").is_some()
+    }
     /// Match the exact status, then range, then default response declaration.
     pub fn response_declaration(&self, status: u16) -> Option<(&str, Value)> {
         let declarations = self
