@@ -124,11 +124,14 @@ fn shared_query_atoms_separate_names_data_delimiters_and_percent_domains() {
 #[test]
 fn deep_object_refusals_retain_source_and_caller_context() {
     for version in VERSIONS {
+        // OpenAPI 3.2 admits no array here, so no format would help (OAS 3.2.1 §4.12.3).
+        let array_reason = if version.starts_with("3.2") {
+            DiagnosticReason::UnsupportedStyleValue
+        } else {
+            DiagnosticReason::ArrayFormatRequired { field: "p".into() }
+        };
         for (value, reason) in [
-            (
-                r#"["x"]"#,
-                DiagnosticReason::ArrayFormatRequired { field: "p".into() },
-            ),
+            (r#"["x"]"#, array_reason),
             (
                 r#"{"x":{"y":1}}"#,
                 DiagnosticReason::ArrayFormatRequired { field: "p".into() },

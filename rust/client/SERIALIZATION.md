@@ -16,7 +16,8 @@ The implemented style profile is:
 | Cookie | `form` with the edition's applicable flag rules; names unchanged |
 | Named forms | `form`, `deepObject`, and `spaceDelimited`/`pipeDelimited`, subject to edition applicability |
 
-`deepObject` always expands its members. A scalar uses the parameter name.
+`deepObject` always expands its members. A scalar uses the parameter name, but
+OpenAPI 3.2 admits only an object there.
 For nested query or form data, `RequestBuilder::array_format` (immediately after the query input) and
 `FormField::array_format` accept `ArrayFormat::{Brackets, Indices, Repeat, Comma}`.
 Brackets and indices preserve nested records. Repeat and comma require scalar items.
@@ -55,8 +56,11 @@ with positional rules. The outer array supplies occurrences of the named field.
 Each inner array supplies positions in one mixed part. For example, `[[1]]`
 can carry one JSON number in one mixed part. `[1]` lacks the inner array.
 Use explicit JSON, plain text or octet-stream media for supplied positions.
-Top-level positional multipart, extra required part headers and another
-nesting level remain unsupported. See the [form tests](tests/forms.rs).
+Top-level positional multipart and another nesting level remain unsupported.
+`itemSchema`, `prefixEncoding` and `itemEncoding` of a form-data body refuse named
+fields, unless its schema describes an object, which has no items.
+A form-data part leaves out any other header its Encoding Object declares, as
+RFC 7578 §4.8 says, also when it is required. See the [form tests](tests/forms.rs).
 See [the serialization policies](../../docs/policies.md#cp27).
 
 ```rust

@@ -58,8 +58,9 @@ Protocol kinds include Path Item, Parameter, Response and each later edition's
 Request Body, Header, Example, Link, Callback, Security Scheme and Media Type
 positions. OpenAPI 3.2 nested/positional Encoding Header references are indexed;
 that inspection support does not enable structured multipart serialization.
-Referenced optional headers in currently supported finite forms use the graph;
-required/custom header refusal remains explicit. Schema positions use the typed
+In currently supported finite forms, a referenced `Content-Transfer-Encoding` header uses
+the graph, and is left out where it settles no coding. The other declared headers are left
+out unread, also when they are required. Schema positions use the typed
 [schema graph](SCHEMAS.md); examples' instance values and extension payloads remain inert. A direct Operation Object `$ref`
 still reports `UnsupportedReferencePosition`.
 

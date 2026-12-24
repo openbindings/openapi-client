@@ -58,16 +58,18 @@ fn check_value_error(error: &Diagnostic, value: &Value, child: &str, reason: Dia
 #[test]
 fn deep_object_errors_point_to_exact_and_generated_caller_values() {
     for version in ["3.0.0", "3.0.4", "3.1.0", "3.1.2", "3.2.0", "3.2.1"] {
+        // OpenAPI 3.2 admits no array here, so no format would help (OAS 3.2.1 §4.12.3).
+        let array_reason = if version.starts_with("3.2") {
+            DiagnosticReason::UnsupportedStyleValue
+        } else {
+            DiagnosticReason::ArrayFormatRequired { field: "p".into() }
+        };
         for yaml in [false, true] {
             let d =
                 parameter_document(version, yaml, "p", "query", Some("deepObject"), true, false);
             let op = d.operation_id("send").unwrap();
             for (text, child, reason) in [
-                (
-                    r#"["x"]"#,
-                    "",
-                    DiagnosticReason::ArrayFormatRequired { field: "p".into() },
-                ),
+                (r#"["x"]"#, "", array_reason.clone()),
                 (
                     r#"{"x[y]":1}"#,
                     "/x[y]",
@@ -95,11 +97,7 @@ fn deep_object_errors_point_to_exact_and_generated_caller_values() {
             let array = [TestValue::String("x")];
             let members = [("x[y]", TestValue::U64(1))];
             for (value, child, reason) in [
-                (
-                    TestValue::Array(&array),
-                    "/0",
-                    DiagnosticReason::ArrayFormatRequired { field: "p".into() },
-                ),
+                (TestValue::Array(&array), "/0", array_reason.clone()),
                 (
                     TestValue::Object(&members),
                     "/x[y]",

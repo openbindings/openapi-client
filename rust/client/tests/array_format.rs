@@ -136,3 +136,42 @@ fn whole_query_uses_the_form_fields_and_keeps_an_empty_query() {
         "https://api.example/"
     );
 }
+
+#[test]
+fn deep_object_takes_only_an_object_in_openapi_32() {
+    use dynamic_openapi_client::{ArrayFormat, Document, Limits, form::FormField};
+    let media = "application/x-www-form-urlencoded";
+    let either = json!({"type":["array","object"],"items":{"type":"string"}});
+    let source = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/":{"post":{
+        "parameters":[{"in":"query","name":"q","style":"deepObject","schema":either}],
+        "requestBody":{"content":{media:{"schema":{"properties":{"m":{}}},"encoding":{"m":{"style":"deepObject"}}}}}
+    }}}});
+    let doc = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+    let op = doc.operations().next().unwrap();
+    assert!(!op.parameters().unwrap()[0].array_formats.required);
+    let object = json!({"x":1});
+    let sent = op
+        .request()
+        .parameter(ParameterLocation::Query, "q", &object)
+        .form_fields([FormField::value("m", &object, Limits::default()).unwrap()])
+        .prepare()
+        .unwrap();
+    assert_eq!(sent.target(), "https://api.example/?q%5Bx%5D=1");
+    assert_eq!(sent.body().unwrap().as_ref(), b"m%5Bx%5D=1");
+    for other in [json!(["a", "b"]), json!("a")] {
+        let query = op
+            .request()
+            .parameter(ParameterLocation::Query, "q", &other);
+        assert!(query.no_body().prepare().is_err(), "{other}");
+        let query = op
+            .request()
+            .parameter(ParameterLocation::Query, "q", &other);
+        let query = query.array_format(ArrayFormat::Repeat).no_body();
+        assert!(query.prepare().is_err(), "{other}");
+        let field = FormField::value("m", &other, Limits::default()).unwrap();
+        assert!(
+            op.request().form_fields([field]).prepare().is_err(),
+            "{other}"
+        );
+    }
+}

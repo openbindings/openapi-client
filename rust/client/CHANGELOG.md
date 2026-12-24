@@ -1,5 +1,23 @@
 # Unreleased (0.0.0)
 
+- Read an empty `responses` object in an OpenAPI 3.0 operation as an absent one,
+  as common 3.0 tools do. The operation was refused, though the object says
+  nothing about its request. Later editions still refuse one.
+
+- Send a `multipart/form-data` part without the headers its Encoding Object declares,
+  other than `Content-Type` and a settled `Content-Transfer-Encoding`, as RFC 7578
+  §4.8 says. A required one refused the body, and a reference to one had to resolve.
+  `FormReason::UnsupportedHeader` is gone.
+
+- Read an OpenAPI 3.2 `itemSchema` only under a sequential media type, whose items it
+  describes, and none of `itemSchema`, `prefixEncoding` and `itemEncoding` for a JSON or
+  URL-encoded body. In `multipart/form-data`, which can also be a list of parts, they are
+  ignored where the schema describes an object, and refuse named fields otherwise. They
+  refused every JSON and multipart body, and an `itemSchema` a URL-encoded one.
+
+- Refuse a primitive or an array under `deepObject` in OpenAPI 3.2, whose style table admits only
+  an object (§4.12.3). A declared top-level array there no longer asks for an array format.
+
 - Send a part's filename as given. Before, a `"` or `\` in it gained a `\`, which
   changed a name that was escaped already, as OpenAPI expects. A filename with a
   `"` or `\` that is not escaped now refuses with `InvalidMetadata`.

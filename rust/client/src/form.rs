@@ -83,8 +83,6 @@ pub enum FormReason {
     PartMediaRequired,
     /// A supplied part media type does not match its declaration.
     PartMediaMismatch,
-    /// A required or supplied part header is outside RFC7578 form-data rules.
-    UnsupportedHeader,
     /// The library owns Content-Type, Content-Disposition and boundary framing.
     FramingConflict,
     /// A part's metadata was assigned more than once.
@@ -752,6 +750,34 @@ fn field_context(error: Diagnostic, index: usize, name: &str, item: Option<usize
     }
 }
 
+/// Whether the body's schema admits an object and no array, by its `type` or, without one,
+/// by its `properties`.
+fn describes_object(media: &MediaDeclaration, work: &mut Work<'_>) -> Result<bool, Diagnostic> {
+    use crate::schema_facts::{FactQuery, FactValue, SchemaType, composition};
+    let roots = crate::form_description::root_selection(media);
+    if roots.0.is_empty() {
+        return Ok(false);
+    }
+    let types = crate::form_description::fact(
+        work.graph,
+        &roots,
+        FactQuery::Types,
+        &mut work.facts,
+        &media.authored,
+    )?;
+    if let Some(FactValue::Types(types)) = types.0 {
+        return Ok(types.contains(&SchemaType::Object) && !types.contains(&SchemaType::Array));
+    }
+    Ok(
+        match composition::read(work.graph, &roots, None, &mut work.facts)? {
+            composition::Reading::Nodes(nodes) => nodes
+                .into_iter()
+                .any(|node| work.graph.value(node).get("properties").is_some()),
+            _ => false,
+        },
+    )
+}
+
 pub(crate) fn encode<'a>(
     fields: &[ReadyField<'a>],
     media: &MediaDeclaration,
@@ -787,7 +813,9 @@ pub(crate) fn encode<'a>(
             FormReason::ConflictingEncodings,
         ));
     }
-    if (multipart && positional) || media.item_schema.is_some() {
+    // A form can also be modelled as an array with one item per part, which these fields
+    // describe. Named fields cannot stand for it, but an object has no items to describe.
+    if multipart && (positional || media.item_schema.is_some()) && !describes_object(media, work)? {
         return Err(located(
             &media.authored,
             Code::UnsupportedMedia,
@@ -1019,11 +1047,12 @@ pub(crate) fn style(
         style: kind,
         explode: explode || kind == crate::style::Style::DeepObject,
         reserved: bool_field(e, "allowReserved", false)? && !multipart,
+        only_objects: edition == Edition::OpenApi32 && kind == crate::style::Style::DeepObject,
     }))
 }
 #[derive(Clone, Copy)]
 struct Rules<'s> {
-    transfer: Option<&'s (bool, Vec<String>)>,
+    transfer: Option<&'s Vec<String>>,
     format: Option<crate::ArrayFormat>,
     schema: Option<&'s Value>,
     selection: Option<&'s SchemaSelection>,
@@ -1381,12 +1410,13 @@ fn reserve_admitted_with_initial<T>(values: &mut Vec<T>, maximum: usize, initial
         values.reserve_exact(capacity.saturating_sub(values.len()));
     }
 }
-// Resolve part-header constraints once, including a reference on the coding schema.
+// The codings a declared Content-Transfer-Encoding header names. RFC 7578 §4.8 allows a
+// form-data part no other declared header but Content-Type, so the rest are left out unread.
 fn transfer_header(
     encoding: Option<&Value>,
     multipart: bool,
     work: &mut Work<'_>,
-) -> Result<Option<(bool, Vec<String>)>, Diagnostic> {
+) -> Result<Option<Vec<String>>, Diagnostic> {
     let Some(headers) = encoding
         .filter(|_| multipart)
         .and_then(|e| e.get("headers"))
@@ -1399,57 +1429,43 @@ fn transfer_header(
         .ok_or_else(|| headers.error(Code::InvalidDeclaration))?
     {
         work.visit()?;
-        if name.eq_ignore_ascii_case("content-type") {
+        if !name.eq_ignore_ascii_case("content-transfer-encoding") {
             continue;
         }
         let header = work
             .declarations
             .resolve(work.graph, &header, crate::graph::ReferenceKind::Header)?
             .target;
-        let required = bool_field(&header, "required", false)?;
-        if name.eq_ignore_ascii_case("content-transfer-encoding") {
-            let mut choices = Vec::new();
-            if let Some(schema) = header.get("schema") {
-                let roots = SchemaSelection(vec![crate::graph::key(&schema)]);
-                let crate::schema_facts::composition::Reading::Nodes(nodes) =
-                    crate::schema_facts::composition::read(
-                        work.graph,
-                        &roots,
-                        None,
-                        &mut work.facts,
-                    )?
-                else {
-                    unreachable!()
+        let mut choices = Vec::new();
+        if let Some(schema) = header.get("schema") {
+            let roots = SchemaSelection(vec![crate::graph::key(&schema)]);
+            let crate::schema_facts::composition::Reading::Nodes(nodes) =
+                crate::schema_facts::composition::read(work.graph, &roots, None, &mut work.facts)?
+            else {
+                unreachable!()
+            };
+            for node in nodes {
+                let schema = work.graph.value(node);
+                let values = if let Some(v) = schema.get("const") {
+                    vec![v]
+                } else if let Some(v) = schema.get("enum") {
+                    v.elements()
+                        .ok_or_else(|| v.error(Code::InvalidDeclaration))?
+                        .collect()
+                } else {
+                    continue;
                 };
-                for node in nodes {
-                    let schema = work.graph.value(node);
-                    let values = if let Some(v) = schema.get("const") {
-                        vec![v]
-                    } else if let Some(v) = schema.get("enum") {
-                        v.elements()
-                            .ok_or_else(|| v.error(Code::InvalidDeclaration))?
-                            .collect()
-                    } else {
-                        continue;
-                    };
-                    for v in values {
-                        choices.push(
-                            work.text(
-                                v.as_str()
-                                    .ok_or_else(|| v.error(Code::InvalidDeclaration))?,
-                            )?,
-                        );
-                    }
+                for v in values {
+                    choices.push(
+                        work.text(
+                            v.as_str()
+                                .ok_or_else(|| v.error(Code::InvalidDeclaration))?,
+                        )?,
+                    );
                 }
             }
-            transfer = Some((required, choices));
-        } else if required {
-            return Err(located(
-                &header,
-                Code::UnsupportedMedia,
-                FormReason::UnsupportedHeader,
-            ));
         }
+        transfer = Some(choices);
     }
     Ok(transfer)
 }
@@ -1683,7 +1699,7 @@ fn plan_one<'a>(
         )?
         .0;
     }
-    if let Some((required, choices)) = rules.transfer {
+    if let Some(choices) = rules.transfer {
         if let Some(active) = &coding {
             if !choices.is_empty() && !choices.iter().any(|c| c.eq_ignore_ascii_case(active)) {
                 return Err(located(
@@ -1694,12 +1710,6 @@ fn plan_one<'a>(
             }
         } else if let [only] = choices.as_slice() {
             coding = Some(only.clone());
-        } else if *required {
-            return Err(located(
-                source,
-                Code::UnsupportedMedia,
-                FormReason::UnsupportedHeader,
-            ));
         }
     }
     if styled.is_none()

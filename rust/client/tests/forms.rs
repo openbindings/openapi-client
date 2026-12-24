@@ -315,8 +315,7 @@ fn strict_header_rules_do_not_drop_supplied_values_or_optional_declarations() {
             .is_ok()
     );
     // Rejected caller-header routes are compile-fail examples on Part.
-    // Required authored header behavior is covered by the original YAML refusal
-    // case below and by the scalar/array cases in owned_carriers.rs.
+    // The scalar and array cases in owned_carriers.rs cover a required header.
 }
 #[test]
 fn explicit_json_cannot_erase_unknown_coding_but_keeps_partial_inventory() {
@@ -492,8 +491,8 @@ fn media_fields_remain_representation_specific_and_schema_required_is_a_hint() {
     assert_eq!(req.body().map(AsRef::as_ref), Some(b"".as_slice()));
 }
 #[test]
-fn multipart_required_header_refusal_keeps_original_yaml_source_and_safe_context() {
-    let text = "openapi: 3.1.2\nservers:\n  - url: https://api.example\npaths:\n  /:\n    post:\n      operationId: send\n      requestBody:\n        content:\n          multipart/form-data:\n            schema:\n              type: object\n              properties:\n                message: {type: string}\n            encoding:\n              message:\n                headers:\n                  X-Private:\n                    required: true\n                    schema: {type: string}\n";
+fn multipart_coding_conflict_keeps_original_yaml_source_and_safe_context() {
+    let text = "openapi: 3.1.2\nservers:\n  - url: https://api.example\npaths:\n  /:\n    post:\n      operationId: send\n      requestBody:\n        content:\n          multipart/form-data:\n            schema:\n              type: object\n              properties:\n                message: {type: string, contentEncoding: base64}\n            encoding:\n              message:\n                headers:\n                  Content-Transfer-Encoding:\n                    schema: {enum: [x-private]}\n";
     let doc = Document::parse(text, None, Limits::default()).unwrap();
     let error = doc
         .operation_id("send")
@@ -505,17 +504,12 @@ fn multipart_required_header_refusal_keeps_original_yaml_source_and_safe_context
     let d = &error;
     assert_eq!(
         d.reason(),
-        Some(&DiagnosticReason::Form(FormReason::UnsupportedHeader))
+        Some(&DiagnosticReason::Form(FormReason::UnsupportedCoding))
     );
-    assert!(
-        d.location()
-            .unwrap()
-            .pointer
-            .ends_with("/headers/X-Private")
-    );
+    assert!(d.location().unwrap().pointer.ends_with("/encoding/message"));
     assert_eq!(d.source_context().unwrap().origin, SourceOrigin::Authored);
     let location = d.location().unwrap();
-    assert!(doc.source()[location.start..location.end].contains("required: true"));
+    assert!(doc.source()[location.start..location.end].contains("enum: [x-private]"));
     assert!(matches!(
         d.context(),
         Some(DiagnosticContext::FormField {
@@ -525,7 +519,7 @@ fn multipart_required_header_refusal_keeps_original_yaml_source_and_safe_context
         })
     ));
     assert!(!format!("{error:?}").contains("secret-message"));
-    assert!(!format!("{error}").contains("X-Private"));
+    assert!(!format!("{error}").contains("x-private"));
 }
 #[test]
 fn form_preparation_still_requires_scoped_credentials_and_refuses_fixed_boundaries() {
