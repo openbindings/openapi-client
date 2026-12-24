@@ -424,14 +424,14 @@ async fn a_connect_407_fails_the_connection_without_a_response_or_retry() {
     );
     let client = tls_builder(&origin, proxy_address).build().unwrap();
     let outcome = send(&client, &origin).await;
-    assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+    assert_eq!(outcome.error().unwrap().code(), Code::NotSent);
     assert!(outcome.status().is_none());
     assert_eq!(
         outcome.host_error_detail(),
         Some("connection or TLS establishment failed")
     );
     assert_eq!(outcome.dispatch(), DispatchEvidence::Dispatched);
-    assert_eq!(outcome.upload(), UploadState::Unknown);
+    assert_eq!(outcome.upload(), UploadState::NotStarted);
     let (_, proxy_listener) = proxy.await.unwrap();
     quiet(&proxy_listener).await;
     quiet(&origin_listener).await;

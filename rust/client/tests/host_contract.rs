@@ -300,23 +300,38 @@ fn cancellation_precedes_admission_and_callback_cancellation_preserves_evidence(
 #[test]
 fn callback_failures_and_421_preserve_assurance() {
     let p = prepared(Limits::default());
-    for (response, detail, code) in [
+    use UploadState::{NotStarted, Unknown};
+    for (response, detail, upload, code) in [
         (
             None,
             Some("host-secret-failure-19cf"),
+            NotStarted,
+            Code::NotSent,
+        ),
+        // Only a host that is certain says that nothing was sent.
+        (
+            None,
+            Some("host-secret-failure-19cf"),
+            Unknown,
             Code::TransportFailure,
         ),
-        (None, None, Code::InvalidHostEvidence),
+        (
+            Some(input()),
+            Some("host-secret-failure-19cf"),
+            NotStarted,
+            Code::TransportFailure,
+        ),
+        (None, None, NotStarted, Code::InvalidHostEvidence),
     ] {
         let (out, calls) = invoke(
             &p,
             &host_managed(),
             ReplayPolicy::AllowHostManaged,
-            result(response, UploadState::NotStarted, detail),
+            result(response, upload, detail),
         );
         assert_eq!(calls, 1);
         assert_eq!(out.dispatch(), DispatchEvidence::Dispatched);
-        assert_eq!(out.upload(), UploadState::NotStarted);
+        assert_eq!(out.upload(), upload);
         assert_eq!(out.error().unwrap().code(), code);
         assert_eq!(out.host_error_detail(), detail);
         assert_eq!(out.replay_assurance(), Some(ReplayAssurance::HostManaged));

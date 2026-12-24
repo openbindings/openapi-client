@@ -795,7 +795,8 @@ async fn refused_connection_has_its_own_detail() {
         Cancellation::default(),
     )
     .await;
-    assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+    assert_eq!(outcome.error().unwrap().code(), Code::NotSent);
+    assert_eq!(outcome.upload(), UploadState::NotStarted);
     assert_eq!(outcome.host_error_detail(), Some("connection refused"));
     assert_eq!(outcome.status(), None);
 }
@@ -1010,7 +1011,7 @@ async fn missing_the_connect_deadline_is_a_connection_failure() {
     let started = std::time::Instant::now();
     let outcome = execute(&client, &prepared(&doc), Cancellation::default()).await;
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+    assert_eq!(outcome.error().unwrap().code(), Code::NotSent);
     assert_eq!(
         outcome.host_error_detail(),
         Some("connection or TLS establishment failed")
@@ -1407,13 +1408,13 @@ async fn https_checks_trust_and_additional_roots_are_additive() {
                 r#"{"tls":true}"#
             );
         } else {
-            assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+            assert_eq!(outcome.error().unwrap().code(), Code::NotSent);
             assert_eq!(
                 outcome.host_error_detail(),
                 Some("TLS establishment failed")
             );
             assert!(outcome.status().is_none());
-            assert_eq!(outcome.upload(), UploadState::Unknown);
+            assert_eq!(outcome.upload(), UploadState::NotStarted);
         }
         server.await.unwrap();
     }

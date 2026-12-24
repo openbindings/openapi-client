@@ -513,12 +513,16 @@ pub enum Code {
     OpaqueRedirect,
     /// The callback reported a failure; response evidence may still exist.
     TransportFailure,
+    /// The callback reported a failure before any of the request was sent, as when no
+    /// connection could be made: no response, and `UploadState::NotStarted`.
+    NotSent,
     /// Returned metadata violates the finite host contract.
     InvalidHostEvidence,
     /// JSON decoding was requested for an empty delivered body.
     EmptyBody,
     /// JSON decoding was requested for incomplete/truncated body evidence. A body cut
-    /// off at `Limits::body_bytes` has the reason `Limit` of kind `BodyBytes`.
+    /// off at `Limits::body_bytes` has the reason `Limit` of kind `BodyBytes`, and one
+    /// read as it arrives and stopped at `Limits::stream_bytes` that of kind `StreamBytes`.
     IncompleteBody,
     /// JSON decoding was requested after known response-header delivery omission.
     IncompleteHeaders,
@@ -602,6 +606,7 @@ impl Code {
             Self::TransportFailure => {
                 "the HTTP transport failed; inspect any retained response evidence"
             }
+            Self::NotSent => "the HTTP transport failed before it sent any of the request",
             Self::InvalidHostEvidence => {
                 "the HTTP host returned invalid or contradictory response metadata"
             }

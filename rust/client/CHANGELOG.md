@@ -1,5 +1,18 @@
 # Unreleased (0.0.0)
 
+- Ignore a `$ref` in an Operation Object, where no edition defines one, as any other field
+  OpenAPI does not define. It refused the operation. `describe()` reports it in
+  `ignored_reference`, and what it points to is not read.
+
+- Give a failure before anything was sent, such as a refused connection, a code of its own:
+  `NotSent`, no longer `TransportFailure`. A host says so with `UploadState::NotStarted` and no
+  response. The native companion now does for each failed connection, where it said `Unknown`.
+
+- Bound a response body read as it arrives, of which only a prefix is kept, by the new
+  `Limits::stream_bytes` in place of `Limits::body_bytes`. It has no total by default. A host
+  reads the bound from `ResponseAdmission::stream_bytes()` and marks a body it stopped there
+  with `ResponseInput::stream`; the reason is the limit `StreamBytes`.
+
 - Read an empty `responses` object in an OpenAPI 3.0 operation as an absent one,
   as common 3.0 tools do. The operation was refused, though the object says
   nothing about its request. Later editions still refuse one.
