@@ -16,7 +16,8 @@ The implemented style profile is:
 | Cookie | `form` with the edition's applicable flag rules; names unchanged |
 | Named forms | `form`, `deepObject`, and `spaceDelimited`/`pipeDelimited`, subject to edition applicability |
 
-`deepObject` always expands its members. A scalar uses the parameter name.
+`deepObject` always expands its members. A scalar uses the parameter name, but
+OpenAPI 3.2 admits only an object there.
 For nested query or form data, `RequestBuilder::array_format` (immediately after the query input) and
 `FormField::array_format` accept `ArrayFormat::{Brackets, Indices, Repeat, Comma}`.
 Brackets and indices preserve nested records. Repeat and comma require scalar items.

@@ -190,6 +190,7 @@ pub struct Parameter {
     explode: bool,
     style: crate::style::Style,
     reserved: bool,
+    only_objects: bool,
     unsupported: Option<&'static DiagnosticReason>,
     content: Option<crate::style::ContentCodec>,
     fixed: bool,
@@ -214,6 +215,7 @@ impl Parameter {
             explode: self.explode,
             reserved: self.reserved,
             multipart: false,
+            only_objects: self.only_objects,
         }
     }
 
@@ -2422,6 +2424,8 @@ impl Operation {
                 explode,
                 style: style_kind,
                 reserved,
+                only_objects: edition == Edition::OpenApi32
+                    && style_kind == crate::style::Style::DeepObject,
                 unsupported,
                 content: content_codec,
                 collection,

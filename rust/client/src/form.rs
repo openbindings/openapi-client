@@ -1011,6 +1011,7 @@ pub(crate) fn style(
         style: kind,
         explode: explode || kind == crate::style::Style::DeepObject,
         reserved: bool_field(e, "allowReserved", false)? && !multipart,
+        only_objects: edition == Edition::OpenApi32 && kind == crate::style::Style::DeepObject,
     }))
 }
 #[derive(Clone, Copy)]

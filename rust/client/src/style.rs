@@ -20,6 +20,8 @@ pub(crate) struct Config {
     pub explode: bool,
     pub reserved: bool,
     pub multipart: bool,
+    /// OpenAPI 3.2 admits only an object under `deepObject` (§4.12.3).
+    pub only_objects: bool,
 }
 impl Config {
     pub fn protected(self, value: &Value) -> Protection {

@@ -13,6 +13,9 @@
   describes, and `prefixEncoding` and `itemEncoding` only for a list of parts. A JSON or
   form body refused beside one, though neither says anything about it.
 
+- Refuse a primitive or an array under `deepObject` in OpenAPI 3.2, whose style table admits only
+  an object (§4.12.3). A declared top-level array there no longer asks for an array format.
+
 - Send a part's filename as given. Before, a `"` or `\` in it gained a `\`, which
   changed a name that was escaped already, as OpenAPI expects. A filename with a
   `"` or `\` that is not escaped now refuses with `InvalidMetadata`.

@@ -161,6 +161,7 @@ pub(crate) const NONE: ArrayFormats = ArrayFormats {
         explode: true,
         reserved: false,
         multipart: false,
+        only_objects: false,
     },
     required: false,
     formats: &[],
@@ -242,7 +243,9 @@ pub(crate) fn walk(
     if undefined(v, cfg) {
         return Ok(());
     }
-    if matches!(cfg.style, Style::PipeDelimited | Style::SpaceDelimited) && !collection(v) {
+    if matches!(cfg.style, Style::PipeDelimited | Style::SpaceDelimited) && !collection(v)
+        || cfg.only_objects && v.kind() != ValueKind::Object
+    {
         return Err(invalid(v));
     }
     if cfg.style == Style::DeepObject && name.contains(['[', ']']) {
@@ -492,7 +495,7 @@ pub(crate) fn inspect(
             if array {
                 if depth == 0 && per_item {
                     pending.push((items, 0, false, true));
-                } else {
+                } else if depth > 0 || !cfg.only_objects {
                     if depth > 0
                         || !items.is_empty()
                             && (cfg.style == Style::DeepObject
