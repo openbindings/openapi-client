@@ -53,15 +53,38 @@ fn a_field_for_items_changes_nothing_where_the_body_has_none() {
         send("application/x-www-form-urlencoded", items.clone()).unwrap(),
         "x=ok"
     );
+    // A form-data body can also be an array with one item per part.
     for declared in [
         items.clone(),
         json!({"prefixEncoding":[{"contentType":"application/json"}]}),
         json!({"itemEncoding":{"contentType":"application/json"}}),
     ] {
-        let body = send("multipart/form-data", declared).unwrap();
-        assert!(
-            body.contains("Content-Type: text/plain\r\n\r\nok\r\n"),
-            "{body}"
+        let with = |schema: serde_json::Value| {
+            let mut declared = declared.clone();
+            declared["schema"] = schema;
+            send("multipart/form-data", declared)
+        };
+        for object in [
+            json!({"type":"object"}),
+            json!({"properties":{"x":{"type":"string"}}}),
+            json!({"allOf":[{"type":"object"},{}]}),
+        ] {
+            let body = with(object).unwrap();
+            assert!(
+                body.contains("Content-Type: text/plain\r\n\r\nok\r\n"),
+                "{body}"
+            );
+        }
+        for other in [
+            json!({"type":"array"}),
+            json!({"type":["array","object"]}),
+            json!({}),
+        ] {
+            assert_eq!(with(other), Err(Code::UnsupportedMedia));
+        }
+        assert_eq!(
+            send("multipart/form-data", declared.clone()),
+            Err(Code::UnsupportedMedia)
         );
     }
     let both = json!({"encoding":{},"itemEncoding":{}});

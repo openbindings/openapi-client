@@ -10,8 +10,10 @@
   `FormReason::UnsupportedHeader` is gone.
 
 - Read an OpenAPI 3.2 `itemSchema` only under a sequential media type, whose items it
-  describes, and `prefixEncoding` and `itemEncoding` only for a list of parts. A JSON or
-  form body refused beside one, though neither says anything about it.
+  describes, and none of `itemSchema`, `prefixEncoding` and `itemEncoding` for a JSON or
+  URL-encoded body. In `multipart/form-data`, which can also be a list of parts, they are
+  ignored where the schema describes an object, and refuse named fields otherwise. They
+  refused every JSON and multipart body, and an `itemSchema` a URL-encoded one.
 
 - Refuse a primitive or an array under `deepObject` in OpenAPI 3.2, whose style table admits only
   an object (§4.12.3). A declared top-level array there no longer asks for an array format.

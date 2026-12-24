@@ -750,6 +750,34 @@ fn field_context(error: Diagnostic, index: usize, name: &str, item: Option<usize
     }
 }
 
+/// Whether the body's schema admits an object and no array, by its `type` or, without one,
+/// by its `properties`.
+fn describes_object(media: &MediaDeclaration, work: &mut Work<'_>) -> Result<bool, Diagnostic> {
+    use crate::schema_facts::{FactQuery, FactValue, SchemaType, composition};
+    let roots = crate::form_description::root_selection(media);
+    if roots.0.is_empty() {
+        return Ok(false);
+    }
+    let types = crate::form_description::fact(
+        work.graph,
+        &roots,
+        FactQuery::Types,
+        &mut work.facts,
+        &media.authored,
+    )?;
+    if let Some(FactValue::Types(types)) = types.0 {
+        return Ok(types.contains(&SchemaType::Object) && !types.contains(&SchemaType::Array));
+    }
+    Ok(
+        match composition::read(work.graph, &roots, None, &mut work.facts)? {
+            composition::Reading::Nodes(nodes) => nodes
+                .into_iter()
+                .any(|node| work.graph.value(node).get("properties").is_some()),
+            _ => false,
+        },
+    )
+}
+
 pub(crate) fn encode<'a>(
     fields: &[ReadyField<'a>],
     media: &MediaDeclaration,
@@ -785,7 +813,15 @@ pub(crate) fn encode<'a>(
             FormReason::ConflictingEncodings,
         ));
     }
-    // Positional encodings describe the items of an array. Named fields hold none.
+    // A form can also be modelled as an array with one item per part, which these fields
+    // describe. Named fields cannot stand for it, but an object has no items to describe.
+    if multipart && (positional || media.item_schema.is_some()) && !describes_object(media, work)? {
+        return Err(located(
+            &media.authored,
+            Code::UnsupportedMedia,
+            FormReason::StructuredMultipart,
+        ));
+    }
     let known = match &media.fields {
         FieldDeclarations::Declared(fs) => fs.as_slice(),
         _ => &[],
