@@ -147,11 +147,6 @@ fn malformed_lists_are_located_and_do_not_change_automatic_requests() {
             "/produces/1",
             Code::InvalidDeclaration,
         ),
-        (
-            json!(["text/plain", "broken"]),
-            "/produces/1",
-            Code::InvalidMedia,
-        ),
         (json!(["text/plain;q=0"]), "/produces/0", Code::InvalidMedia),
     ] {
         let op = operation(
@@ -166,6 +161,23 @@ fn malformed_lists_are_located_and_do_not_change_automatic_requests() {
         }
         assert_no_automatic_header(&op);
     }
+}
+#[test]
+fn an_entry_that_is_no_media_type_is_left_out() {
+    let of = |list| {
+        operation(
+            json!({"produces": list}),
+            "get",
+            json!({"responses": {"200": {"description": "ok", "schema": {}}}}),
+        )
+    };
+    let op = of(json!(["broken", "text/plain"]));
+    assert_eq!(rendered(&op, None, &[]), "text/plain");
+    assert_eq!(rendered(&op, Some("text/plain"), &[]), "text/plain");
+    let none = of(json!(["broken"]));
+    assert!(none.accept(None, &[]).unwrap().is_none());
+    let error = none.accept(Some("text/plain"), &[]).unwrap_err();
+    assert_eq!(error.code(), Code::InvalidMedia);
 }
 #[test]
 fn canonical_expansion_and_caller_input_are_bounded() {
