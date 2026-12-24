@@ -3279,7 +3279,12 @@ impl Operation {
             }
             headers.push(Header::new("Content-Type", media.as_bytes()));
         }
-        if trace && (!applied.is_empty() || headers.iter().any(Header::carries_credentials)) {
+        // A key that the Paths key fixes is no caller's credential, but it is still a key.
+        if trace
+            && (!applied.is_empty()
+                || !published.is_empty()
+                || headers.iter().any(Header::carries_credentials))
+        {
             return Err(
                 Diagnostic::new(Code::InvalidHeader).contextual(DiagnosticContext::PreparedRequest)
             );

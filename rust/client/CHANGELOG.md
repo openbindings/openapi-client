@@ -8,7 +8,8 @@
   credential. The description publishes that value. `credential_schemes` no
   longer lists its scheme, and a redirect that repeats the pair at another origin
   is no longer refused. A key the caller supplies, also through a template
-  expression in the Paths key, still keeps to its origins.
+  expression in the Paths key, still keeps to its origins. A TRACE request with
+  such a key in the Paths key is refused, as one with any other key is.
 
 - End an upload with its call in the native companion. Cancellation, a deadline,
   a dropped call and an early refusal no longer leave the rest of a body over
