@@ -4368,11 +4368,9 @@ fn prepare_body(
     }
     let json = matches!(body, AdmittedBody::Json(_));
     let raw = matches!(body, AdmittedBody::Raw(_) | AdmittedBody::Serialized(_));
-    let sequence = |m: &MediaDeclaration, key: &MediaType| {
-        edition == Edition::OpenApi32
-            && !raw
-            && (excluded_sequence(&key.essence) || m.item_schema.is_some())
-    };
+    // An itemSchema describes the items of a sequential media type alone.
+    let sequence =
+        |key: &MediaType| edition == Edition::OpenApi32 && !raw && excluded_sequence(&key.essence);
     let (selected, representation) = if let Some(selected) = &input.selection.media {
         let key = parse_media(selected, false).map_err(|e| source.error(e.code))?;
         let mut best = None;
@@ -4394,7 +4392,7 @@ fn prepare_body(
         if !decl.media_unrestricted && representation.is_none() {
             return Err(source.error(Code::InvalidSelection));
         }
-        if representation.is_some_and(|m| sequence(m, &key)) {
+        if representation.is_some() && sequence(&key) {
             return Err(source.error(Code::UnsupportedMedia));
         }
         (selected.trim().to_owned(), representation)
@@ -4410,8 +4408,8 @@ fn prepare_body(
         if raw && entries.len() > 1 && entries.iter().any(|(_, key)| key.essence.contains('*')) {
             return Err(source.error(Code::AmbiguousSelection));
         }
-        let mut candidates = entries.iter().filter(|(m, key)| {
-            !sequence(m, key)
+        let mut candidates = entries.iter().filter(|(_, key)| {
+            !sequence(key)
                 && !key.essence.contains('*')
                 && match body {
                     AdmittedBody::Raw(_) | AdmittedBody::Serialized(_) => true,
@@ -4436,7 +4434,7 @@ fn prepare_body(
             (m.media_type.clone(), Some(*m))
         } else if let [(m, key)] = entries.as_slice()
             && json
-            && !sequence(m, key)
+            && !sequence(key)
             && matches!(key.essence.as_str(), "*/*" | "application/*")
             && key.parameters().next().is_none()
         {

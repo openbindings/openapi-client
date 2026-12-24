@@ -9,6 +9,10 @@
   §4.8 says. A required one refused the body, and a reference to one had to resolve.
   `FormReason::UnsupportedHeader` is gone.
 
+- Read an OpenAPI 3.2 `itemSchema` only under a sequential media type, whose items it
+  describes, and `prefixEncoding` and `itemEncoding` only for a list of parts. A JSON or
+  form body refused beside one, though neither says anything about it.
+
 - Send a part's filename as given. Before, a `"` or `\` in it gained a `\`, which
   changed a name that was escaped already, as OpenAPI expects. A filename with a
   `"` or `\` that is not escaped now refuses with `InvalidMetadata`.

@@ -785,13 +785,7 @@ pub(crate) fn encode<'a>(
             FormReason::ConflictingEncodings,
         ));
     }
-    if (multipart && positional) || media.item_schema.is_some() {
-        return Err(located(
-            &media.authored,
-            Code::UnsupportedMedia,
-            FormReason::StructuredMultipart,
-        ));
-    }
+    // Positional encodings describe the items of an array. Named fields hold none.
     let known = match &media.fields {
         FieldDeclarations::Declared(fs) => fs.as_slice(),
         _ => &[],

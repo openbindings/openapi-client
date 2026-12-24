@@ -3,7 +3,7 @@ mod support;
 use dynamic_openapi_client::{
     ArrayFormat, Credential, Document, Limits,
     ParameterLocation::{self, Query},
-    diagnostics::DiagnosticReason,
+    diagnostics::{Code, DiagnosticReason},
     form::{FormField, FormReason, Part},
     transport::Header,
 };
@@ -26,6 +26,53 @@ fn named_form_elects_the_only_form_representation() {
             );
         }
     }
+}
+
+#[test]
+fn a_field_for_items_changes_nothing_where_the_body_has_none() {
+    let send = |media: &str, declared: serde_json::Value| {
+        let doc = json!({"openapi":"3.2.0","servers":[{"url":"https://api.example"}],
+            "paths":{"/":{"post":{"requestBody":{"content":{media:declared}}}}}});
+        let doc = Document::parse(doc.to_string(), None, Limits::default()).unwrap();
+        let op = doc.operations().next().unwrap();
+        let request = op.request();
+        let request = if media.starts_with("application/json") {
+            request.json(&json!({"x":"ok"}))
+        } else {
+            request.form_fields([FormField::value("x", &"ok", Limits::default()).unwrap()])
+        };
+        let request = request.prepare().map_err(|e| e.code())?;
+        Ok(String::from_utf8(request.body().unwrap().to_vec()).unwrap())
+    };
+    let items = json!({"itemSchema":{"type":"number"}});
+    assert_eq!(
+        send("application/json", items.clone()).unwrap(),
+        r#"{"x":"ok"}"#
+    );
+    assert_eq!(
+        send("application/x-www-form-urlencoded", items.clone()).unwrap(),
+        "x=ok"
+    );
+    for declared in [
+        items.clone(),
+        json!({"prefixEncoding":[{"contentType":"application/json"}]}),
+        json!({"itemEncoding":{"contentType":"application/json"}}),
+    ] {
+        let body = send("multipart/form-data", declared).unwrap();
+        assert!(
+            body.contains("Content-Type: text/plain\r\n\r\nok\r\n"),
+            "{body}"
+        );
+    }
+    let both = json!({"encoding":{},"itemEncoding":{}});
+    assert_eq!(
+        send("multipart/form-data", both),
+        Err(Code::InvalidDeclaration)
+    );
+    assert_eq!(
+        send("application/jsonl", items),
+        Err(Code::UnsupportedMedia)
+    );
 }
 
 #[test]
