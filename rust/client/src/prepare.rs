@@ -176,7 +176,10 @@ pub(crate) struct Input {
 /// One effective parameter with independently retained source/reference data.
 #[derive(Clone)]
 pub struct Parameter {
-    /// Effective API key scheme names that can supply this parameter.
+    /// Names of the effective security schemes whose credential can supply this parameter when
+    /// their alternative is elected: API keys of its location and name and, for a Swagger 2.0
+    /// header parameter named `Authorization`, the `basic` and `oauth2` schemes, which take that
+    /// field.
     pub api_keys: Vec<String>,
     /// The query API keys whose names the whole-query form declares, with their schemes.
     pub form_keys: std::collections::BTreeMap<String, Vec<String>>,
@@ -955,36 +958,39 @@ impl Operation {
         work: &mut DescriptorWork<'_>,
     ) -> Result<Vec<MediaDeclaration>, Diagnostic> {
         if let Some(key) = legacy_key {
-            let declared = self.swagger_media(key);
-            return declared
-                .map(|v| {
-                    v.elements()
-                        .ok_or_else(|| v.error(Code::InvalidDeclaration))?
-                        .map(|media| {
-                            work.entry(&media)?;
-                            let media_type = work.text(
-                                &media,
-                                media
-                                    .as_str()
-                                    .ok_or_else(|| media.error(Code::InvalidDeclaration))?,
-                            )?;
-                            Ok(MediaDeclaration {
-                                media_type,
-                                authored: media,
-                                schema: node
-                                    .get("schema")
-                                    .map(|v| self.schema_description(v, work))
-                                    .transpose()?,
-                                encoding: None,
-                                item_schema: None,
-                                fields: FieldDeclarations::NotApplicable,
-                                prefix_encoding: None,
-                                item_encoding: None,
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_else(|| Ok(vec![]));
+            let Some(list) = self.swagger_media(key) else {
+                return Ok(vec![]);
+            };
+            let mut seen = HashSet::new();
+            let mut declared = vec![];
+            for media in list
+                .elements()
+                .ok_or_else(|| list.error(Code::InvalidDeclaration))?
+            {
+                work.entry(&media)?;
+                let key = media
+                    .as_str()
+                    .ok_or_else(|| media.error(Code::InvalidDeclaration))?;
+                // As under `content` below, text that is no media type governs nothing. A type
+                // listed twice is one.
+                if !parse_media(key, true).is_ok_and(|m| seen.insert(m.to_string())) {
+                    continue;
+                }
+                declared.push(MediaDeclaration {
+                    media_type: work.text(&media, key)?,
+                    schema: node
+                        .get("schema")
+                        .map(|v| self.schema_description(v, work))
+                        .transpose()?,
+                    encoding: None,
+                    item_schema: None,
+                    fields: FieldDeclarations::NotApplicable,
+                    prefix_encoding: None,
+                    item_encoding: None,
+                    authored: media,
+                });
+            }
+            return Ok(declared);
         }
         let Some(content) = node.get("content") else {
             return Ok(vec![]);
@@ -1037,6 +1043,33 @@ impl Operation {
         if !body.media.is_empty() {
             return Ok(None);
         }
+        if self.store.edition == Ok(Edition::Swagger20) {
+            // Swagger 2.0 writes the content key as the sole entry of `consumes`.
+            let list = self.swagger_media("consumes");
+            let entry = list
+                .as_ref()
+                .and_then(|l| l.at(0).filter(|_| l.at(1).is_none()));
+            let Some(entry) = entry.filter(|e| {
+                e.as_str()
+                    .is_some_and(|key| parse_media(key, true).is_err())
+            }) else {
+                return Ok(None);
+            };
+            parse_media(selected, false)?;
+            let schema = body.declaration.target.get("schema");
+            return Ok(Some(MediaDeclaration {
+                media_type: work.text(&entry, selected)?,
+                schema: schema
+                    .map(|v| self.schema_description(v, work))
+                    .transpose()?,
+                encoding: None,
+                item_schema: None,
+                fields: self.form_fields(&self.effective_parameter_references(work)?, work)?,
+                prefix_encoding: None,
+                item_encoding: None,
+                authored: entry,
+            }));
+        }
         let Some(content) = body.declaration.target.get("content") else {
             return Ok(None);
         };
@@ -1075,6 +1108,41 @@ impl Operation {
             Ok(value.clone())
         }
     }
+    /// The fields that Swagger 2.0 `formData` parameters declare.
+    fn form_fields(
+        &self,
+        parameters: &[crate::graph::ResolvedReference],
+        work: &mut DescriptorWork<'_>,
+    ) -> Result<FieldDeclarations, Diagnostic> {
+        let mut fields = vec![];
+        for field in parameters {
+            work.step(&field.target)?;
+            if !field
+                .target
+                .get("in")
+                .is_some_and(|v| v.as_str() == Some("formData"))
+            {
+                continue;
+            }
+            work.entry(&field.target)?;
+            fields.push(FieldDeclaration {
+                name: work.required(&field.target, "name")?,
+                requirement: if bool_field(&field.target, "required", false)? {
+                    FieldRequirement::ProtocolRequired
+                } else {
+                    FieldRequirement::Optional
+                },
+                encoding: None,
+                schema: self.schema_description(field.target.clone(), work)?,
+                authored: field.authored.clone(),
+            });
+        }
+        Ok(if fields.is_empty() {
+            FieldDeclarations::NotApplicable
+        } else {
+            FieldDeclarations::Declared(fields)
+        })
+    }
     pub(crate) fn body_description(
         &self,
         work: &mut DescriptorWork<'_>,
@@ -1104,33 +1172,10 @@ impl Operation {
             if body_count != 0 && parameters[index].target.get("schema").is_none() {
                 return Err(parameters[index].target.error(Code::InvalidDeclaration));
             }
-            let fields = if !has_forms {
-                FieldDeclarations::NotApplicable
+            let fields = if has_forms {
+                self.form_fields(&parameters, work)?
             } else {
-                let mut fields = vec![];
-                for field in &parameters {
-                    work.step(&field.target)?;
-                    if !field
-                        .target
-                        .get("in")
-                        .is_some_and(|v| v.as_str() == Some("formData"))
-                    {
-                        continue;
-                    }
-                    work.entry(&field.target)?;
-                    fields.push(FieldDeclaration {
-                        name: work.required(&field.target, "name")?,
-                        requirement: if bool_field(&field.target, "required", false)? {
-                            FieldRequirement::ProtocolRequired
-                        } else {
-                            FieldRequirement::Optional
-                        },
-                        encoding: None,
-                        schema: self.schema_description(field.target.clone(), work)?,
-                        authored: field.authored.clone(),
-                    });
-                }
-                FieldDeclarations::Declared(fields)
+                FieldDeclarations::NotApplicable
             };
             // Move the resolved declaration so its provenance chain is not copied.
             let declaration = parameters.swap_remove(index);
@@ -1283,12 +1328,11 @@ impl Operation {
                 .unwrap_or(&root)
                 .error(Code::InvalidDeclaration));
         }
-        let check_scheme = |scheme: &str, source: &Value| {
-            if matches!(scheme, "http" | "https" | "ws" | "wss") {
-                Ok(())
-            } else {
-                Err(source.error(Code::InvalidDeclaration))
-            }
+        // A scheme is case-insensitive (RFC 3986 §3.1), authored or retrieved.
+        let known = |scheme: &str| {
+            ["http", "https", "ws", "wss"]
+                .into_iter()
+                .find(|s| scheme.eq_ignore_ascii_case(s))
         };
         let schemes = self.value().get("schemes").or_else(|| root.get("schemes"));
         let mut scheme_values = match schemes.as_ref() {
@@ -1299,8 +1343,8 @@ impl Operation {
                     work.entry(&v)?;
                     let scheme = v
                         .as_str()
+                        .and_then(known)
                         .ok_or_else(|| v.error(Code::InvalidDeclaration))?;
-                    check_scheme(scheme, &v)?;
                     Ok((work.text(&v, scheme)?, Some(v)))
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?,
@@ -1353,12 +1397,9 @@ impl Operation {
                 .as_ref()
                 .and_then(|b| b.scheme())
                 .ok_or_else(|| root.error(Code::MissingBase))?;
-            // A retrieval scheme is case-insensitive (RFC 3986 §3.1) and is not
-            // authored, so an unusable one is a destination refusal.
-            let scheme = ["http", "https", "ws", "wss"]
-                .into_iter()
-                .find(|s| scheme.as_str().eq_ignore_ascii_case(s))
-                .ok_or_else(|| root.error(Code::InvalidDestination))?;
+            // A retrieval scheme is not authored, so an unusable one is a destination refusal.
+            let scheme =
+                known(scheme.as_str()).ok_or_else(|| root.error(Code::InvalidDestination))?;
             scheme_values.push((work.text(&root, scheme)?, None));
         }
         scheme_values
@@ -1713,10 +1754,12 @@ impl Operation {
                 work.entry(&value)?;
                 result.push((key, declaration));
             }
-            // Tools for OpenAPI 3.0 read an empty object as an absent one, and neither says
-            // anything of the request.
+            // Tools for Swagger 2.0 and OpenAPI 3.0 read an empty object as an absent one, and
+            // neither says anything of the request. Swagger 2.0 has no status ranges, so one
+            // that holds only `2XX` declares no response either.
             let empty = responses.members().is_some_and(|mut m| m.next().is_none());
-            if result.is_empty() && !(empty && edition == Edition::OpenApi30) {
+            let callable = edition == Edition::Swagger20 || empty && edition == Edition::OpenApi30;
+            if result.is_empty() && !callable {
                 return Err(responses.error(Code::InvalidDeclaration));
             }
         }
@@ -1959,11 +2002,19 @@ fn security_mechanism(scheme: &Value, edition: Edition) -> Result<SecurityMechan
             {
                 return Ok(SecurityMechanism::Unsupported);
             }
-            ParameterLocation::parse(location.as_str().unwrap())
-                .filter(|l| {
-                    !matches!(l, ParameterLocation::Path | ParameterLocation::QueryString)
-                        && (edition != Edition::Swagger20 || *l != ParameterLocation::Cookie)
-                })
+            let location = ParameterLocation::parse(location.as_str().unwrap());
+            // Swagger 2.0 defines keys in a query or a header. A scheme with another is one
+            // this client cannot apply, and the operation's other alternatives stand.
+            if edition == Edition::Swagger20
+                && !matches!(
+                    location,
+                    Some(ParameterLocation::Query | ParameterLocation::Header)
+                )
+            {
+                return Ok(SecurityMechanism::Unsupported);
+            }
+            location
+                .filter(|l| !matches!(l, ParameterLocation::Path | ParameterLocation::QueryString))
                 .ok_or_else(|| scheme.error(Code::InvalidDeclaration))?;
             SecurityMechanism::ApiKey
         }
@@ -2234,11 +2285,12 @@ impl Operation {
                 if location == ParameterLocation::Cookie {
                     return Err(p.error(Code::InvalidDeclaration));
                 }
-                let ty = work.required(&p, "type")?;
-                if !matches!(
-                    ty.as_str(),
-                    "string" | "number" | "integer" | "boolean" | "array"
-                ) {
+                let ty = p.get("type");
+                let ty = ty.as_ref().and_then(Value::as_str).unwrap_or_default();
+                let typed = matches!(ty, "string" | "number" | "integer" | "boolean" | "array");
+                // A `file` is known, and belongs in formData. Without a type, only a value
+                // cannot be sent, as for an OpenAPI 3.x parameter without a schema.
+                if !typed && (required || ty == "file") {
                     return Err(p.error(Code::InvalidDeclaration));
                 }
                 let collection = if ty == "array" {
@@ -2261,7 +2313,7 @@ impl Operation {
                     false,
                     crate::style::Style::Form,
                     false,
-                    None,
+                    (!typed).then_some(&DiagnosticReason::MissingParameterValueDescription),
                     collection,
                     Some(self.schema_description(p.clone(), work)?),
                     None,
@@ -2496,6 +2548,13 @@ impl Operation {
                         }
                         _ => continue,
                     };
+                    if credential_form(&root, name) != "key" {
+                        let field = field_identity(ParameterLocation::Header, "Authorization");
+                        if let Some(&i) = fields.get(&field) {
+                            parameters[i].api_keys.push(work.text(&scheme, name)?);
+                        }
+                        continue;
+                    }
                     if scheme
                         .get("type")
                         .is_some_and(|v| v.as_str() == Some("apiKey"))
@@ -2781,9 +2840,9 @@ impl Operation {
                                 continue;
                             }
                             let (scheme, text, origins) =
-                                granted(schemes, false, &elected, &key.1[0], input, &p.node)?;
+                                granted(schemes, &elected, &key.1[0], input, (&root, &p.node))?;
                             let value = crate::serializable::admit(
-                                text,
+                                &text,
                                 limits.clone(),
                                 cancellation,
                                 false,
@@ -2874,25 +2933,17 @@ impl Operation {
             let undefined_value = supplied.is_none_or(|(_, v)| {
                 p.content.is_none() && crate::array_format::undefined(&v.value, p.config())
             });
-            let (index, value) = if undefined_value
-                && let Some(key) = key_name
-                && (p.required || elected(key))
-            {
-                let (name, text, origins) = granted(
-                    &p.api_keys,
-                    p.required,
-                    &elected,
-                    key_origin,
-                    input,
-                    &p.node,
-                )?;
+            // A required parameter elects no login: only an elected scheme's credential fills it.
+            let (index, value) = if undefined_value && key_name.is_some_and(|key| elected(key)) {
+                let (name, text, origins) =
+                    granted(&p.api_keys, &elected, key_origin, input, (&root, &p.node))?;
                 grant = Some((name, origins));
                 fallback = ParameterInput {
                     location: p.location,
                     name: p.name.clone(),
                     sensitive: true,
                     format: None,
-                    value: crate::serializable::admit(text, limits.clone(), cancellation, false)?,
+                    value: crate::serializable::admit(&text, limits.clone(), cancellation, false)?,
                 };
                 (pi, &fallback)
             } else if let Some(value) = supplied {
@@ -4268,7 +4319,10 @@ fn swagger_accept(
             .as_str()
             .ok_or_else(|| item.error(Code::InvalidDeclaration))?;
         work.admit_text(&item, name)?;
-        let range = parse_media(name, true).map_err(|e| item.locate(e))?;
+        // Text that is no media type governs nothing, as in the description.
+        let Ok(range) = parse_media(name, true) else {
+            continue;
+        };
         if range.parameter("q").is_some() {
             return Err(item.error(Code::InvalidMedia));
         }
@@ -4565,42 +4619,79 @@ fn held_credential<'a>(
     }
     Ok(Some((name, credential, origins)))
 }
-/// The credential that an elected key, or a required one, supplies to its own parameter or
-/// form member.
+/// How a scheme writes its credential in its field. Only Swagger 2.0 keeps a parameter that
+/// shares the field of a scheme other than an API key.
+fn credential_form(root: &Value, name: &str) -> &'static str {
+    let ty = root
+        .get("securityDefinitions")
+        .filter(|_| matches!(Edition::detect(root), Ok(Edition::Swagger20)))
+        .and_then(|schemes| schemes.get(name)?.get("type"));
+    match ty.as_ref().and_then(Value::as_str) {
+        Some("basic") => "basic",
+        Some("oauth2") => "bearer",
+        _ => "key",
+    }
+}
+/// The value of a credential's field, or why the credential is not one of this form.
+fn credential_text(form: &str, value: &CredentialValue) -> Result<String, CredentialReason> {
+    match (form, value) {
+        ("basic", CredentialValue::Basic { username, password }) => {
+            if username.contains(':')
+                || username
+                    .chars()
+                    .chain(password.chars())
+                    .any(char::is_control)
+            {
+                return Err(CredentialReason::Malformed);
+            }
+            Ok(format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("{username}:{password}").as_bytes())
+            ))
+        }
+        ("bearer", CredentialValue::Bearer(s)) => {
+            let unpadded = s.trim_end_matches('=');
+            if unpadded.is_empty()
+                || !unpadded
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
+            {
+                return Err(CredentialReason::Malformed);
+            }
+            Ok(format!("Bearer {s}"))
+        }
+        ("key", CredentialValue::ApiKey(value)) => Ok(value.clone()),
+        _ => Err(CredentialReason::WrongKind),
+    }
+}
+/// The credential that the elected ones of `schemes` supply to the parameter or form member
+/// they share.
 fn granted<'a>(
     schemes: &'a [String],
-    required: bool,
     elected: &dyn Fn(&str) -> bool,
     origin: &str,
     input: &'a Input,
-    node: &Value,
-) -> Result<(&'a str, &'a str, Vec<String>), Diagnostic> {
-    let names = |chosen| {
-        let names = schemes.iter().map(String::as_str);
-        names.filter(move |n| elected(n) == chosen)
-    };
-    let mut held = held_credential(&mut names(true), origin, input, node)?;
-    if held.is_none() && required {
-        held = held_credential(&mut names(false), origin, input, node)?;
-    }
+    (root, node): (&Value, &Value),
+) -> Result<(&'a str, String, Vec<String>), Diagnostic> {
+    let names = || schemes.iter().map(String::as_str).filter(|n| elected(n));
+    let held = held_credential(&mut names(), origin, input, node)?;
     let refuse = |code, scheme: &str| {
         node.error(code).contextual(DiagnosticContext::Credential {
             scheme: scheme.into(),
         })
     };
     let (name, credential, origins) = held.ok_or_else(|| {
-        let code = if schemes.iter().any(|n| input.credentials.contains_key(n)) {
+        let code = if names().any(|n| input.credentials.contains_key(n)) {
             Code::CredentialOrigin
         } else {
             Code::MissingCredential
         };
-        let key = schemes.iter().find(|n| elected(n)).unwrap_or(&schemes[0]);
-        refuse(code, key)
+        refuse(code, names().next().unwrap_or(&schemes[0]))
     })?;
-    let CredentialValue::ApiKey(text) = &credential.value else {
-        return Err(refuse(Code::InvalidCredential, name)
-            .reasoned(DiagnosticReason::Credential(CredentialReason::WrongKind)));
-    };
+    let text = credential_text(credential_form(root, name), &credential.value).map_err(|why| {
+        refuse(Code::InvalidCredential, name).reasoned(DiagnosticReason::Credential(why))
+    })?;
     Ok((name, text, origins))
 }
 struct SecurityFields<'a> {
@@ -4730,9 +4821,9 @@ fn apply_security(
         }
         group.4.push(scheme_name);
     }
-    for (scheme, location, name, mechanism, aliases) in groups {
+    for (scheme, location, name, form, aliases) in groups {
         let field = field_identity(location, &name);
-        if mechanism == "key" && (shared.contains_key(&field) || published.contains(&field)) {
+        if shared.contains_key(&field) || published.contains(&field) {
             continue;
         }
         let (scheme_name, credential, origins) =
@@ -4747,51 +4838,14 @@ fn apply_security(
                     )
                 },
             )?;
-        let invalid = |reason| {
+        let value = credential_text(form, &credential.value).map_err(|reason| {
             scheme
                 .error(Code::InvalidCredential)
                 .reasoned(DiagnosticReason::Credential(reason))
                 .contextual(DiagnosticContext::Credential {
                     scheme: scheme_name.to_owned(),
                 })
-        };
-        let value = if mechanism != "key" {
-            match (mechanism, &credential.value) {
-                ("basic", CredentialValue::Basic { username, password }) => {
-                    if username.contains(':')
-                        || username
-                            .chars()
-                            .chain(password.chars())
-                            .any(char::is_control)
-                    {
-                        return Err(invalid(CredentialReason::Malformed));
-                    }
-                    format!(
-                        "Basic {}",
-                        base64::engine::general_purpose::STANDARD
-                            .encode(format!("{username}:{password}").as_bytes())
-                    )
-                }
-                ("bearer", CredentialValue::Bearer(s)) => {
-                    let unpadded = s.trim_end_matches('=');
-                    if unpadded.is_empty()
-                        || !unpadded
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
-                    {
-                        return Err(invalid(CredentialReason::Malformed));
-                    }
-                    format!("Bearer {s}")
-                }
-                ("basic" | "bearer", _) => return Err(invalid(CredentialReason::WrongKind)),
-                _ => return Err(scheme.error(Code::UnsupportedSecurity)),
-            }
-        } else {
-            let CredentialValue::ApiKey(value) = &credential.value else {
-                return Err(invalid(CredentialReason::WrongKind));
-            };
-            value.clone()
-        };
+        })?;
         let carrier = match location {
             ParameterLocation::Header => {
                 if headers.iter().any(|h| h.name().eq_ignore_ascii_case(&name)) {
@@ -4853,9 +4907,9 @@ impl PreparedRequest {
         &self.headers
     }
     /// Names of the security schemes whose credentials this request carries, in
-    /// ascending order. Includes API keys supplied by a parameter, and credentials
-    /// used to supply required parameters. A literal query pair of the Paths key is
-    /// part of the description, so it satisfies its scheme and is not listed.
+    /// ascending order. Includes a scheme whose field a parameter supplies, with the
+    /// caller's own value too. A literal query pair of the Paths key is part of the
+    /// description, so it satisfies its scheme and is not listed.
     ///
     /// A request derived by [`follow_redirect`](Self::follow_redirect) lists only
     /// the credentials it still carries: header and cookie credentials while it

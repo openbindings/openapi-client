@@ -128,8 +128,9 @@ appended to it, credential origins and redirects are checked against it, and
 `.default_base_url(url)` elect the same way only when the request makes no `.server`
 or `.base_url` election of its own, so a transport can apply one default to every call.
 Read `Parameter::api_keys` to find the schemes that share a parameter's wire
-field. Supply the parameter once, or let an origin-granted credential supply a
-required parameter. A literal query pair of the Paths key can also supply it. For
+field. Supply the parameter once, or let an origin-granted credential of the elected
+alternative supply it. A required parameter elects no alternative and takes no credential of
+another one. A literal query pair of the Paths key can also supply it. For
 multiple security alternatives, select the desired alternative with
 `security(index)`. A key the caller supplies as a parameter is scoped to the
 request origin. A key the Paths key writes is part of the description, so it is no

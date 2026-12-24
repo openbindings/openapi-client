@@ -1,5 +1,28 @@
 # Unreleased (0.0.0)
 
+- Read Swagger 2.0 declarations that say nothing about the request, or that only part of it
+  depends on, without refusing the operation:
+  - `responses` that is empty or declares no response, such as one that holds only `2XX`.
+  - An entry of `consumes` or `produces` that is no media type. It governs nothing, and an entry
+    listed twice counts once. For a sole such entry of `consumes`, `media()` gives the body or form
+    its type, as for a malformed `content` key.
+  - An optional parameter without a known `type`. Only a value supplied for it is refused.
+  - An API key in a place other than a query or a header. Only its security alternative is refused.
+  - `schemes` in capitals, such as `HTTPS`.
+
+- Read a plain `swagger: 2.0` in YAML as the edition `"2.0"` it names, also through an alias. It
+  was a number, and the document was refused. A JSON number and a tagged one still are.
+
+- Fill a required parameter that shares its field with a security scheme only from a credential
+  of the elected alternative, in every edition. A credential held for another alternative was
+  sent. Where the elected alternative has no scheme with the field, only the caller's value fills
+  the parameter, and the request is refused with `MissingInput` without one.
+
+- Send one `Authorization` field when a Swagger 2.0 operation declares a header parameter of that
+  name beside a `basic` or `oauth2` login. A supplied value takes the credential's place, and the
+  credential fills the parameter otherwise, as for an API key. `Parameter::api_keys` lists the
+  scheme. The request was refused.
+
 - Ignore a `$ref` in an Operation Object, where no edition defines one, as any other field
   OpenAPI does not define. It refused the operation. `describe()` and
   `PreparedRequest::ignored_reference()` report it, and what it points to is not read.

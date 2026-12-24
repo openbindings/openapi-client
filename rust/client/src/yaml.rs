@@ -82,6 +82,8 @@ pub(crate) fn parse(
     // With YamlKeys::ScalarText, the text of each scalar that resolved to anything but a
     // string, by node, so that a key reads as its text whether written there or aliased.
     let mut texts: HashMap<usize, String> = HashMap::new();
+    // The untagged plain scalars `2.0`, which name an edition as the value of the root `swagger`.
+    let mut editions = HashSet::new();
     let mut documents = 0;
     let mut root = None;
     for event in Parser::new_from_str_with_options(source, options.clone()) {
@@ -209,6 +211,9 @@ pub(crate) fn parse(
                         ),
                     }
                 })?;
+                if tag.is_none() && style == ScalarStyle::Plain && value == "2.0" {
+                    editions.insert(nodes.len());
+                }
                 if keys == YamlKeys::ScalarText && !matches!(scalar, Scalar::String(_)) {
                     text = Some(value.to_string());
                 }
@@ -289,11 +294,27 @@ pub(crate) fn parse(
                 }
                 frame.key = Some((key, range.clone()));
             } else {
+                // Swagger 2.0 asks for the string "2.0" here. YAML's Core schema reads the plain
+                // `swagger: 2.0` as a number, though the author wrote the edition. The value gets a
+                // node of its own, so an alias to the same scalar elsewhere stays a number.
+                let target = match nodes[id].kind {
+                    Kind::Alias(target) => target,
+                    _ => id,
+                };
+                let swagger = frame.key.as_ref().is_some_and(|(key, _)| key == "swagger");
+                let mut value = id;
+                if swagger && frame.id == 0 && editions.contains(&target) {
+                    value = nodes.len();
+                    nodes.push(Node {
+                        span: range.clone(),
+                        kind: Kind::Scalar(Scalar::String("2.0".into())),
+                    });
+                }
                 match &mut nodes[frame.id].kind {
                     Kind::Sequence(children) => children.push(id),
                     Kind::Mapping(members) => {
                         let (key, range) = frame.key.take().expect("mapping value follows key");
-                        members.push((key, range, id));
+                        members.push((key, range, value));
                     }
                     _ => unreachable!("only collections have frames"),
                 }

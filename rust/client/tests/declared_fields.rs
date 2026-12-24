@@ -666,28 +666,30 @@ fn a_parameter_and_an_api_key_share_one_field() {
                 assert_eq!(field("key"), header, "{context}");
                 assert_eq!(field("cookie"), cookie, "{context}");
             }
-            // Another alternative is elected: only a required parameter needs the held key.
+            // Another alternative is elected, so the held key stays unsent. A required parameter
+            // then lacks a value.
             let request = op
                 .request()
                 .security(1)
                 .credential("a", held("k", HERE))
                 .credential("other", Credential::bearer("t", vec![HERE.into()]))
-                .prepare()
-                .unwrap();
-            let text = format!(
-                "{} {}",
-                request.target(),
-                request
-                    .headers()
+                .prepare();
+            let request = match request {
+                Err(error) if required => {
+                    assert_eq!(error.code(), Code::MissingInput);
+                    continue;
+                }
+                request => request.unwrap(),
+            };
+            assert!(!required, "{name}");
+            assert_eq!(request.target(), format!("{HERE}/"));
+            assert_eq!(request.credential_schemes(), ["other"]);
+            let names: Vec<_> = request.headers().iter().map(|h| h.name()).collect();
+            assert!(
+                !names
                     .iter()
-                    .filter(|h| !h.name().eq_ignore_ascii_case("authorization"))
-                    .map(|h| String::from_utf8_lossy(h.value()).into_owned())
-                    .collect::<String>()
-            );
-            assert_eq!(
-                text.ends_with('k') || text.contains("key=k"),
-                required,
-                "{text}"
+                    .any(|n| ["key", "cookie"].contains(&n.to_ascii_lowercase().as_str())),
+                "{names:?}"
             );
         }
         let op = build(name, false, "trace");
