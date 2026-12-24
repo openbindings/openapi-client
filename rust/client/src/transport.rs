@@ -268,10 +268,11 @@ pub enum HeaderDelivery {
     Incomplete,
 }
 
-/// Immutable response-retention bounds copied from the prepared request's Limits.
+/// Immutable response bounds copied from the prepared request's Limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResponseAdmission {
     body_bytes: usize,
+    stream_bytes: usize,
     header_entries: usize,
     header_bytes: usize,
 }
@@ -279,6 +280,11 @@ impl ResponseAdmission {
     /// Maximum retained response body bytes, from Limits::body_bytes.
     pub fn body_bytes(&self) -> usize {
         self.body_bytes
+    }
+    /// Maximum body bytes delivered to an observer that keeps only a prefix, from
+    /// Limits::stream_bytes. It applies separately on the wire and after decoding.
+    pub fn stream_bytes(&self) -> usize {
+        self.stream_bytes
     }
     /// Maximum retained whole header entries, from Limits::headers.
     pub fn header_entries(&self) -> usize {
@@ -292,7 +298,7 @@ impl ResponseAdmission {
     }
 }
 
-/// Stage at which this request's body byte limit stopped streaming.
+/// Stage at which this request's `Limits::stream_bytes` stopped streaming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StreamLimit {
@@ -510,20 +516,26 @@ impl ReceivedResponse {
         limits.document_bytes = limits.body_bytes;
         Value::parse_response(self.raw(), limits)
     }
-    /// A body cut off at the retained-byte bound names that bound: at least one more
-    /// byte followed it. Other incomplete bodies, failed or truncated short of the
-    /// bound, carry no reason.
+    /// A body cut off at the retained-byte bound, or a stream at its total, names that
+    /// bound: at least one more byte followed it. Other incomplete bodies, failed or
+    /// truncated short of the bound, carry no reason.
     fn incomplete_body(&self) -> Diagnostic {
         let incomplete = Diagnostic::new(Code::IncompleteBody);
-        let maximum = self.limits.body_bytes;
-        if self.body_state() == BodyState::Truncated
-            && self.input.stream.map_or_else(
-                || self.raw().len() == maximum,
-                |stream| stream.limit.is_some(),
-            )
-        {
+        let (kind, maximum, reached) = match self.input.stream {
+            Some(stream) => (
+                LimitKind::StreamBytes,
+                self.limits.stream_bytes,
+                stream.limit.is_some(),
+            ),
+            None => (
+                LimitKind::BodyBytes,
+                self.limits.body_bytes,
+                self.raw().len() == self.limits.body_bytes,
+            ),
+        };
+        if self.body_state() == BodyState::Truncated && reached {
             incomplete.reasoned(DiagnosticReason::Limit {
-                kind: LimitKind::BodyBytes,
+                kind,
                 maximum,
                 actual: maximum.saturating_add(1),
             })
@@ -755,6 +767,7 @@ impl PreparedRequest {
     pub fn response_admission(&self) -> ResponseAdmission {
         ResponseAdmission {
             body_bytes: self.limits.body_bytes,
+            stream_bytes: self.limits.stream_bytes,
             header_entries: self.limits.headers,
             header_bytes: self.limits.document_bytes,
         }
@@ -839,7 +852,7 @@ impl PreparedRequest {
                 validation = Some(Diagnostic::new(Code::OpaqueRedirect));
             } else if input
                 .stream
-                .is_some_and(|stream| !stream.valid(&input, self.limits.body_bytes))
+                .is_some_and(|stream| !stream.valid(&input, self.limits.stream_bytes))
                 || !(100..=599).contains(&input.status)
                 || input.headers.len() > self.limits.headers
                 || input.headers.iter().any(|h| h.validate().is_err())

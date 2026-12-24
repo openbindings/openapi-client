@@ -83,6 +83,7 @@ fn document(origin: &str, limit: usize, secure: bool) -> Document {
         None,
         Limits {
             body_bytes: limit,
+            stream_bytes: limit,
             ..Limits::default()
         },
     )
@@ -1760,6 +1761,93 @@ async fn observer_retention_is_independent_of_admission_and_decoding() {
     }
 }
 
+/// A body kept only as a prefix is never held whole: `body_bytes` does not end it, and
+/// `stream_bytes` does when the caller sets one. A body kept whole has `body_bytes` as before.
+#[tokio::test]
+async fn a_body_kept_only_as_a_prefix_has_a_total_of_its_own() {
+    let plain = vec![b'1'; 5 * 1024 * 1024];
+    let source = |origin: &str, limits| {
+        let source = serde_json::json!({
+            "openapi":"3.1.0","servers":[{"url": origin}],
+            "paths":{"/items/{id}":{"post":{"operationId":"run",
+                "parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}},
+                              {"in":"query","name":"q","schema":{"type":"string"}}],
+                "requestBody":{"content":{"application/json":{"schema":{}}}}}}}
+        });
+        Document::parse(serde_json::to_vec(&source).unwrap(), None, limits).unwrap()
+    };
+    let four = Limits::default().body_bytes;
+    assert_eq!(
+        (four, Limits::default().stream_bytes),
+        (4 << 20, usize::MAX)
+    );
+    let total = |stream_bytes| Limits {
+        stream_bytes,
+        ..Limits::default()
+    };
+    for coded in [false, true] {
+        for (retain, limits, seen, reached) in [
+            (Some(1), Limits::default(), plain.len(), None),
+            (Some(1), total(plain.len()), plain.len(), None),
+            (
+                Some(1),
+                total(plain.len() - 1),
+                plain.len() - 1,
+                Some(LimitKind::StreamBytes),
+            ),
+            // Kept whole, only a body without a coding is also observed.
+            (
+                None,
+                Limits::default(),
+                if coded { 0 } else { four },
+                Some(LimitKind::BodyBytes),
+            ),
+        ] {
+            let (fields, wire) = if coded {
+                ("Content-Encoding: gzip\r\n", gzip(&plain))
+            } else {
+                ("", plain.clone())
+            };
+            let (origin, server) = one_reply(response("200 OK", fields, &wire)).await;
+            let mut probe = Probe {
+                retain,
+                ..Probe::default()
+            };
+            let out = observed(
+                &Client::builder().decode_gzip(true).build().unwrap(),
+                &source(&origin, limits),
+                Cancellation::default(),
+                &mut probe,
+            )
+            .await;
+            server.abort();
+            assert_eq!(probe.bytes.len(), seen, "{coded} {retain:?}");
+            assert_eq!(out.streamed_bytes(), retain.map(|_| seen));
+            assert_eq!(
+                out.body_state(),
+                Some(if reached.is_some() {
+                    BodyState::Truncated
+                } else {
+                    BodyState::Complete
+                })
+            );
+            let maximum = if retain.is_some() { seen } else { four };
+            let refused = out.body_json().unwrap_err();
+            assert_eq!(refused.code(), Code::IncompleteBody);
+            assert_eq!(
+                refused.reason(),
+                reached
+                    .map(|kind| DiagnosticReason::Limit {
+                        kind,
+                        maximum,
+                        actual: maximum + 1,
+                    })
+                    .as_ref()
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn observed_gzip_progress_before_trailer_even_on_late_error() {
     use std::io::Write;
@@ -2177,7 +2265,7 @@ async fn observed_gzip_limits_and_buffered_controls() {
             assert!(matches!(
                 error.reason(),
                 Some(DiagnosticReason::Limit {
-                    kind: LimitKind::BodyBytes,
+                    kind: LimitKind::StreamBytes,
                     maximum: 8,
                     actual: 9
                 })

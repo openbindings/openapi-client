@@ -58,6 +58,8 @@ async fn inflate(chunks: &[&[u8]], limit: usize) -> (Stop, Vec<u8>) {
             break;
         }
     }
+    // However far the input expands, one block of output is held at a time.
+    assert!(decoder.get_ref().bytes.capacity() <= 64 * 1024);
     let n = b.offered;
     assert!(b.bytes.len() <= 1);
     assert_eq!(n, probe.seen.len());
@@ -119,12 +121,13 @@ async fn expansion_and_cutoffs() {
         65535,
         plain.len() - 1,
         plain.len(),
+        usize::MAX,
     ] {
         let (stop, out) = inflate(&[&wire], limit).await;
-        assert_eq!(out, plain[..limit]);
+        assert_eq!(out, plain[..limit.min(plain.len())]);
         assert_eq!(
             stop.0,
-            if limit == plain.len() {
+            if limit >= plain.len() {
                 BodyState::Complete
             } else {
                 BodyState::Truncated
@@ -210,7 +213,7 @@ async fn streamed_evidence() {
     let doc=Document::parse(
         r#"{"openapi":"3.1.0","servers":[{"url":"https://example.invalid"}],"paths":{"/":{"get":{"operationId":"run"}}}}"#,
         None,
-        Limits {body_bytes:4,..Limits::default()},
+        Limits {stream_bytes:4,..Limits::default()},
     ).unwrap();
     let request = doc
         .operation_id("run")
