@@ -311,6 +311,72 @@ fn only_the_elected_logins_credential_fills_the_shared_field() {
     }
 }
 
+/// Whoever writes a value never gets a stored credential sent in its place. Swagger 2.0 has no
+/// undefined value, so `null` and `[]` are values that cannot be sent. OpenAPI 3.x leaves them
+/// out, and the elected login fills the field.
+#[test]
+fn a_supplied_value_that_cannot_be_sent_is_not_replaced_by_the_elected_credential() {
+    let origins = || vec![ORIGIN.to_owned()];
+    let key = |location| json!({"type": "apiKey", "in": location, "name": "X-Key"});
+    let held = || Credential::api_key("held", origins());
+    let header = ParameterLocation::Header;
+    let query = ParameterLocation::Query;
+    let basic = Credential::basic("u", "held", origins());
+    for (scheme, credential, location, name) in [
+        (key("header"), held(), header, "X-Key"),
+        (key("query"), held(), query, "X-Key"),
+        (json!({"type": "basic"}), basic, header, "Authorization"),
+    ] {
+        let place = if location == query { "query" } else { "header" };
+        for (ty, required) in [("string", true), ("string", false), ("array", true)] {
+            let mut parameter =
+                json!({"name": name, "in": place, "type": ty, "required": required});
+            if ty == "array" {
+                parameter["items"] = json!({"type": "string"});
+            }
+            let op = operation(
+                json!({"securityDefinitions": {"login": scheme}, "security": [{"login": []}]}),
+                json!({"parameters": [parameter], "responses": {}}),
+            );
+            let request = || op.request().credential("login", credential.clone());
+            assert!(request().prepare().is_ok(), "{place} {name} {ty}");
+            for value in [json!(null), json!([])] {
+                let error = request().parameter(location, name, &value).prepare();
+                let error = error.unwrap_err();
+                let context = format!("{place} {name} {ty} {required} {value}");
+                assert_eq!(error.code(), Code::UnsupportedValue, "{context}");
+            }
+        }
+    }
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        for (place, location) in [("header", header), ("query", query)] {
+            for required in [false, true] {
+                let doc = json!({"openapi": version, "servers": [{"url": ORIGIN}],
+                    "components": {"securitySchemes": {"login": key(place)}},
+                    "security": [{"login": []}],
+                    "paths": {"/": {"get": {"responses": {"200": {"description": "ok"}},
+                        "parameters": [{"name": "X-Key", "in": place, "required": required,
+                            "schema": {}}]}}}});
+                let doc = Document::parse(doc.to_string(), None, Limits::default()).unwrap();
+                let op = doc.operations().next().unwrap();
+                for value in [json!(null), json!([])] {
+                    let request = op.request().credential("login", held());
+                    let request = request.parameter(location, "X-Key", &value).prepare();
+                    let request = request.unwrap();
+                    let context = format!("{version} {place} {required} {value}");
+                    let sent = if location == query {
+                        request.target().ends_with("/?X-Key=held")
+                    } else {
+                        let mut all = request.headers().iter();
+                        all.any(|h| h.name() == "X-Key" && h.value() == b"held")
+                    };
+                    assert!(sent, "{context}");
+                }
+            }
+        }
+    }
+}
+
 /// A required parameter says that its field needs a value, not that a held credential may be
 /// used. The alternatives here have no scheme with the field, so only the caller's value fills it.
 #[test]

@@ -2938,8 +2938,12 @@ impl Operation {
             }
             let mut grant = None;
             let fallback;
+            // Swagger 2.0 has no undefined value: one that cannot be sent is refused, and no
+            // credential takes its place.
             let undefined_value = supplied.is_none_or(|(_, v)| {
-                p.content.is_none() && crate::array_format::undefined(&v.value, p.config())
+                self.store.edition != Ok(Edition::Swagger20)
+                    && p.content.is_none()
+                    && crate::array_format::undefined(&v.value, p.config())
             });
             // A required parameter elects no login: only an elected scheme's credential fills it.
             let (index, value) = if undefined_value && key_name.is_some_and(|key| elected(key)) {
@@ -2974,11 +2978,7 @@ impl Operation {
             // a required parameter given one cannot be sent. A content parameter's
             // value is its media type's representation, whatever the value, and Swagger
             // 2.0 parameters do not expand by RFC 6570.
-            if p.content.is_none()
-                && self.store.edition != Ok(Edition::Swagger20)
-                && grant.is_none()
-                && undefined_value
-            {
+            if grant.is_none() && undefined_value {
                 if p.required {
                     let error = unfilled(p);
                     return Err(if error.code() == Code::MissingInput {

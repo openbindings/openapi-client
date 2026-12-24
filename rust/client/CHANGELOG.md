@@ -24,6 +24,9 @@
   credential fills the parameter otherwise, as for an API key. `Parameter::api_keys` lists the
   scheme. The request was refused.
 
+- Refuse a Swagger 2.0 `null` or `[]` supplied for a parameter that shares its field with a login.
+  The held credential was sent in its place. OpenAPI 3.x still leaves such a value out.
+
 - Ignore a `$ref` in an Operation Object, where no edition defines one, as any other field
   OpenAPI does not define. It refused the operation. `describe()` and
   `PreparedRequest::ignored_reference()` report it, and what it points to is not read.
