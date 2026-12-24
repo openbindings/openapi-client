@@ -57,9 +57,11 @@ internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
   Arrays of Parts with joining styles in pre-3.2 editions currently refuse;
   ordinary/exact scalar arrays support the declared joining styles.
 - Text is UTF-8. Content-based URL forms use `+` for spaces; explicitly selected
-  styles use `%20` and preserve structural separators independently of data. Multipart retains Unicode text,
-  quotes/backslashes filenames safely, and rejects control characters in names
-  and filenames. Filenames are never paths to open.
+  styles use `%20` and preserve structural separators independently of data. Multipart retains Unicode text
+  and rejects control characters in names and filenames. A filename is sent as given, since
+  [OAS Appendix C](https://spec.openapis.org/oas/v3.1.2.html#appendix-c-using-rfc6570-based-serialization)
+  has users apply any escaping first: write `"` as `\"` and `\` as `\\`, or the
+  filename refuses with `InvalidMetadata`. Filenames are never paths to open.
 - Primitive default parts are text; object parts are JSON; binary/default octet
   parts accept finite bytes. OAS 3.0 binary/byte format affects default media;
   OpenAPI 3.1.0 and 3.1.1 use octet parts for binary strings. JSON

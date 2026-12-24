@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Send a part's filename as given. Before, a `"` or `\` in it gained a `\`, which
+  changed a name that was escaped already, as OpenAPI expects. A filename with a
+  `"` or `\` that is not escaped now refuses with `InvalidMetadata`.
+
 - End an upload with its call in the native companion. Cancellation, a deadline,
   a dropped call and an early refusal no longer leave the rest of a body over
   128 KiB to the connection, even when the peer has stopped reading. After any
