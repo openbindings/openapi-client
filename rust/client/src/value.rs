@@ -99,7 +99,13 @@ pub struct Limits {
     /// Active schema fact depth, independent of reference-chain hops and width.
     pub schema_fact_depth: usize,
     /// Maximum finite request body and retained delivered response body bytes.
+    /// A response delivered to an observer that keeps only a prefix is bounded by
+    /// `stream_bytes` instead.
     pub body_bytes: usize,
+    /// Maximum bytes of a response body delivered to an observer that keeps only a prefix,
+    /// counted separately on the wire and after decoding. Such a body is never held whole,
+    /// so the default, `usize::MAX`, sets no total.
+    pub stream_bytes: usize,
     /// Maximum emitted form values or multipart parts.
     pub form_parts: usize,
     /// Independent caller-admission and emitted-plan ceilings for copied form metadata.
@@ -137,6 +143,7 @@ impl Default for Limits {
             schema_fact_work: 500_000,
             schema_fact_depth: 128,
             body_bytes: 4 * 1024 * 1024,
+            stream_bytes: usize::MAX,
             form_parts: 1024,
             form_metadata_bytes: 65_536,
             form_work: 500_000,

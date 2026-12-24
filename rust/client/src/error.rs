@@ -67,6 +67,8 @@ pub enum LimitKind {
     InputCount,
     InputBytes,
     BodyBytes,
+    /// Bytes of a response body delivered as it arrives, bounded by Limits::stream_bytes.
+    StreamBytes,
     FormParts,
     FormMetadataBytes,
     FormWork,

@@ -29,6 +29,7 @@ fn prepare(headers: usize) -> PreparedRequest {
         Limits {
             document_bytes: 1024,
             body_bytes: 64,
+            stream_bytes: 128,
             headers,
             ..Limits::default()
         },
@@ -79,10 +80,11 @@ fn immutable_admission_is_copied_into_a_genuine_dispatch() {
     assert_eq!(
         (
             expected.body_bytes(),
+            expected.stream_bytes(),
             expected.header_entries(),
             expected.header_bytes()
         ),
-        (64, 2, 1024)
+        (64, 128, 2, 1024)
     );
     let outcome = ready(request.invoke(
         Cancellation::default(),

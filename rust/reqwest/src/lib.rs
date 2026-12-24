@@ -387,6 +387,11 @@ impl Client {
         let (bytes, state, detail, provenance, stream) = if let Some((receiver, retention, gzip)) =
             observation
         {
+            // A body kept only as a prefix is never held whole, so its own total bounds it.
+            let (retained, limit) = match retention {
+                Some(prefix) => (prefix, admission.stream_bytes()),
+                None => (limit, limit),
+            };
             // Only observation carries the incremental decoder and callback future.
             // Reuse the request's cancellation waiter across body and consumer waits.
             Box::pin(
@@ -397,7 +402,7 @@ impl Client {
                     started,
                     timeout: self.timeout,
                     cancellation: &cancellation,
-                    retained: retention.unwrap_or(limit),
+                    retained,
                     offered: 0,
                     bytes: Vec::new(),
                     wire: 0,
