@@ -403,7 +403,7 @@ fn normalized_security_and_scoped_credentials_work_across_editions() {
                 match (&desc.security[0].requirements[0].scheme, mechanism) {
                     (SecurityScheme::Basic, "basic")
                     | (SecurityScheme::ApiKey { .. }, "apiKey") => true,
-                    (SecurityScheme::OAuth2 { flows }, "oauth2") =>
+                    (SecurityScheme::OAuth2 { flows, .. }, "oauth2") =>
                         flows[0].flow == "clientCredentials",
                     _ => false,
                 }
@@ -915,6 +915,33 @@ fn oauth_input() -> CaseInput {
     }
 }
 
+/// Why each flow of the fixture's login could not be read. A given token is sent all the same, and
+/// without one there is no request.
+fn unreadable_flows(op: &Operation) -> Vec<Diagnostic> {
+    let request = op.prepare_case(&oauth_input()).unwrap();
+    let named = |h: &&Header| h.name().eq_ignore_ascii_case("authorization");
+    let sent: Vec<_> = request.headers().iter().filter(named).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].value(), b"Bearer access-token");
+    for security in [None, Some(0)] {
+        let without = CaseInput {
+            selection: CaseSelection {
+                security,
+                ..CaseSelection::default()
+            },
+            ..CaseInput::default()
+        };
+        let error = op.prepare_case(&without).unwrap_err();
+        assert_eq!(error.code(), Code::MissingCredential);
+    }
+    let description = op.describe().unwrap();
+    let scheme = &description.security[0].requirements[0].scheme;
+    let SecurityScheme::OAuth2 { unreadable, .. } = scheme else {
+        panic!("OAuth2")
+    };
+    unreadable.clone()
+}
+
 fn assert_descriptor_limit(error: &Diagnostic, kind: LimitKind, maximum: usize, doc: &Document) {
     assert_eq!(error.code(), Code::Limit);
     assert!(
@@ -1086,7 +1113,7 @@ fn descriptor_budgets_are_per_construction_and_do_not_charge_shared_source_owner
     let first = op.describe().unwrap();
     let second = op.describe().unwrap();
     for description in [&first, &second] {
-        let SecurityScheme::OAuth2 { flows } = &description.security[0].requirements[0].scheme
+        let SecurityScheme::OAuth2 { flows, .. } = &description.security[0].requirements[0].scheme
         else {
             panic!("OAuth2")
         };
@@ -1121,14 +1148,17 @@ fn borrowed_security_validation_preserves_malformed_flow_refusals() {
             }
             let doc = document(&value);
             let op = doc.operation_id("read").unwrap();
+            let unreadable = unreadable_flows(&op);
+            assert_eq!(unreadable.len(), 1, "{version} {defect}");
             assert_eq!(
-                op.describe().unwrap_err().code(),
+                unreadable[0].code(),
                 Code::InvalidDeclaration,
                 "{version} {defect}"
             );
-            assert_eq!(
-                op.prepare_case(&oauth_input()).unwrap_err().code(),
-                Code::InvalidDeclaration,
+            let description = op.describe().unwrap();
+            let scheme = &description.security[0].requirements[0].scheme;
+            assert!(
+                matches!(scheme, SecurityScheme::OAuth2 { flows, .. } if flows.is_empty()),
                 "{version} {defect}"
             );
         }
@@ -1215,24 +1245,22 @@ fn oauth_flow_vocabulary_is_edition_aware_and_device_tokens_use_the_same_request
                     _ => false,
                 };
                 if !allowed {
+                    let unreadable = unreadable_flows(&operation);
+                    assert_eq!(unreadable.len(), 1, "{version} {flow_name}");
                     assert_eq!(
-                        operation.describe().unwrap_err().code(),
-                        Code::InvalidDeclaration,
-                        "{version} {flow_name}"
-                    );
-                    assert_eq!(
-                        operation.prepare_case(&oauth_input()).unwrap_err().code(),
+                        unreadable[0].code(),
                         Code::InvalidDeclaration,
                         "{version} {flow_name}"
                     );
                     continue;
                 }
                 let description = operation.describe().unwrap();
-                let SecurityScheme::OAuth2 { flows } =
+                let SecurityScheme::OAuth2 { flows, unreadable } =
                     &description.security[0].requirements[0].scheme
                 else {
                     panic!("OAuth2")
                 };
+                assert!(unreadable.is_empty());
                 assert_eq!(
                     flows[0].device_authorization_url.as_deref(),
                     version
@@ -1277,10 +1305,9 @@ fn device_flow_required_endpoints_and_scope_shape_refuse_with_original_sources()
                     json!({"deviceAuthorization":flow});
                 let doc = document(&value);
                 let operation = doc.operation_id("read").unwrap();
-                for error in [
-                    operation.describe().unwrap_err(),
-                    operation.prepare_case(&oauth_input()).unwrap_err(),
-                ] {
+                let unreadable = unreadable_flows(&operation);
+                assert_eq!(unreadable.len(), 1);
+                for error in unreadable {
                     assert_eq!(error.code(), Code::InvalidDeclaration);
                     assert!(
                         error
@@ -1293,6 +1320,57 @@ fn device_flow_required_endpoints_and_scope_shape_refuse_with_original_sources()
                 }
             }
         }
+    }
+}
+
+#[test]
+fn every_unreadable_flow_is_named_beside_the_flows_that_can_be_read() {
+    let places = |value: &serde_json::Value| {
+        let doc = document(value);
+        let unreadable = unreadable_flows(&doc.operation_id("read").unwrap());
+        assert!(
+            unreadable
+                .iter()
+                .all(|e| e.code() == Code::InvalidDeclaration)
+        );
+        let place = |e: Diagnostic| e.location().unwrap().pointer.clone();
+        unreadable.into_iter().map(place).collect::<Vec<_>>()
+    };
+    // Swagger 2.0 without `scopes`, as real descriptions have it, and without a usable `flow`.
+    for member in ["scopes", "flow"] {
+        let mut value = oauth_description_fixture("2.0", "read", 1);
+        let auth = value["securityDefinitions"]["auth"]
+            .as_object_mut()
+            .unwrap();
+        auth.remove(member);
+        assert_eq!(places(&value), ["/securityDefinitions/auth"], "{member}");
+    }
+    let at = "/components/securitySchemes/auth";
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let mut value = oauth_description_fixture(version, "read", 1);
+        let flows = &mut value["components"]["securitySchemes"]["auth"]["flows"];
+        flows["implicit"] = json!({"scopes": {}});
+        flows["password"] = json!({"tokenUrl": "https://issuer.test/token"});
+        flows["x-note"] = json!(1);
+        let found = places(&value);
+        assert_eq!(
+            found,
+            [
+                format!("{at}/flows/implicit"),
+                format!("{at}/flows/password")
+            ]
+        );
+        let doc = document(&value);
+        let description = doc.operation_id("read").unwrap().describe().unwrap();
+        let scheme = &description.security[0].requirements[0].scheme;
+        assert!(matches!(scheme, SecurityScheme::OAuth2 { flows, .. }
+                if flows.len() == 1 && flows[0].flow == "clientCredentials"));
+        let auth = &mut value["components"]["securitySchemes"]["auth"];
+        auth["flows"] = json!([]);
+        assert_eq!(places(&value), [format!("{at}/flows")]);
+        let auth = &mut value["components"]["securitySchemes"]["auth"];
+        auth.as_object_mut().unwrap().remove("flows");
+        assert_eq!(places(&value), [at]);
     }
 }
 

@@ -10,6 +10,17 @@
   - An API key in a place other than a query or a header. Only its security alternative is refused.
   - `schemes` in capitals, such as `HTTPS`.
 
+- Send a supplied token under an `oauth2` scheme whose sign-in flow cannot be read, in every
+  edition: one without `scopes` or a required URL, or of an unknown name. The flow only says how
+  to obtain a token. It refused every operation that names the scheme, `describe()` included.
+  `SecurityScheme::OAuth2` now lists in `unreadable` why each such flow could not be read, and
+  where. Without a token the request is still refused, with `MissingCredential`.
+
+- Fill a required Swagger 2.0 header parameter named `Content-Type` from the media type of the
+  content. The request was refused with `MissingInput`. A value beside content stays refused, with
+  `InvalidHeader`, so no request has two such fields. Without content the caller's value is
+  needed, and sent as given.
+
 - Read a plain `swagger: 2.0` in YAML as the edition `"2.0"` it names, also through an alias. It
   was a number, and the document was refused. A JSON number and a tagged one still are.
 
