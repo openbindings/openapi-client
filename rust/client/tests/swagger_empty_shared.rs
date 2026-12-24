@@ -207,7 +207,8 @@ fn an_empty_literal_pair_under_a_shared_key_name_needs_allow_empty_value() {
         .prepare()
         .unwrap();
     assert_eq!(req.target(), "https://api.example/list?tag=");
-    assert_eq!(req.credential_schemes(), ["key"]);
+    // The description publishes the pair, so it is no caller's credential.
+    assert!(req.credential_schemes().is_empty());
 }
 
 #[test]

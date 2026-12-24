@@ -35,6 +35,10 @@ const DOC: &str = r#"{"openapi":"3.2.1","servers":[{"url":"https://api.example/v
     "requestBody":{"content":{"application/json":{}}}}}}}"#;
 const ORIGIN: &str = "https://api.example";
 
+fn origins() -> Vec<String> {
+    vec![ORIGIN.to_owned()]
+}
+
 fn ready<F: Future>(f: F) -> F::Output {
     let mut f = Box::pin(f);
     match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
@@ -53,7 +57,6 @@ fn request(document: &Document, operation: &str) -> RequestBuilder {
         .parameter(ParameterLocation::Path, "id", &"alpha")
 }
 fn secured(document: &Document) -> PreparedRequest {
-    let origins = || vec![ORIGIN.to_owned()];
     request(document, "secured")
         .parameter(ParameterLocation::Query, "q", &"x")
         .parameter(ParameterLocation::Cookie, "theme", &"dark")
@@ -700,7 +703,6 @@ fn a_credential_field_that_describes_content_leaves_with_the_content() {
         Limits::default(),
     )
     .unwrap();
-    let origins = || vec![ORIGIN.to_owned()];
     let original = document
         .operation_id("remove")
         .unwrap()
@@ -1037,40 +1039,89 @@ fn a_base_url_decides_which_redirects_keep_credentials() {
     assert_eq!(value(&other, "cookie"), None);
 }
 
+/// `GET` at `path`, whose query parameter `k` shares its field with the API key `login`.
+/// The second security alternative requires two more keys.
+fn keyed_path(path: &str) -> dynamic_openapi_client::Operation {
+    let doc = serde_json::json!({"openapi":"3.1.2","servers":[{"url":ORIGIN}],
+        "components":{"securitySchemes":{
+            "login":{"type":"apiKey","in":"query","name":"k"},
+            "other":{"type":"apiKey","in":"query","name":"o"},
+            "header":{"type":"apiKey","in":"header","name":"X-Key"}}},
+        "paths":{path:{"get":{"parameters":[{"in":"query","name":"k","required":true,"schema":{}}],
+        "security":[{"login":[]},{"login":[],"other":[],"header":[]}]}}}});
+    Document::parse(doc.to_string(), None, Limits::default())
+        .unwrap()
+        .operations()
+        .next()
+        .unwrap()
+}
+
 #[test]
-fn declared_keys_follow_the_pair_written_by_the_paths_key() {
+fn a_callers_key_keeps_to_its_origin_wherever_the_paths_key_places_it() {
     for (path, query) in [
+        ("/", "k=private"),
+        ("/?v=1", "v=1&k=private"),
+        ("/?k={k}", "k=private"),
         ("/?x=pre-{k}", "x=pre-private"),
-        ("/?k=private", "k=private"),
     ] {
-        let doc = serde_json::json!({"openapi":"3.1.2","servers":[{"url":ORIGIN}],
-            "components":{"securitySchemes":{"login":{"type":"apiKey","in":"query","name":"k"}}},
-            "paths":{path:{"get":{"parameters":[{"in":"query","name":"k","required":true,"schema":{}}],
-            "security":[{"login":[]}]}}}});
-        let op = Document::parse(doc.to_string(), None, Limits::default())
-            .unwrap()
-            .operations()
-            .next()
-            .unwrap();
+        let op = keyed_path(path);
         let parameter = op.parameters().unwrap().remove(0);
         assert_eq!(parameter.api_keys, ["login"]);
-        let mut b = op.request();
-        if !parameter.supplied_by_key() {
-            b = b.parameter(ParameterLocation::Query, "k", &"private");
+        assert!(!parameter.supplied_by_key());
+        let request = || op.request().security(0);
+        for prepared in [
+            request().parameter(ParameterLocation::Query, "k", &"private"),
+            request().credential("login", Credential::api_key("private", origins())),
+        ] {
+            let p = prepared.prepare().unwrap();
+            assert_eq!(p.target(), format!("{ORIGIN}/?{query}"));
+            assert_eq!(p.credential_schemes(), ["login"]);
+            let location = format!("https://other.example/next?{query}");
+            let e = follow(&p, 307, &location).unwrap_err();
+            credential_refusal(&e, "login");
+            assert!(!format!("{e:?} {e}").contains("private"));
+            assert!(
+                next(&p, 307, "https://other.example/next")
+                    .credential_schemes()
+                    .is_empty()
+            );
+            assert_eq!(
+                next(&p, 307, &format!("/next?{query}")).credential_schemes(),
+                ["login"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_key_the_paths_key_fixes_is_no_callers_credential() {
+    let op = keyed_path("/?k=public");
+    assert!(op.parameters().unwrap()[0].supplied_by_key());
+    let away = "https://other.example/next?k=public";
+    // The pair satisfies the scheme by itself. A credential the caller holds is not sent.
+    for held in [false, true] {
+        let mut b = op.request().security(0);
+        if held {
+            b = b.credential("login", Credential::api_key("private", origins()));
         }
         let p = b.prepare().unwrap();
-        assert_eq!(p.credential_schemes(), ["login"]);
-        let location = format!("https://other.example/next?{query}");
-        let e = follow(&p, 307, &location).unwrap_err();
-        assert!(!format!("{e:?} {e}").contains("private"));
-        assert!(
-            next(&p, 307, "https://other.example/next")
-                .credential_schemes()
-                .is_empty()
-        );
-        assert_eq!(
-            next(&p, 307, &format!("/next?{query}")).credential_schemes(),
-            ["login"]
-        );
+        assert_eq!(p.target(), format!("{ORIGIN}/?k=public"));
+        assert!(p.credential_schemes().is_empty());
+        assert_eq!(next(&p, 307, away).target(), away);
     }
+    // The caller's own keys beside it stay within their grants.
+    let p = op
+        .request()
+        .security(1)
+        .credential("other", Credential::api_key("private", origins()))
+        .credential("header", Credential::api_key("HEADER-KEY", origins()))
+        .prepare()
+        .unwrap();
+    assert_eq!(p.target(), format!("{ORIGIN}/?k=public&o=private"));
+    assert_eq!(p.credential_schemes(), ["header", "other"]);
+    let e = follow(&p, 307, &format!("{away}&o=private")).unwrap_err();
+    credential_refusal(&e, "other");
+    let left = next(&p, 307, away);
+    assert!(left.credential_schemes().is_empty());
+    assert_eq!(value(&left, "x-key"), None);
 }

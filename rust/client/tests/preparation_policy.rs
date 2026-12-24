@@ -855,3 +855,36 @@ fn a_trace_request_carries_no_credentials() {
         assert!(!format!("{error} {error:?}").contains("SECRET"));
     }
 }
+
+#[test]
+fn a_trace_request_carries_no_key_fixed_by_the_paths_key() {
+    // The parameter `k` is also an API key, so its pair cannot go in TRACE even when the
+    // Paths key fixes it and the anonymous alternative is elected. `v` is no key.
+    let trace = |path: &str| {
+        let document = base_url_document(json!({
+            "openapi": "3.1.2",
+            "servers": [{"url": "https://api.example"}],
+            "paths": {path: {"trace": {
+                "operationId": "trace",
+                "parameters": [
+                    {"name": "k", "in": "query", "schema": {}},
+                    {"name": "v", "in": "query", "schema": {}}
+                ],
+                "security": [{"key": []}, {}]
+            }}},
+            "components": {"securitySchemes": {
+                "key": {"type": "apiKey", "in": "query", "name": "k"}
+            }}
+        }));
+        let operation = document.operation_id("trace").unwrap();
+        operation.request().security(1).prepare()
+    };
+    let sent = trace("/items?v=public").unwrap();
+    assert_eq!(sent.target(), "https://api.example/items?v=public");
+    let error = trace("/items?k=public").unwrap_err();
+    assert_eq!(error.code(), Code::InvalidHeader);
+    assert!(matches!(
+        error.context(),
+        Some(DiagnosticContext::PreparedRequest)
+    ));
+}
