@@ -108,7 +108,7 @@ fn borrowed_shared_files_and_exact_metadata_use_owned_prepared_bytes() {
                 FormField::value("label", &"na\u{ef}ve", Limits::default()).unwrap(),
                 FormField::part(
                     "file",
-                    Part::bytes(owner.clone()).filename("r\u{e9}sum\u{e9}\".bin"),
+                    Part::bytes(owner.clone()).filename("r\u{e9}sum\u{e9}\\\".bin"),
                 ),
             ])
             .prepare()
@@ -123,6 +123,52 @@ fn borrowed_shared_files_and_exact_metadata_use_owned_prepared_bytes() {
         assert!(text.contains("Content-Type: application/octet-stream"));
         let boundary = content_type(&request).split("boundary=").nth(1).unwrap();
         assert!(body.ends_with(format!("--{boundary}--\r\n").as_bytes()));
+    }
+}
+#[test]
+fn a_filename_is_sent_as_given_and_needs_its_own_escaping() {
+    let doc = document(
+        "3.1.2",
+        "multipart/form-data",
+        json!({"file":{}}),
+        json!({}),
+        Limits::default(),
+    );
+    let send = |filename: &str| {
+        doc.operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::part(
+                "file",
+                Part::bytes(b"x").filename(filename),
+            )])
+            .prepare()
+    };
+    for filename in [
+        "usage.csv",
+        "",
+        r#"a\"b.csv"#,
+        r"a\\b.csv",
+        "50%22.csv",
+        "\u{e9}.csv",
+    ] {
+        let request = send(filename).unwrap();
+        let body = String::from_utf8_lossy(request.body().unwrap()).into_owned();
+        let line = format!("name=\"file\"; filename=\"{filename}\"\r\n");
+        assert!(body.contains(&line), "{filename}: {body}");
+    }
+    for filename in [
+        r#"a"b"#, r"a\b", r"a\", r#"a\\"b"#, "a\rb", "a\nb", "a\u{7f}b",
+    ] {
+        let error = send(filename).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidHeader, "{filename}");
+        assert!(
+            matches!(
+                error.reason(),
+                Some(DiagnosticReason::Form(FormReason::InvalidMetadata))
+            ),
+            "{filename}: {error:?}"
+        );
     }
 }
 #[test]

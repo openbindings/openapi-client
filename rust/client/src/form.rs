@@ -89,7 +89,8 @@ pub enum FormReason {
     FramingConflict,
     /// A part's metadata was assigned more than once.
     DuplicateMetadata,
-    /// A filename/name contains unsafe control characters.
+    /// A name or filename holds a control character, or a filename holds a `"` or `\` that
+    /// is not escaped as `\"` or `\\`.
     InvalidMetadata,
     /// Bytes or the supplied value shape cannot use this representation.
     ValueShape,
@@ -168,7 +169,9 @@ impl<'a> Part<'a> {
             duplicate: false,
         }
     }
-    /// Elect a filename. Duplicate assignments refuse during admission.
+    /// Elect a filename, sent between quotation marks as given. OpenAPI expects its escaping
+    /// to be applied already, so write a `"` as `\"` and a `\` as `\\`; one that is not
+    /// escaped refuses. Duplicate assignments refuse during admission.
     pub fn filename(mut self, v: impl Into<Cow<'a, str>>) -> Self {
         self.duplicate |= self.ready.filename.is_some();
         self.ready.filename = Some(v.into());
@@ -2126,6 +2129,9 @@ fn emit_named<'a>(
                 return Err(refusal(Code::InvalidHeader, FormReason::InvalidMetadata));
             }
         }
+        if part.filename.as_deref().is_some_and(|name| !escaped(name)) {
+            return Err(refusal(Code::InvalidHeader, FormReason::InvalidMetadata));
+        }
     }
     reserve_admitted(out, work.limits.form_parts);
     out.push(Emission {
@@ -2137,6 +2143,19 @@ fn emit_named<'a>(
         style: None,
     });
     Ok(())
+}
+
+/// Whether text can stand in a quoted string as it is: each `\` escapes a `"` or a `\`, and
+/// each `"` is escaped (RFC 2045 §5.1). OAS 3.1.2 Appendix C has users "provide names and data
+/// with any escaping necessary for conformance with RFC7578 already applied".
+fn escaped(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'"' || b == b'\\' && !matches!(bytes.next(), Some(b'"' | b'\\')) {
+            return false;
+        }
+    }
+    true
 }
 
 // Count, collision scan and final write run the same bounded byte traversal.
@@ -2232,7 +2251,7 @@ fn part_bytes(e: &Emission<'_>, writer: &mut Writer<'_, '_>) -> Result<(), Diagn
     writer.put(b"\"")?;
     if let Some(filename) = &e.filename {
         writer.put(b"; filename=\"")?;
-        writer.quoted(filename)?;
+        writer.put(filename.as_bytes())?;
         writer.put(b"\"")?;
     }
     if let Some(media) = &e.media {
