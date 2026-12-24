@@ -1044,11 +1044,13 @@ impl Operation {
             return Ok(None);
         }
         if self.store.edition == Ok(Edition::Swagger20) {
-            // Swagger 2.0 writes the content key as the sole entry of `consumes`.
+            // Swagger 2.0 writes the content key as the sole entry of `consumes`. One listed twice
+            // is one.
             let list = self.swagger_media("consumes");
-            let entry = list
-                .as_ref()
-                .and_then(|l| l.at(0).filter(|_| l.at(1).is_none()));
+            let entry = list.as_ref().and_then(|l| l.at(0)).filter(|first| {
+                let mut entries = list.iter().filter_map(Value::elements).flatten();
+                entries.all(|e| e.as_str() == first.as_str())
+            });
             let Some(entry) = entry.filter(|e| {
                 e.as_str()
                     .is_some_and(|key| parse_media(key, true).is_err())
@@ -2768,6 +2770,12 @@ impl Operation {
         // that value, so it satisfies the scheme but is no applied credential.
         let mut published = HashSet::new();
         let elected = |n: &str| alternative.as_ref().is_some_and(|a| a.get(n).is_some());
+        // Electing an alternative can fill a parameter that shares a login's field, so an
+        // election still to make, or one that fails, is what such a parameter lacks first.
+        let unfilled = |p: &Parameter| match &election {
+            Err(error) if !p.api_keys.is_empty() => security(error.clone()),
+            _ => p.node.error(Code::MissingInput),
+        };
         let mut record = |location, name: &str, scheme: &str, origins, carrier| {
             shared.insert(field_identity(location, name), keys.len());
             keys.push(AppliedCredential {
@@ -2949,7 +2957,7 @@ impl Operation {
             } else if let Some(value) = supplied {
                 value
             } else if p.required {
-                return Err(p.node.error(Code::MissingInput));
+                return Err(unfilled(p));
             } else {
                 continue;
             };
@@ -2972,10 +2980,12 @@ impl Operation {
                 && undefined_value
             {
                 if p.required {
-                    return Err(p
-                        .node
-                        .error(Code::MissingInput)
-                        .contextual(parameter_context(index, value)));
+                    let error = unfilled(p);
+                    return Err(if error.code() == Code::MissingInput {
+                        error.contextual(parameter_context(index, value))
+                    } else {
+                        error
+                    });
                 }
                 continue;
             }

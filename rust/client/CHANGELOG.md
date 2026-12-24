@@ -16,7 +16,8 @@
 - Fill a required parameter that shares its field with a security scheme only from a credential
   of the elected alternative, in every edition. A credential held for another alternative was
   sent. Where the elected alternative has no scheme with the field, only the caller's value fills
-  the parameter, and the request is refused with `MissingInput` without one.
+  the parameter, and the request is refused with `MissingInput` without one. With several
+  alternatives and none elected, the refusal stays `AmbiguousSelection`.
 
 - Send one `Authorization` field when a Swagger 2.0 operation declares a header parameter of that
   name beside a `basic` or `oauth2` login. A supplied value takes the credential's place, and the

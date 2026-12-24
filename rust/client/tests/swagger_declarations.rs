@@ -144,6 +144,8 @@ fn an_entry_that_is_no_media_type_governs_nothing_and_a_repeated_one_counts_once
     };
     let request = send(form(json!(["form"]))).unwrap();
     assert_eq!(request.body().unwrap().as_ref(), b"a=b");
+    let request = send(form(json!(["form", "form"]))).unwrap();
+    assert_eq!(request.body().unwrap().as_ref(), b"a=b");
     assert!(send(form(json!(["form", "other"]))).is_err());
 }
 
@@ -348,15 +350,25 @@ fn a_required_parameter_takes_no_credential_outside_the_elected_alternative() {
                 doc["servers"] = json!([{"url": ORIGIN}]);
                 doc["components"] = json!({"securitySchemes": schemes});
             }
-            doc["paths"] = json!({"/": {"get": {"parameters": [parameter], "responses": {}}}});
+            doc["paths"] = json!({"/": {"get": {"parameters": [parameter],
+                "responses": {"200": {"description": "ok"}}}}});
             let doc = Document::parse(doc.to_string(), None, Limits::default()).unwrap();
             let op = doc.operations().next().unwrap();
-            let request = |elected| {
+            let unelected = || {
                 op.request()
-                    .security(elected)
                     .credential("login", credential.clone())
                     .credential("far", Credential::api_key("far", origins()))
             };
+            let request = |elected| unelected().security(elected);
+            // Without an election, or with one that names none, that is what the caller must
+            // correct: electing the login fills the parameter.
+            for (request, code) in [
+                (unelected(), Code::AmbiguousSelection),
+                (request(3), Code::InvalidSelection),
+            ] {
+                let error = request.prepare().unwrap_err();
+                assert_eq!(error.code(), code, "{version} {name}");
+            }
             let sent = request(0).prepare().unwrap();
             assert_eq!(sent.credential_schemes(), ["login"], "{version} {name}");
             for elected in [1, 2] {
