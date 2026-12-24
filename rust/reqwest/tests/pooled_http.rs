@@ -291,9 +291,12 @@ async fn origin_and_independent_client_trust_are_isolated() {
         }
         let untrusted = builder.build().unwrap();
         let outcome = done(call(&untrusted, &tls.origin, "must-not-arrive")).await;
-        assert!(outcome.error().is_some());
+        assert_eq!(
+            outcome.error().unwrap().code(),
+            dynamic_openapi_client::diagnostics::Code::NotSent
+        );
         assert!(outcome.status().is_none());
-        assert_eq!(outcome.upload(), UploadState::Unknown);
+        assert_eq!(outcome.upload(), UploadState::NotStarted);
     }
     tls.wait(|observations| {
         observations

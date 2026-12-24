@@ -211,6 +211,7 @@ pub enum DispatchEvidence {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub enum UploadState {
+    /// Nothing of this request was sent, its header section included, in any attempt.
     NotStarted,
     Complete,
     Incomplete,
@@ -823,10 +824,17 @@ impl PreparedRequest {
             }
         };
         let result = dispatch(self.clone(), cancellation.clone()).await;
-        let mut error = result
-            .error_detail
-            .as_ref()
-            .map(|_| Diagnostic::new(Code::TransportFailure));
+        // After a redirect an earlier request was sent, whatever became of this one.
+        let unsent = self.redirects == 0
+            && result.response.is_none()
+            && result.upload == UploadState::NotStarted;
+        let mut error = result.error_detail.as_ref().map(|_| {
+            Diagnostic::new(if unsent {
+                Code::NotSent
+            } else {
+                Code::TransportFailure
+            })
+        });
         let response = result.response.map(|mut input| {
             let mut validation = None;
             let mut kept = Vec::new();

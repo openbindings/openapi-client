@@ -542,6 +542,9 @@ pub struct EffectiveOperationDescription {
     /// Authored Responses Object keys ignored because the edition does not define them.
     /// Specification extensions are omitted from this list.
     pub ignored_response_keys: Vec<String>,
+    /// Whether the operation holds a `$ref`, which is ignored: OpenAPI defines no
+    /// reference in place of an operation. What it points to is not part of this description.
+    pub ignored_reference: bool,
     /// Effective security alternatives.
     pub security: Vec<SecurityAlternative>,
 }
@@ -1679,6 +1682,7 @@ impl Operation {
             request_body,
             responses,
             ignored_response_keys,
+            ignored_reference: node.get("$ref").is_some(),
             security: self.security_descriptions(&mut work, missing)?,
         })
     }
@@ -2133,14 +2137,6 @@ impl Operation {
         }
         if node.kind() != ValueKind::Object {
             return Err(node.error(Code::InvalidDeclaration));
-        }
-        // Operation Objects are not Reference Object positions. Treating a
-        // source-composed operation as empty would silently omit its contract.
-        // Unknown inspection fields elsewhere remain inert.
-        if let Some(reference) = node.get("$ref") {
-            return Err(reference
-                .error(Code::InvalidDeclaration)
-                .reasoned(DiagnosticReason::UnsupportedReferencePosition));
         }
         let (path, key_query) = crate::paths_key::components(self.path());
         // One pass over the key, so each parameter's lookup is constant work.
@@ -4881,6 +4877,12 @@ impl PreparedRequest {
     /// Operation owner retained by this request.
     pub fn operation(&self) -> Operation {
         self.operation.clone()
+    }
+    /// Whether the operation holds a `$ref`, which this request ignores. Its author may
+    /// have declared parameters, servers, security or a body where the reference points,
+    /// and this request lacks them. Show this before sending.
+    pub fn ignored_reference(&self) -> bool {
+        self.operation.value().get("$ref").is_some()
     }
     /// Match the exact status, then range, then default response declaration.
     pub fn response_declaration(&self, status: u16) -> Option<(&str, Value)> {

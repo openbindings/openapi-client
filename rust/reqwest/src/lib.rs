@@ -344,7 +344,16 @@ impl Client {
             () = &mut cancelled => return failed(None, call.end(), "local cancellation during request"),
             result = call.response() => match result {
                 Ok(response) => response,
-                Err(error) => return failed(None, call.end(), request_error(&error)),
+                Err(error) => {
+                    let upload = call.end();
+                    // Nothing is sent before the connection stands, and nothing is retried.
+                    let upload = if error.is_connect() {
+                        UploadState::NotStarted
+                    } else {
+                        upload
+                    };
+                    return failed(None, upload, request_error(&error));
+                }
             },
         };
         let status = response.status().as_u16();
@@ -909,7 +918,7 @@ mod request_tests {
         let outcome = client
             .send(doc.operation_id("read").unwrap().request())
             .await;
-        assert_eq!(outcome.error().unwrap().code(), Code::TransportFailure);
+        assert_eq!(outcome.error().unwrap().code(), Code::NotSent);
         assert_eq!(outcome.host_error_detail(), Some("DNS resolution failed"));
         assert_eq!(outcome.status(), None);
     }

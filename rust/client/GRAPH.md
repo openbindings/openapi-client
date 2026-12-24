@@ -61,8 +61,8 @@ that inspection support does not enable structured multipart serialization.
 In currently supported finite forms, a referenced `Content-Transfer-Encoding` header uses
 the graph, and is left out where it settles no coding. The other declared headers are left
 out unread, also when they are required. Schema positions use the typed
-[schema graph](SCHEMAS.md); examples' instance values and extension payloads remain inert. A direct Operation Object `$ref`
-still reports `UnsupportedReferencePosition`.
+[schema graph](SCHEMAS.md); examples' instance values and extension payloads remain inert. So does a `$ref` in an Operation Object,
+where OpenAPI defines none: `describe()` and the prepared request say so in `ignored_reference`.
 
 External Path Items contribute mounted operations. `operations()` is the known
 inventory; `discovery_complete()` reports whether all mounted Path Items resolved.

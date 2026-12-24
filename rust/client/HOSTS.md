@@ -132,9 +132,11 @@ redirect step lists only what it still carries; see below. A declared header
 parameter set with `RequestBuilder::sensitive_parameter` is also in a field
 marked sensitive.
 
-`PreparedRequest::response_admission()` returns one immutable view for adapters: retained body bytes, header entries and
-header bytes. These map to `Limits::body_bytes`, `Limits::headers` and the existing
-`Limits::document_bytes` policy. Header bytes sum UTF-8 name bytes plus value bytes,
+`PreparedRequest::response_admission()` returns one immutable view for adapters: retained body bytes, the bytes of a body read as it
+arrives, header entries and header bytes. These map to `Limits::body_bytes`,
+`Limits::stream_bytes`, `Limits::headers` and the existing `Limits::document_bytes`
+policy. An adapter that keeps only a prefix of a body applies the second in place of
+the first. Header bytes sum UTF-8 name bytes plus value bytes,
 excluding HTTP framing. Inspect host-owned sizes before making core copies. An
 exact count/byte limit requires observing EOF or one extra entry to distinguish
 completion; stop on the first inadmissible entry. Host/parser buffering is separate.
@@ -157,12 +159,19 @@ by invalid status/retained fields or the contradictory `ExactFields` plus
 body completeness, media and coding checks. A body cut off at `Limits::body_bytes`,
 by the host or by the core, refuses with `IncompleteBody` and the reason `Limit` of
 kind `BodyBytes`: `maximum` is the bound and `actual` the lower bound one byte past
-it. A failed body, or one the host truncated short of the bound, has no reason.
+it. A body read as it arrives and stopped at `Limits::stream_bytes` has the kind
+`StreamBytes` instead. A failed body, or one the host truncated short of the bound, has no reason.
 JSON media is `application/json` or any type whose subtype ends in `+json`, the
 same rule request bodies use. The named JSON reads retain
 their separate execution-diagnostic/cancellation/evidence/status/decode priority and preserve
 the decode result. Metadata cutoff/conversion failure alone must not be passed as
 `TransportResult::error_detail`, which reports transport failure.
+
+A failure has the code `TransportFailure`. With no response and `UploadState::NotStarted` it
+has the code `NotSent`: nothing of the request left the host, as when no connection could be
+made. No earlier request of a chain was sent either, since a request derived by
+`follow_redirect` keeps `TransportFailure`. Report `NotStarted` only where no attempt sent
+anything, which a host that resends by itself must know of each attempt.
 
 Complete decoded JSON can succeed with Unknown/HostProcessed fidelity and
 Unspecified delivery. A combined invalid Content-Type is not heuristically split.

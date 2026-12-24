@@ -226,7 +226,7 @@ fn correcting_definition_preserves_credential_checks_and_scoped_success() {
 }
 
 #[test]
-fn operation_references_are_visible_but_never_silently_prepared() {
+fn operation_references_are_ignored_and_reported() {
     for version in ["2.0", "3.0.4", "3.1.2", "3.2.1"] {
         let key = if version == "2.0" {
             "swagger"
@@ -257,28 +257,17 @@ fn operation_references_are_visible_but_never_silently_prepared() {
                 let op = doc.operation(path, Method::Get).unwrap();
                 let authored = op.value().get("$ref").unwrap();
                 let _ = op.inspect();
-                for error in [
-                    op.parameters().unwrap_err(),
-                    op.describe().unwrap_err(),
-                    op.request().prepare().unwrap_err().clone(),
-                ] {
-                    assert_eq!(
-                        error.reason(),
-                        Some(&DiagnosticReason::UnsupportedReferencePosition)
-                    );
-                    assert_eq!(error.code(), Code::InvalidDeclaration);
-                    assert_eq!(
-                        error.location().unwrap().pointer,
-                        format!("/paths/~1{}/get/$ref", &path[1..])
-                    );
-                    let trace = authored.source_trace();
-                    let location = error.location().unwrap();
-                    assert_eq!(
-                        &source[location.start..location.end],
-                        trace.authored.unwrap().raw()
-                    );
-                }
+                assert!(authored.as_str().is_some());
+                assert!(op.parameters().unwrap().is_empty());
+                let described = op.describe().unwrap();
+                assert!(described.ignored_reference);
+                assert_eq!(described.responses.len(), usize::from(path == "/sibling"));
+                let request = op.request().prepare().unwrap();
+                assert!(request.ignored_reference(), "{version} {path}");
             }
+            let healthy = doc.operation("/healthy", Method::Get).unwrap();
+            assert!(!healthy.describe().unwrap().ignored_reference);
+            assert!(!healthy.request().prepare().unwrap().ignored_reference());
             assert_eq!(
                 doc.operation_id("healthy").unwrap_err().code(),
                 Code::IncompleteDiscovery
@@ -299,19 +288,14 @@ fn operation_references_are_visible_but_never_silently_prepared() {
 }
 
 #[test]
-fn additional_operation_reference_uses_the_same_guard() {
+fn an_additional_operation_ignores_a_reference_too() {
     let source = r#"{"openapi":"3.2.1","paths":{"/items":{"additionalOperations":{"COPY":{"$ref":"./copy.yaml"}}}}}"#;
     let doc =
         Document::parse(source, Some("https://example.test/spec"), Limits::default()).unwrap();
     let op = doc
         .operation("/items", Method::from_token("COPY").unwrap())
         .unwrap();
-    let error = op.request().prepare().unwrap_err();
-    assert_location(
-        &error,
-        DiagnosticReason::UnsupportedReferencePosition,
-        "/paths/~1items/additionalOperations/COPY/$ref",
-        source,
-        "\"./copy.yaml\"",
-    );
+    assert!(op.describe().unwrap().ignored_reference);
+    let request = op.request().prepare().unwrap();
+    assert_eq!(request.method().as_str(), "COPY");
 }
