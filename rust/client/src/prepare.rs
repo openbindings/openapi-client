@@ -2702,6 +2702,9 @@ impl Operation {
         let alternative = election.as_ref().ok().and_then(Option::as_ref);
         let mut shared = FieldIndex::new();
         let mut keys = Vec::new();
+        // API key fields that a literal pair of the Paths key supplies. The description publishes
+        // that value, so it satisfies the scheme but is no applied credential.
+        let mut published = HashSet::new();
         let elected = |n: &str| alternative.as_ref().is_some_and(|a| a.get(n).is_some());
         let mut record = |location, name: &str, scheme: &str, origins, carrier| {
             shared.insert(field_identity(location, name), keys.len());
@@ -2846,14 +2849,8 @@ impl Operation {
                 if p.fixed_empty && !bool_field(&p.node, "allowEmptyValue", false)? {
                     return Err(p.node.error(Code::UnsupportedValue));
                 }
-                if let Some(name) = key_name {
-                    record(
-                        p.location,
-                        &p.name,
-                        name,
-                        vec![key_origin.into()],
-                        Carrier::Query { pairs: Vec::new() },
-                    );
+                if key_name.is_some() {
+                    published.insert(field_identity(p.location, &p.name));
                 }
                 continue;
             }
@@ -3104,19 +3101,6 @@ impl Operation {
                     }
                 },
             )?;
-            for (n, v) in if shared.is_empty() {
-                &[][..]
-            } else {
-                &prefix[..]
-            } {
-                if let Some(name) = decode_query(n)
-                    && compiled.fixed_names.contains(&name)
-                    && let Some(&index) = shared.get(&(ParameterLocation::Query, name))
-                    && let Carrier::Query { pairs } = &mut keys[index].carrier
-                {
-                    pairs.push((n.clone(), v.clone()));
-                }
-            }
             bare = no_equal;
             prefix.append(&mut query);
             query = prefix;
@@ -3241,6 +3225,7 @@ impl Operation {
             input,
             SecurityFields {
                 shared: &shared,
+                published: &published,
                 fixed_query_names: &compiled.fixed_names,
                 headers: &mut headers,
                 query: &mut query,
@@ -4614,6 +4599,7 @@ fn granted<'a>(
 }
 struct SecurityFields<'a> {
     shared: &'a FieldIndex,
+    published: &'a HashSet<FieldIdentity>,
     fixed_query_names: &'a HashSet<String>,
     headers: &'a mut Vec<Header>,
     query: &'a mut Vec<(String, String)>,
@@ -4655,6 +4641,7 @@ fn apply_security(
 ) -> Result<Vec<AppliedCredential>, Diagnostic> {
     let SecurityFields {
         shared,
+        published,
         fixed_query_names,
         headers,
         query,
@@ -4738,7 +4725,8 @@ fn apply_security(
         group.4.push(scheme_name);
     }
     for (scheme, location, name, mechanism, aliases) in groups {
-        if mechanism == "key" && shared.contains_key(&field_identity(location, &name)) {
+        let field = field_identity(location, &name);
+        if mechanism == "key" && (shared.contains_key(&field) || published.contains(&field)) {
             continue;
         }
         let (scheme_name, credential, origins) =
@@ -4859,8 +4847,9 @@ impl PreparedRequest {
         &self.headers
     }
     /// Names of the security schemes whose credentials this request carries, in
-    /// ascending order. Includes API keys supplied by a parameter or a literal
-    /// query pair, and credentials used to supply required parameters.
+    /// ascending order. Includes API keys supplied by a parameter, and credentials
+    /// used to supply required parameters. A literal query pair of the Paths key is
+    /// part of the description, so it satisfies its scheme and is not listed.
     ///
     /// A request derived by [`follow_redirect`](Self::follow_redirect) lists only
     /// the credentials it still carries: header and cookie credentials while it

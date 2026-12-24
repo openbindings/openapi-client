@@ -4,6 +4,12 @@
   changed a name that was escaped already, as OpenAPI expects. A filename with a
   `"` or `\` that is not escaped now refuses with `InvalidMetadata`.
 
+- Do not count an API key that a literal query pair of the Paths key writes as a
+  credential. The description publishes that value. `credential_schemes` no
+  longer lists its scheme, and a redirect that repeats the pair at another origin
+  is no longer refused. A key the caller supplies, also through a template
+  expression in the Paths key, still keeps to its origins.
+
 - End an upload with its call in the native companion. Cancellation, a deadline,
   a dropped call and an early refusal no longer leave the rest of a body over
   128 KiB to the connection, even when the peer has stopped reading. After any
@@ -68,7 +74,8 @@
 
 - Supply a declared API key as a parameter, as a credential for the destination,
   or as a literal query pair. Inspect matching scheme names on the parameter.
-  Preparation uses its declared serialization and records the origin for redirects.
+  Preparation uses its declared serialization and records the origin of a supplied
+  key for redirects.
 - Elect request media according to the supplied body. Finished bytes support
   OpenAPI 3.2 sequential media. An explicit Accept keeps its place.
 - Preserve repeated query and form names in 3.0 and 3.1. Refuse a partial query
