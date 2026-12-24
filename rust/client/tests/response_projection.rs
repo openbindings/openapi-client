@@ -83,6 +83,38 @@ fn unknown_keys_do_not_satisfy_or_disable_declared_response_requirements() {
 }
 
 #[test]
+fn an_empty_responses_object_reads_as_an_absent_one_in_openapi_30_only() {
+    for (version, responses, usable) in [
+        ("3.0.4", json!({}), true),
+        ("3.0.4", json!({"x-note": "none"}), false),
+        ("3.0.4", json!([]), false),
+        ("3.1.2", json!({}), false),
+        ("3.2.0", json!({}), false),
+    ] {
+        let spec = json!({
+            "openapi": version, "info": {"title": "Jobs", "version": "1"},
+            "servers": [{"url": "https://api.example"}],
+            "paths": {"/a": {"get": {"responses": responses}}, "/b": {"get": {}}}
+        });
+        let doc = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let operation = doc.operation("/a", Method::Get).unwrap();
+        let request = operation.request().prepare();
+        assert_eq!(
+            operation.describe().is_ok(),
+            usable,
+            "{version} {responses}"
+        );
+        assert_eq!(request.is_ok(), usable, "{version} {responses}");
+        if let Ok(request) = request {
+            let absent = doc.operation("/b", Method::Get).unwrap();
+            let absent = absent.request().prepare().unwrap();
+            assert_eq!(request.headers(), absent.headers());
+            assert!(request.response_declaration(200).is_none());
+        }
+    }
+}
+
+#[test]
 fn typed_projection_keeps_exact_source_and_uses_explicit_serde_numeric_semantics() {
     let exact = Value::parse("9007199254740993", Limits::default()).unwrap();
     assert_eq!(exact.deserialize::<u64>().unwrap(), 9_007_199_254_740_993);

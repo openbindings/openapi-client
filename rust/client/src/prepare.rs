@@ -1707,7 +1707,10 @@ impl Operation {
                 work.entry(&value)?;
                 result.push((key, declaration));
             }
-            if result.is_empty() {
+            // Tools for OpenAPI 3.0 read an empty object as an absent one, and neither says
+            // anything of the request.
+            let empty = responses.members().is_some_and(|mut m| m.next().is_none());
+            if result.is_empty() && !(empty && edition == Edition::OpenApi30) {
                 return Err(responses.error(Code::InvalidDeclaration));
             }
         }

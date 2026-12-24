@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Read an empty `responses` object in an OpenAPI 3.0 operation as an absent one,
+  as common 3.0 tools do. The operation was refused, though the object says
+  nothing about its request. Later editions still refuse one.
+
 - Send a part's filename as given. Before, a `"` or `\` in it gained a `\`, which
   changed a name that was escaped already, as OpenAPI expects. A filename with a
   `"` or `\` that is not escaped now refuses with `InvalidMetadata`.
