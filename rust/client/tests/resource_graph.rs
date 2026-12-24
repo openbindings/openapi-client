@@ -622,7 +622,7 @@ fn nested_and_positional_encoding_headers_are_32_protocol_positions_only() {
 #[test]
 fn selected_form_header_references_use_uniform_graph_recovery() {
     for version in ["3.0.4", "3.1.2", "3.2.1"] {
-        let source = serde_json::json!({"openapi":version,"servers":[{"url":"https://api.example"}],"paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{"multipart/form-data":{"schema":{"type":"object","properties":{"x":{"type":"string"}}},"encoding":{"x":{"headers":{"X-Optional":{"$ref":"header"},"Content-Type":{"$ref":"inert-missing-header"}}}}}}}}}}});
+        let source = serde_json::json!({"openapi":version,"servers":[{"url":"https://api.example"}],"paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{"multipart/form-data":{"schema":{"type":"object","properties":{"x":{"type":"string"}}},"encoding":{"x":{"headers":{"Content-Transfer-Encoding":{"$ref":"header"},"X-Left-Out":{"$ref":"inert-missing"},"Content-Type":{"$ref":"inert-missing-header"}}}}}}}}}}});
         let old = Document::parse(
             source.to_string(),
             Some("https://docs.example/root"),
@@ -644,12 +644,12 @@ fn selected_form_header_references_use_uniform_graph_recovery() {
             need.source()
                 .location()
                 .pointer
-                .ends_with("/headers/X-Optional/$ref")
+                .ends_with("/headers/Content-Transfer-Encoding/$ref")
         );
         for required in [false, true] {
             let header = format!(r#"{{"required":{required},"schema":{{"type":"string"}}}}"#);
             let mut repair = DocumentBuilder::from_document(&old);
-            let header_id = repair
+            repair
                 .supply(
                     need,
                     input("https://docs.example/header", header.as_bytes()),
@@ -662,24 +662,12 @@ fn selected_form_header_references_use_uniform_graph_recovery() {
                 .request()
                 .form_fields([FormField::value("x", &"value", Limits::default()).unwrap()])
                 .prepare();
-            if required {
-                let error = result.unwrap_err();
-                assert_eq!(
-                    error.reason(),
-                    Some(&DiagnosticReason::Form(FormReason::UnsupportedHeader))
-                );
-                assert_eq!(
-                    error.source_context(),
-                    Some(new.resource(header_id).unwrap().root().source_context())
-                );
-            } else {
-                let request = result.unwrap();
-                assert!(
-                    std::str::from_utf8(request.body().map(AsRef::as_ref).unwrap())
-                        .unwrap()
-                        .contains("\r\n\r\nvalue\r\n")
-                );
-            }
+            let request = result.unwrap();
+            assert!(
+                std::str::from_utf8(request.body().map(AsRef::as_ref).unwrap())
+                    .unwrap()
+                    .contains("\r\n\r\nvalue\r\n")
+            );
         }
         assert_eq!(
             old.operation_id("send")

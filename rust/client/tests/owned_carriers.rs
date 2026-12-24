@@ -1,8 +1,8 @@
 use dynamic_openapi_client::*;
-use dynamic_openapi_client::{diagnostics::*, exact::*, form::*, schema::*, transport::*};
+use dynamic_openapi_client::{exact::*, form::*, schema::*, transport::*};
 
 #[test]
-fn authored_required_headers_still_refuse_for_scalar_and_joined_array_parts() {
+fn a_declared_part_header_is_left_out_also_when_it_is_required() {
     for (schema, payload) in [
         (serde_json::json!({"type":"string"}), "\"ok\""),
         (
@@ -30,24 +30,11 @@ fn authored_required_headers_still_refuse_for_scalar_and_joined_array_parts() {
                 .request()
                 .form_fields([FormField::part("x", Part::value(value.clone()))])
                 .prepare();
-            if required {
-                let error = result.unwrap_err();
-                assert_eq!(error.code(), Code::UnsupportedMedia);
-                assert_eq!(
-                    error.reason(),
-                    Some(&DiagnosticReason::Form(FormReason::UnsupportedHeader))
-                );
-                assert!(
-                    error
-                        .location()
-                        .unwrap()
-                        .pointer
-                        .ends_with("/headers/SECRET-HEADER")
-                );
-                assert!(!format!("{error:?} {error}").contains("SECRET-HEADER"));
-            } else {
-                assert!(result.is_ok());
-            }
+            // RFC 7578 §4.8 tells a receiver to ignore such a header.
+            let request = result.unwrap();
+            let body = std::str::from_utf8(request.body().map(AsRef::as_ref).unwrap()).unwrap();
+            assert!(body.contains("name=\"x\""), "{body}");
+            assert!(!body.contains("SECRET-HEADER"), "{body}");
         }
     }
 }

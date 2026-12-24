@@ -55,8 +55,9 @@ with positional rules. The outer array supplies occurrences of the named field.
 Each inner array supplies positions in one mixed part. For example, `[[1]]`
 can carry one JSON number in one mixed part. `[1]` lacks the inner array.
 Use explicit JSON, plain text or octet-stream media for supplied positions.
-Top-level positional multipart, extra required part headers and another
-nesting level remain unsupported. See the [form tests](tests/forms.rs).
+Top-level positional multipart and another nesting level remain unsupported.
+A form-data part leaves out any other header its Encoding Object declares, as
+RFC 7578 §4.8 says, also when it is required. See the [form tests](tests/forms.rs).
 See [the serialization policies](../../docs/policies.md#cp27).
 
 ```rust
