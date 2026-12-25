@@ -1886,16 +1886,27 @@ impl Graph {
         let uri = resolve_scoped(reference, base).map_err(|e| source.locate(e))?;
         let fragment = decode_fragment(uri.text.split_once('#').map_or("", |(_, f)| f), source)?;
         let normalized = identity_key(&uri.text)?;
-        let own = reference.is_empty() || reference.starts_with('#');
+        let owner = self.owner(source)?;
+        let same = |uri: &str, id: &str| identity_key(uri).is_ok_and(|key| key == id);
+        // A reference by the URI of the document it stands in is to that document (RFC 3986
+        // §4.4), whatever other document gives the same one.
+        let own = (owner.base.as_deref())
+            .filter(|base| {
+                let root = without_fragment(&normalized);
+                uri.private.is_none()
+                    && self.admission.contested.contains_key(root)
+                    && same(base, root)
+            })
+            .map(|base| owner.canonical.as_deref().unwrap_or(base));
         let lookup = |id: &str| -> Result<_, Diagnostic> {
             self.schemas.check_identity(self, uri.private, id)?;
             if uri.private.is_none()
                 && let Some(other) = self.admission.contested.get(id)
                 && !self.schemas.identifies(id)
             {
-                // A reference within its own document needs no identity.
-                if own {
-                    return Ok((!id.contains('#')).then_some(local_root));
+                if let Some(own) = own {
+                    let named = !id.contains('#') || same(own, id);
+                    return Ok(named.then_some((owner.id.0, 0)));
                 }
                 let first = self.value((self.admission.aliases[id].0, 0));
                 return Err(self
@@ -1904,7 +1915,7 @@ impl Graph {
             }
             Ok(self.indexed_identity(uri.private, id))
         };
-        let exact = lookup(&normalized)?;
+        let exact = lookup(&normalized)?.filter(|key| own.is_none() || key.0 == owner.id.0);
         // Exact URI matches bypass the lexical fragment lookup. Check their
         // anchor ownership too, including when both declarations share a node.
         if self.defer_duplicate_schema_anchors

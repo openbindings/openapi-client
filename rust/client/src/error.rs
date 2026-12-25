@@ -1029,7 +1029,27 @@ impl fmt::Display for LocatedDisplay<'_> {
         Ok(())
     }
 }
+/// `name` with "…" for the userinfo of each URI in it, which can be a password. A name or a JSON
+/// pointer, where `~1` is a slash, can hold the URI of an OpenAPI 3.2 document.
+fn without_userinfo(name: &str) -> std::borrow::Cow<'_, str> {
+    let mut shown = std::borrow::Cow::Borrowed(name);
+    for (mark, end) in [("://", "/"), (":~1~1", "~1")] {
+        let mut from = 0;
+        while let Some(at) = shown[from..].find(mark) {
+            from += at + mark.len();
+            let rest = &shown[from..];
+            let authority = rest[..rest.find(end).unwrap_or(rest.len())]
+                .split(['?', '#'])
+                .next();
+            if let Some(length) = authority.and_then(|authority| authority.rfind('@')) {
+                shown.to_mut().replace_range(from..from + length, "…");
+            }
+        }
+    }
+    shown
+}
 fn display_name(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+    let name = without_userinfo(name);
     f.write_str("\"")?;
     let mut chars = name.chars();
     for c in chars.by_ref().take(256) {

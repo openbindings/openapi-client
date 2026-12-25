@@ -125,8 +125,9 @@ and are observable as noncanonical when they differ. Empty `$self` resolves agai
 a real retrieval URI; without a base it reports located `MissingResourceBase`.
 API Server URLs use the declaring source's retrieval context independently.
 When `$self` gives two documents one URI, or gives one the address another came from,
-both are admitted. A reference by that URI reports `IdentityCollision`; references by
-another address and references within a document resolve.
+both are admitted. A reference by that URI from another document reports
+`IdentityCollision`; references by another address resolve, and so does a document's
+reference to itself, by a fragment or by its own URI (RFC 3986 §4.4).
 Anonymous sources resolve local fragments. When an anonymous source has no
 description base, its modern Schema Objects use a private base to resolve
 relative identifiers and references within that source. Relative OpenAPI

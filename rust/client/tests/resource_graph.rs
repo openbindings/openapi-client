@@ -1059,15 +1059,17 @@ fn a_document_root_is_read_as_the_object_a_reference_expects() {
     assert!(document.operation("/items", Method::Get).is_err());
 }
 
-/// Two documents can give one `$self`. Only a reference by that URI is refused, with both
-/// documents named. Each stays usable by the address it came from, and by its own references.
+/// Two documents can give one `$self`. Only a reference by that URI from another document is
+/// refused, with both documents named. Each stays usable by the address it came from, and by its
+/// own references: one by the URI of its own document has one answer (RFC 3986 §4.4).
 #[test]
 fn a_self_uri_two_documents_give_stops_only_references_by_it() {
     let me = "https://docs.example/auth.json";
     let part = |title: &str| {
         let more = serde_json::json!({"components":{"parameters":{
             "p":{"name":title,"in":"query"},"own":{"$ref":"#/components/parameters/p"},
-            "by-uri":{"$ref":"auth.json#/components/parameters/p"}}}});
+            "by-uri":{"$ref":"auth.json#/components/parameters/p"},
+            "by-full-uri":{"$ref":format!("{me}#/components/parameters/p")}}}});
         named(me, serde_json::json!({}), more)
     };
     let get = |reference: &str| serde_json::json!({"get":{"parameters":[{"$ref":reference}]}});
@@ -1075,7 +1077,8 @@ fn a_self_uri_two_documents_give_stops_only_references_by_it() {
         "/one":get("one.json#/components/parameters/own"),
         "/two":get("two.json#/components/parameters/p"),
         "/both":get("auth.json#/components/parameters/p"),
-        "/inside":get("one.json#/components/parameters/by-uri"),
+        "/inside-one":get("one.json#/components/parameters/by-uri"),
+        "/inside-two":get("two.json#/components/parameters/by-full-uri"),
         "/none":{"get":{}}});
     let entry = serde_json::json!({"openapi":"3.2.1","info":{"title":"Entry","version":"1"},
         "servers":[{"url":"https://api.example"}],"paths":paths});
@@ -1102,22 +1105,29 @@ fn a_self_uri_two_documents_give_stops_only_references_by_it() {
         let document = builder.build(id).unwrap();
         let described = |path: &str| {
             let operation = document.operation(path, Method::Get).unwrap();
-            operation.describe().map(|d| d.parameters.len())
+            let described = operation.describe()?;
+            let names = described.parameters.iter().map(|p| p.name().to_owned());
+            Ok::<Vec<_>, Diagnostic>(names.collect())
         };
-        assert_eq!(described("/none").unwrap(), 0);
+        let none: [&str; 0] = [];
+        assert_eq!(described("/none").unwrap(), none);
         // A call that uses neither document is prepared as if they were not there.
         let request = document.operation("/none", Method::Get).unwrap().request();
         assert_eq!(
             request.prepare().unwrap().target(),
             "https://api.example/none"
         );
-        assert_eq!(described("/one").unwrap(), 1);
-        assert_eq!(described("/two").unwrap(), 1);
-        for path in ["/both", "/inside"] {
-            let error = described(path).unwrap_err();
-            assert_eq!(error.code(), Code::IdentityCollision, "{path}: {error}");
-            assert!(error.resource_need().is_none(), "{path}");
+        for (path, name) in [
+            ("/one", "one"),
+            ("/two", "two"),
+            ("/inside-one", "one"),
+            ("/inside-two", "two"),
+        ] {
+            assert_eq!(described(path).unwrap(), [name], "{path}");
         }
+        let error = described("/both").unwrap_err();
+        assert_eq!(error.code(), Code::IdentityCollision, "{error}");
+        assert!(error.resource_need().is_none());
     }
 }
 
@@ -1148,5 +1158,66 @@ fn a_self_uri_and_an_address_can_be_the_same() {
         }
         let error = builder.add(input(me, b"{}")).unwrap_err();
         assert_eq!(error.code(), Code::IdentityCollision);
+    }
+}
+
+/// Userinfo can be a password (RFC 3986 §3.2.1). Neither what is said of an error nor of the
+/// value that carries it shows the one of a `$self`, also where a name or a pointer holds that URI.
+#[test]
+fn no_error_shows_the_userinfo_of_a_self_uri() {
+    let me = "https://user:hidden-word@docs.example/auth.json";
+    let missing = format!("{me}#/components/parameters/missing");
+    let scheme = format!("{me}#/components/securitySchemes/missing");
+    let requirement = serde_json::json!({(scheme.as_str()):[]});
+    let get = |reference: &str| serde_json::json!({"get":{"parameters":[{"$ref":reference}]}});
+    let paths = serde_json::json!({
+        "/missing":get(&missing),
+        "/other":get("other.json#/components/parameters/p"),
+        "/shared":get("https://user:hidden-word@docs.example/part.json#/components/parameters/p"),
+        "/login":{"get":{"security":[requirement]}}});
+    // A place whose pointer holds the URI, and which is no object of the expected kind.
+    let more = serde_json::json!({"components":{"parameters":{
+        (me):{"$ref":"#/components/schemas/s"}},"schemas":{"s":{"$ref":scheme}}}});
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let entry = builder
+        .add(input("https://docs.example/entry", &named(me, paths, more)))
+        .unwrap();
+    let part = "https://user:hidden-word@docs.example/part.json";
+    for name in ["one", "two"] {
+        let bytes = named(
+            part,
+            serde_json::json!({}),
+            serde_json::json!({"tags":[{"name":name}]}),
+        );
+        builder
+            .add(input(&format!("https://docs.example/{name}"), &bytes))
+            .unwrap();
+    }
+    let document = builder.build(entry).unwrap();
+    let mut errors = Vec::new();
+    for path in ["/missing", "/other", "/shared"] {
+        let operation = document.operation(path, Method::Get).unwrap();
+        errors.push(operation.describe().unwrap_err());
+    }
+    let login = document.operation("/login", Method::Get).unwrap();
+    errors.push(login.request().security(0).prepare().unwrap_err());
+    let site = document
+        .entry_resource()
+        .protocol_at(
+            &format!("/components/parameters/{}", me.replace('/', "~1")),
+            ReferenceKind::Parameter,
+        )
+        .unwrap();
+    errors.push(document.resolve_protocol(&site).unwrap_err());
+    for error in errors {
+        let said = format!(
+            "{error} {error:?} {error:#?} {}",
+            error.display_with_location()
+        );
+        let more = format!("{:?} {:?}", error.reason(), error.resource_need());
+        assert!(
+            !format!("{said} {more}").contains("hidden-word"),
+            "{said} {more}"
+        );
     }
 }

@@ -35,6 +35,14 @@ sends form data as an ordered list whose names may repeat. Each part takes the
 as JSON or refused, and a style that would split, rename or drop a value refuses. An entry
 without a part says nothing. `form_fields(..)` is always an object, which has no positions.
 
+Named fields are therefore sent whatever schema the body has. OpenAPI 3.2 §4.14.5.2 says that
+a `prefixEncoding` or `itemEncoding` entry without a corresponding item is ignored. For
+`itemSchema`, and for a `schema` that is an array, it says nothing about named fields, and this
+is the client's reading: a schema chooses between object and array only when a body is read, and
+the client does not check values against schemas. What `itemSchema` says of a member `a` applies
+to an item `a` of `form_items(..)` and not to a field `a` of `form_fields(..)`, so the same value
+can be sent under another media type. Use `form_items(..)` for types by position.
+
 An unnamed part carries `Content-Type`, a settled `Content-Transfer-Encoding`, and the
 headers its Encoding Object declares and `Part::header(name, value)` gives a value, written
 as a header parameter is. A required one without a value refuses. It has no file name.

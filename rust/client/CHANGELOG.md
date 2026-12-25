@@ -7,8 +7,9 @@
   without saying so. `Document::layout_roots_left()` gives the number that a layout can add.
 
 - Admit two OpenAPI 3.2 documents with the same `$self`, or one whose `$self` is the address of
-  another. Only a reference by that URI is refused (`IdentityCollision`). The second document was
-  refused, and with it every operation. Two documents from one address are still refused.
+  another. Only a reference by that URI from another document is refused (`IdentityCollision`). The
+  second document was refused, and with it every operation. Two documents from one address are
+  still refused.
 
 - Read the root of an OpenAPI 3.2 document as the object a reference to the whole document
   expects, such as a Path Item, also through a `$self` with a fragment. It was refused as the
@@ -16,7 +17,8 @@
 
 - Accept userinfo in an OpenAPI 3.2 `$self`. A reference by that URI finds the document. One that
   no known document has is still refused, without asking for a resource. Such a document was
-  refused as a whole.
+  refused as a whole. `Diagnostic::display_with_location` shows no userinfo of a URI in a name or
+  pointer.
 
 - Send OpenAPI 3.2 multipart content by position. `RequestBuilder::multipart` takes the
   unnamed parts of a `multipart/*` body other than form data, and `form_items` a form-data
@@ -43,7 +45,11 @@
 
 - Read named fields as an object whatever schema a `multipart/form-data` body has. `itemSchema`,
   `prefixEncoding` and `itemEncoding` refused them unless the schema described an object. OAS 3.2
-  §4.14.5.2 has entries without a corresponding item ignored, and named fields have no items.
+  §4.14.5.2 has `prefixEncoding` and `itemEncoding` entries without a corresponding item ignored.
+  That `itemSchema` and an array `schema` say nothing of named fields is this client's reading:
+  the schema chooses between object and array only when a body is read, and the client does not
+  check values against schemas. A media type that only a position declares applies in
+  `form_items`.
 
 - Read Swagger 2.0 declarations that say nothing about the request, or that only part of it
   depends on, without refusing the operation:
