@@ -43,6 +43,17 @@
   value of a header its Encoding Object declares, and `FormReason::UndeclaredHeader` refuses
   another. `DiagnosticContext::Part` names the position of a refusal.
 
+- Refuse an OpenAPI 3.2 unnamed part, and an item of an array given to a named field, whose schemas
+  have no type in common (`FormReason::TypeIntersection`), also where the Encoding Object declares
+  the media type and in nested content. The same holds for a schema with an unknown type name, such
+  as `strng`, or another malformed `type` (`InvalidDeclaration`). A named field is refused so
+  already. Such an item, and nested `multipart/mixed` content, was sent. A field with a style is not
+  concerned.
+
+- Refuse an OpenAPI 3.0 or 3.1 form value without a declared media type whose schemas have no type in
+  common also when one of them has a `contentEncoding` or, in 3.0, `format: byte`. It was sent as
+  `application/octet-stream`.
+
 - Let a part or a URL-encoded field hold any nested form or multipart content that its media
   type and Encoding Object describe, one level deep. `Part::multipart`, `Part::form_fields`
   and `Part::form_items` give inner parts metadata of their own, with

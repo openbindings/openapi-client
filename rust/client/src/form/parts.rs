@@ -210,6 +210,7 @@ impl<'s> Positions<'s> {
         if part.filename.is_some() {
             return Err(shape(source));
         }
+        composition::types_in_common(work.graph, &selection, &mut work.facts, source)?;
         let transfer = transfer_header(entry.as_ref(), true, work)?;
         // `style`, `explode` and `allowReserved` say nothing of an unnamed part (§4.15.1.2).
         let rules = Rules {

@@ -405,3 +405,55 @@ fn a_style_does_not_read_the_types() {
         send(edition, place, &json!({}), &schema, &json!("a")).expect_err(&at);
     }
 }
+
+/// The declared types are read at every place of OpenAPI 3.2, also where the Encoding Object
+/// names the media type.
+#[test]
+fn a_declared_media_type_does_not_replace_a_type() {
+    let declared = json!({"contentType":"text/plain"});
+    for place in PLACES {
+        for combiner in COMBINERS {
+            let none = json!({"type":"string",combiner:[{"type":"null"},{"type":"integer"}]});
+            let unknown = json!({combiner:[{"type":"string"},{"type":"strng"}]});
+            for (schema, code) in [
+                (none, Code::UnsupportedSchema),
+                (unknown, Code::InvalidDeclaration),
+                (json!({"type":"strng"}), Code::InvalidDeclaration),
+            ] {
+                let at = format!("{place:?} {schema}");
+                let error = send("3.2.1", place, &declared, &schema, &json!("a")).expect_err(&at);
+                assert_eq!(error.code(), code, "{at}");
+            }
+        }
+    }
+}
+
+/// A coding does not replace the types either, and neither does an entry `false`.
+#[test]
+fn a_content_coding_does_not_replace_a_type() {
+    let default = json!({});
+    let declared = json!({"contentType":"text/plain"});
+    every(|edition, place, combiner| {
+        let coded = if edition.starts_with("3.0") {
+            json!({"type":"string","format":"byte"})
+        } else {
+            json!({"type":"string","contentEncoding":"base64"})
+        };
+        send(edition, place, &default, &coded, &json!("YQ==")).unwrap();
+        let mut cases = vec![json!({"type":"integer",combiner:[coded,{"type":"boolean"}]})];
+        if !edition.starts_with("3.0") {
+            cases.push(json!({"type":"null",combiner:[coded,false]}));
+            cases.push(json!({"type":"null",combiner:[{"type":"string"},false]}));
+        }
+        // OpenAPI 3.2 reads the types under a declared media type too.
+        let encodings = [&default, &declared];
+        let read = if edition.starts_with("3.2") { 2 } else { 1 };
+        for schema in cases {
+            for encoding in &encodings[..read] {
+                let at = format!("{edition} {place:?} {encoding} {schema}");
+                let error = send(edition, place, encoding, &schema, &json!("YQ==")).expect_err(&at);
+                assert_eq!(error.code(), Code::UnsupportedSchema, "{at}");
+            }
+        }
+    });
+}

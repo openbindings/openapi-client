@@ -161,21 +161,27 @@ pub(crate) fn property(
     if crate::form::style(encoding, Edition::OpenApi32, false)?.is_some() {
         return Ok(selection);
     }
-    if let Err(error) =
-        crate::form_description::fact(graph, &selection, FactQuery::Types, facts, source)
-    {
-        return Err(
-            if let Some(DiagnosticReason::Schema(
-                SchemaReason::ConflictingFacts | SchemaReason::ProhibitingSchema,
-            )) = error.reason()
-            {
-                error.reasoned(DiagnosticReason::Form(FormReason::TypeIntersection))
-            } else {
-                error
-            },
-        );
-    }
+    types_in_common(graph, &selection, facts, source)?;
     Ok(selection)
+}
+/// Refuse a value whose schemas leave it no type, whatever media type is declared for it.
+pub(super) fn types_in_common(
+    graph: &Graph,
+    selection: &SchemaSelection,
+    facts: &mut FactWork<'_>,
+    source: &Value,
+) -> Result<(), Diagnostic> {
+    use crate::schema::SchemaReason;
+    let types = crate::form_description::fact(graph, selection, FactQuery::Types, facts, source);
+    match types {
+        Ok(_) => Ok(()),
+        Err(error) => Err(match error.reason() {
+            Some(DiagnosticReason::Schema(
+                SchemaReason::ConflictingFacts | SchemaReason::ProhibitingSchema,
+            )) => error.reasoned(DiagnosticReason::Form(FormReason::TypeIntersection)),
+            _ => error,
+        }),
+    }
 }
 
 fn composed_property(

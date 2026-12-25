@@ -1461,6 +1461,12 @@ fn plan_item<'a>(
             return Ok(());
         }
     }
+    if edition32
+        && rules.styled.is_none()
+        && let Some(selection) = rules.selection
+    {
+        composition::types_in_common(work.graph, selection, &mut work.facts, rules.source)?;
+    }
     let first = out.len();
     plan_one(name, part, payload, rules, out, work)?;
     if edition32 && rules.styled.is_some() && (out.len() != first + 1 || out[first].name != name) {
@@ -1992,6 +1998,13 @@ fn choose_part_media(
         v.as_str()
             .ok_or_else(|| v.error(Code::InvalidDeclaration))?
     } else if coded {
+        // The coding decides the default, but not for a value that the types leave none.
+        if edition != Edition::OpenApi32
+            && let Some(selection) = selection
+        {
+            let types = crate::schema_facts::FactQuery::Types;
+            crate::form_description::fact(work.graph, selection, types, &mut work.facts, source)?;
+        }
         "application/octet-stream"
     } else if let Some(selection) = selection {
         let types =
