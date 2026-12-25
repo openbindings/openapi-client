@@ -319,6 +319,11 @@ pub enum DiagnosticContext {
         /// Zero-based repeated value index, when applicable.
         item: Option<usize>,
     },
+    /// Unnamed part of a body given as a list of parts.
+    Part {
+        /// Zero-based position in the list.
+        index: usize,
+    },
     /// Caller parameter vector entry, independent of its exact value's source owner.
     Parameter {
         /// Index in the caller parameter vector.
@@ -372,6 +377,7 @@ impl fmt::Debug for DiagnosticContext {
                 .field("index", index)
                 .field("item", item)
                 .finish_non_exhaustive(),
+            Self::Part { index } => f.debug_struct("Part").field("index", index).finish(),
             Self::Credential { .. } => f.write_str("Credential { .. }"),
             Self::PreparedRequest => f.write_str("PreparedRequest"),
             Self::CallerInput => f.write_str("CallerInput"),
@@ -1005,6 +1011,7 @@ impl fmt::Display for LocatedDisplay<'_> {
                     write!(f, "; item {item}")?;
                 }
             }
+            Some(DiagnosticContext::Part { index }) => write!(f, "; part {index}")?,
             Some(DiagnosticContext::Parameter { name, .. }) => {
                 f.write_str("; parameter ")?;
                 display_name(f, name)?;

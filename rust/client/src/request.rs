@@ -557,6 +557,52 @@ impl RequestBuilder {
         }
         self
     }
+    /// Supply an OpenAPI 3.2 form-data body as a list, one part per field, in order. Names may
+    /// repeat, and each part takes the Encoding Object and schemas at its position.
+    pub fn form_items<'a>(
+        mut self,
+        fields: impl IntoIterator<Item = crate::form::FormField<'a>>,
+    ) -> Self {
+        if let Some(event) = self.body_slot() {
+            self.body = self
+                .collected_fields(fields, true, true)
+                .map(|fields| (Body::List(crate::form::PartList::Items(fields)), event));
+        }
+        self
+    }
+    /// Supply an OpenAPI 3.2 body of unnamed parts, for a `multipart/*` type other than
+    /// `multipart/form-data`. Each part takes the Encoding Object and schemas at its position.
+    pub fn multipart<'a>(mut self, parts: impl IntoIterator<Item = crate::form::Part<'a>>) -> Self {
+        let Some(event) = self.body_slot() else {
+            return self;
+        };
+        let mut parts = parts.into_iter();
+        let mut admitted = Vec::new();
+        let mut budget = crate::form::Admission::default();
+        while self.guard() {
+            let Some(part) = parts.next() else {
+                self.body = Some((Body::List(crate::form::PartList::Parts(admitted)), event));
+                break;
+            };
+            let (limits, cancel) = (self.limits().clone(), self.cancellation.clone());
+            let part = part.admit(
+                admitted.len(),
+                &mut budget,
+                &limits,
+                &cancel,
+                &mut |value| {
+                    if self.failure.is_none() {
+                        self.exact(value, false);
+                    }
+                },
+            );
+            match part {
+                Ok(part) => admitted.push(part),
+                Err(error) => self.latch(error),
+            }
+        }
+        self
+    }
     /// Supply the named fields of an OpenAPI 3.2 whole-query parameter.
     pub fn querystring_fields<'a>(
         mut self,
@@ -576,6 +622,14 @@ impl RequestBuilder {
         fields: impl IntoIterator<Item = crate::form::FormField<'a>>,
         account: bool,
     ) -> Option<Vec<crate::form::ReadyField<'static>>> {
+        self.collected_fields(fields, account, false)
+    }
+    fn collected_fields<'a>(
+        &mut self,
+        fields: impl IntoIterator<Item = crate::form::FormField<'a>>,
+        account: bool,
+        repeats: bool,
+    ) -> Option<Vec<crate::form::ReadyField<'static>>> {
         if !self.guard() {
             return None;
         }
@@ -590,7 +644,7 @@ impl RequestBuilder {
             let Some(field) = fields.next() else { break };
             let result = (|| {
                 budget.field_name(&field.name, self.limits())?;
-                if !names.insert(field.name.to_string()) {
+                if !repeats && !names.insert(field.name.to_string()) {
                     return Err(Diagnostic::new(Code::InvalidSelection).reasoned(
                         DiagnosticReason::Form(crate::form::FormReason::DuplicateField),
                     ));

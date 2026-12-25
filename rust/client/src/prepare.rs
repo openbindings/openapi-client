@@ -65,6 +65,8 @@ pub(crate) enum Body {
     Serialized(Arc<[u8]>),
     /// Reusable admitted logical fields, encoded by the selected operation.
     Form(Vec<crate::form::ReadyField<'static>>),
+    /// Unnamed parts, or form data as an ordered list.
+    List(crate::form::PartList<'static>),
 }
 // One internal body view is authoritative for owned and borrowed routes.
 #[derive(Clone, Copy)]
@@ -74,6 +76,7 @@ pub(crate) enum AdmittedBody<'a> {
     Raw(&'a Arc<[u8]>),
     Serialized(&'a Arc<[u8]>),
     Form(&'a [crate::form::ReadyField<'a>]),
+    List(&'a crate::form::PartList<'a>),
 }
 impl<'a> From<&'a Body> for AdmittedBody<'a> {
     fn from(body: &'a Body) -> Self {
@@ -83,6 +86,7 @@ impl<'a> From<&'a Body> for AdmittedBody<'a> {
             Body::Raw(v) => Self::Raw(v),
             Body::Serialized(v) => Self::Serialized(v),
             Body::Form(v) => Self::Form(v),
+            Body::List(v) => Self::List(v),
         }
     }
 }
@@ -2413,21 +2417,7 @@ impl Operation {
                     return Err(authored.error(Code::InvalidDeclaration));
                 }
                 self.resolve_media(&authored, work)?;
-                let charset_supported = parsed
-                    .parameter("charset")
-                    .is_none_or(|charset| charset == "utf-8");
-                let codec = if !charset_supported {
-                    None
-                } else if parsed.is_json() {
-                    Some(crate::style::ContentCodec::Json)
-                } else if text || parsed.essence == "text/plain"
-                    // The adapter supplies a serialized RFC 9264 field value.
-                    || (edition == Edition::OpenApi32 && location == ParameterLocation::Header && parsed.essence == "application/linkset")
-                {
-                    Some(crate::style::ContentCodec::Text)
-                } else {
-                    None
-                };
+                let codec = content_codec(&parsed, text, edition, location);
                 (
                     false,
                     crate::style::Style::Simple,
@@ -2808,6 +2798,9 @@ impl Operation {
         admit_input(input, &self.store.limits)?;
         if let AdmittedBody::Form(fields) = body {
             crate::form::admit_ready(fields, &self.store.limits, cancellation)?;
+        }
+        if let AdmittedBody::List(list) = body {
+            list.admit(&self.store.limits, cancellation)?;
         }
         let root = self.store.json.root();
         let desc = self.inspect();
@@ -3893,6 +3886,116 @@ fn walk_parameter(
     }
 }
 
+/// How a parameter's or header's `content` writes a value under its media type, if this
+/// client can. `text` admits a range that is read as text/plain.
+fn content_codec(
+    media: &MediaType,
+    text: bool,
+    edition: Edition,
+    location: ParameterLocation,
+) -> Option<crate::style::ContentCodec> {
+    if media
+        .parameter("charset")
+        .is_some_and(|charset| charset != "utf-8")
+    {
+        None
+    } else if media.is_json() {
+        Some(crate::style::ContentCodec::Json)
+    } else if text || media.essence == "text/plain"
+        // The adapter supplies a serialized RFC 9264 field value.
+        || (edition == Edition::OpenApi32 && location == ParameterLocation::Header && media.essence == "application/linkset")
+    {
+        Some(crate::style::ContentCodec::Text)
+    } else {
+        None
+    }
+}
+
+/// The value of a header that an unnamed multipart part declares, written as a header
+/// parameter with the same `schema` or `content` is (OpenAPI 3.2 §4.21). `None` for an
+/// undefined value, which leaves the header out.
+pub(crate) fn part_header(
+    graph: &crate::graph::Graph,
+    name: &str,
+    header: &Value,
+    value: &Value,
+    limits: &Limits,
+    cancel: &crate::Cancellation,
+) -> Result<Option<String>, Diagnostic> {
+    let mut work = DescriptorWork::with_cancellation(limits, cancel);
+    let resolved = work.resolve(graph, header, ReferenceKind::Header)?;
+    let node = resolved.target.clone();
+    let invalid = |node: &Value| node.error(Code::InvalidDeclaration);
+    let content = match (node.get("schema"), node.get("content")) {
+        (Some(_), Some(_)) => return Err(invalid(&node)),
+        (None, None) => {
+            return Err(node
+                .error(Code::UnsupportedParameter)
+                .reasoned(DiagnosticReason::MissingParameterValueDescription));
+        }
+        (Some(_), None) => {
+            if (work.optional(&node, "style")?).is_some_and(|style| style != "simple") {
+                return Err(invalid(&node));
+            }
+            None
+        }
+        (None, Some(content)) => {
+            let mut entries = content.members().ok_or_else(|| invalid(&content))?;
+            let (Some((media, authored)), None) = (entries.next(), entries.next()) else {
+                return Err(invalid(&content));
+            };
+            let media = parse_media(media, true).map_err(|_| invalid(&authored))?;
+            if authored.get("$ref").is_some() {
+                work.resolve(graph, &authored, ReferenceKind::MediaType)?;
+            }
+            // As for a parameter, these two ranges are read as text/plain.
+            let text = matches!(media.essence.as_str(), "*/*" | "text/*")
+                && media.parameters().next().is_none();
+            let location = ParameterLocation::Header;
+            let codec = content_codec(&media, text, Edition::OpenApi32, location);
+            Some(codec.ok_or_else(|| {
+                node.error(Code::UnsupportedParameter)
+                    .reasoned(DiagnosticReason::UnsupportedStyleCombination)
+            })?)
+        }
+    };
+    let parameter = Parameter {
+        api_keys: Vec::new(),
+        form_keys: Default::default(),
+        array_formats: crate::array_format::NONE,
+        explode: content.is_none() && bool_field(&node, "explode", false)?,
+        resolved,
+        node,
+        name: name.to_owned(),
+        location: ParameterLocation::Header,
+        required: false,
+        style: crate::style::Style::Simple,
+        reserved: false,
+        only_objects: false,
+        unsupported: None,
+        content,
+        fixed: false,
+        fixed_empty: false,
+        query_form: None,
+        collection: None,
+        schema_context: None,
+    };
+    if content.is_none() && crate::array_format::undefined(value, parameter.config()) {
+        return Ok(None);
+    }
+    let text = serialize_style(value, None, &parameter, limits, cancel, &mut 0)?.value;
+    // RFC 5322 §2.2 writes a field in US-ASCII, and its reader drops space at either end.
+    let blank = |b: &u8| matches!(b, b' ' | b'\t');
+    let bytes = text.as_bytes();
+    if bytes.first().is_some_and(blank)
+        || bytes.last().is_some_and(blank)
+        || !bytes.iter().all(|b| b.is_ascii_graphic() || blank(b))
+    {
+        return Err(value.error(Code::InvalidHeader));
+    }
+    Ok(Some(text))
+}
+
 fn serialize_style(
     value: &Value,
     format: Option<crate::ArrayFormat>,
@@ -4510,9 +4613,18 @@ fn prepare_body(
     }
     let json = matches!(body, AdmittedBody::Json(_));
     let raw = matches!(body, AdmittedBody::Raw(_) | AdmittedBody::Serialized(_));
-    // An itemSchema describes the items of a sequential media type alone.
-    let sequence =
-        |key: &MediaType| edition == Edition::OpenApi32 && !raw && excluded_sequence(&key.essence);
+    let list = match body {
+        AdmittedBody::List(list) => Some(list),
+        _ => None,
+    };
+    // An itemSchema describes the items of a sequential media type alone. A list of parts
+    // is that of multipart content.
+    let sequence = |key: &MediaType| {
+        edition == Edition::OpenApi32
+            && !raw
+            && !list.is_some_and(|list| list.fits(&key.essence))
+            && excluded_sequence(&key.essence)
+    };
     let (selected, representation) = if let Some(selected) = &input.selection.media {
         let key = parse_media(selected, false).map_err(|e| source.error(e.code))?;
         let mut best = None;
@@ -4556,6 +4668,7 @@ fn prepare_body(
                 && match body {
                     AdmittedBody::Raw(_) | AdmittedBody::Serialized(_) => true,
                     AdmittedBody::Json(_) => key.is_json(),
+                    AdmittedBody::List(list) => list.fits(&key.essence),
                     _ => matches!(
                         key.essence.as_str(),
                         "multipart/form-data" | "application/x-www-form-urlencoded"
@@ -4613,8 +4726,19 @@ fn prepare_body(
         )?;
         return Ok((Some(bytes), "form", Some(media)));
     }
+    if let Some(list) = list {
+        let representation = representation.ok_or_else(|| source.error(Code::UnsupportedMedia))?;
+        let (bytes, media) = crate::form::encode_list(
+            list,
+            representation,
+            &selected,
+            edition,
+            &mut crate::form::Work::new(&operation.store.graph, limits, cancellation),
+        )?;
+        return Ok((Some(bytes), "form", Some(media)));
+    }
     let (bytes, kind) = match body {
-        AdmittedBody::Absent | AdmittedBody::Form(_) => unreachable!(),
+        AdmittedBody::Absent | AdmittedBody::Form(_) | AdmittedBody::List(_) => unreachable!(),
         AdmittedBody::Json(v) => {
             if v.raw().len() > limits.body_bytes {
                 return Err(v.locate(Diagnostic::limited(
@@ -5064,6 +5188,7 @@ impl std::fmt::Debug for Body {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Absent => f.write_str("Body::Absent"),
+            Self::List(_) => f.write_str("Body::List([redacted])"),
             Self::Json(v) => f.debug_tuple("Body::Json").field(&v.raw().len()).finish(),
             Self::Raw(b) => f.debug_tuple("Body::Raw").field(&b.len()).finish(),
             Self::Serialized(b) => f.debug_tuple("Body::Serialized").field(&b.len()).finish(),

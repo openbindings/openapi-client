@@ -53,7 +53,8 @@ fn a_field_for_items_changes_nothing_where_the_body_has_none() {
         send("application/x-www-form-urlencoded", items.clone()).unwrap(),
         "x=ok"
     );
-    // A form-data body can also be an array with one item per part.
+    // Named fields are an object, whatever schema a form-data body given as a list has. OAS
+    // §4.14.5.2 ignores an Encoding Object without a corresponding item, and an object has none.
     for declared in [
         items.clone(),
         json!({"prefixEncoding":[{"contentType":"application/json"}]}),
@@ -68,6 +69,9 @@ fn a_field_for_items_changes_nothing_where_the_body_has_none() {
             json!({"type":"object"}),
             json!({"properties":{"x":{"type":"string"}}}),
             json!({"allOf":[{"type":"object"},{}]}),
+            json!({"type":"array"}),
+            json!({"type":["array","object"]}),
+            json!({}),
         ] {
             let body = with(object).unwrap();
             assert!(
@@ -75,16 +79,10 @@ fn a_field_for_items_changes_nothing_where_the_body_has_none() {
                 "{body}"
             );
         }
-        for other in [
-            json!({"type":"array"}),
-            json!({"type":["array","object"]}),
-            json!({}),
-        ] {
-            assert_eq!(with(other), Err(Code::UnsupportedMedia));
-        }
-        assert_eq!(
-            send("multipart/form-data", declared.clone()),
-            Err(Code::UnsupportedMedia)
+        let body = send("multipart/form-data", declared.clone()).unwrap();
+        assert!(
+            body.contains("Content-Type: text/plain\r\n\r\nok\r\n"),
+            "{body}"
         );
     }
     let both = json!({"encoding":{},"itemEncoding":{}});

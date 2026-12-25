@@ -1594,6 +1594,73 @@ fn named_nested_url_forms_repeat_with_outer_items_and_use_one_shared_budget() {
     assert_eq!(limit_kind(&encode(3).unwrap_err()), LimitKind::FormParts);
 }
 
+/// The body of a form with one nested `multipart/mixed` part that holds `text` under `media`.
+fn nested_text(media: &str, text: &str) -> Result<String, Code> {
+    let doc = document(
+        "3.2.1",
+        "multipart/form-data",
+        json!({"file":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}),
+        json!({"file":{"contentType":"multipart/mixed","itemEncoding":{"contentType":media}}}),
+        Limits::default(),
+    );
+    let file = FormField::value("file", &json!([[text]]), Limits::default()).unwrap();
+    let request = doc.operation_id("send").unwrap().request();
+    let request = request.form_fields([file.named_properties()]).prepare();
+    let request = request.map_err(|error| error.code())?;
+    Ok(String::from_utf8(request.body().unwrap().to_vec()).unwrap())
+}
+/// Every byte of that body where the inner part is labelled `media`.
+fn nested_text_bytes(media: &str, text: &str) -> String {
+    format!(
+        "--openapi-boundary-0000000000000000\r\n\
+         Content-Disposition: form-data; name=\"file\"\r\n\
+         Content-Type: multipart/mixed; boundary=openapi-inner-0000000000000000\r\n\r\n\
+         --openapi-inner-0000000000000000\r\n\
+         Content-Type: {media}\r\n\r\n\
+         {text}\r\n\
+         --openapi-inner-0000000000000000--\r\n\r\n\
+         --openapi-boundary-0000000000000000--\r\n"
+    )
+}
+
+#[test]
+fn nested_text_that_its_label_already_describes_keeps_that_label() {
+    for (media, text) in [
+        ("text/plain", "cafe"),
+        ("text/plain; charset=utf-8", "cafe"),
+        ("text/plain; charset=utf-8", "caf\u{e9}"),
+        ("text/plain; charset=UTF-8", "caf\u{e9}"),
+    ] {
+        assert_eq!(
+            nested_text(media, text).unwrap(),
+            nested_text_bytes(media, text),
+            "{media} {text}"
+        );
+    }
+    // Another charset that the description names is neither replaced nor written.
+    for media in [
+        "text/plain; charset=us-ascii",
+        "text/plain; charset=iso-8859-1",
+    ] {
+        for text in ["cafe", "caf\u{e9}"] {
+            assert_eq!(
+                nested_text(media, text),
+                Err(Code::UnsupportedMedia),
+                "{media} {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_text_outside_us_ascii_names_its_charset() {
+    // RFC 2046 §4.1.2 reads text/plain without a charset as US-ASCII.
+    assert_eq!(
+        nested_text("text/plain", "caf\u{e9}").unwrap(),
+        nested_text_bytes("text/plain; charset=utf-8", "caf\u{e9}")
+    );
+}
+
 #[test]
 fn mixed_positions_charge_the_enclosing_parts_and_boundary_limits() {
     let prepare = |form_parts, boundary_attempts, text: &str| {
