@@ -157,6 +157,10 @@ pub(crate) fn property(
         }
     }
     let selection = SchemaSelection(properties);
+    // A style writes the value whatever its declared types are, as it does without a schema.
+    if crate::form::style(encoding, Edition::OpenApi32, false)?.is_some() {
+        return Ok(selection);
+    }
     if let Err(error) =
         crate::form_description::fact(graph, &selection, FactQuery::Types, facts, source)
     {

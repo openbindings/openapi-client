@@ -127,6 +127,9 @@ pub(crate) fn read_branches(
     Ok(Reading::Nodes(nodes))
 }
 
+/// What a query found, and the declarations that say it.
+pub(crate) type LocalFacts = (Option<FactValue>, Vec<NodeKey>);
+
 /// Merge just the local facts: the reading already accounted for references and applicators.
 pub(crate) fn local(
     graph: &Graph,
@@ -134,7 +137,7 @@ pub(crate) fn local(
     query: FactQuery<'_>,
     work: &mut FactWork<'_>,
     source: &Value,
-) -> Result<(Option<FactValue>, Vec<NodeKey>), Diagnostic> {
+) -> Result<LocalFacts, Diagnostic> {
     let mut result = Accumulator::default();
     for &node in nodes {
         let value = graph.value(node);
@@ -151,6 +154,35 @@ pub(crate) fn local(
         }
     }
     crate::form_description::fact_result(graph, result.finish(), source)
+}
+
+/// The local facts of one reading, or why no value can satisfy it: it holds `false`, or its
+/// types have none in common. Any other error ends the query.
+pub(crate) fn possible(
+    graph: &Graph,
+    nodes: &[NodeKey],
+    query: FactQuery<'_>,
+    work: &mut FactWork<'_>,
+    source: &Value,
+) -> Result<Result<LocalFacts, Diagnostic>, Diagnostic> {
+    let impossible = |error: &Diagnostic| match error.reason() {
+        Some(DiagnosticReason::Schema(SchemaReason::ProhibitingSchema)) => true,
+        Some(DiagnosticReason::Schema(SchemaReason::ConflictingFacts)) => query == FactQuery::Types,
+        _ => false,
+    };
+    let refusal = match local(graph, nodes, query, work, source) {
+        Err(error) if impossible(&error) => error,
+        result => return result.map(Ok),
+    };
+    // It was read only up to there, and a malformed declaration after that still refuses.
+    for node in nodes {
+        if let Err(error) = local(graph, std::slice::from_ref(node), query, work, source)
+            && !impossible(&error)
+        {
+            return Err(error);
+        }
+    }
+    Ok(Err(refusal))
 }
 
 /// Visit each possible reading without retaining the Cartesian product.

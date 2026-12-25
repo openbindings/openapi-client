@@ -158,12 +158,22 @@ pub(crate) fn fact(
             }
         )
     {
-        use schema_facts::composition::{each, local};
+        use schema_facts::composition::{each, possible};
         let mut combined = None;
         let mut provenance = Vec::new();
         let mut open_types = false;
+        let mut read = false;
+        let mut refusal = None;
         each(graph, selection, work, |nodes, work| {
-            let (value, sites) = local(graph, nodes, query, work, source)?;
+            // The answer is what the readings that a value can satisfy say together.
+            let (value, sites) = match possible(graph, nodes, query, work, source)? {
+                Ok(facts) => facts,
+                Err(error) => {
+                    refusal.get_or_insert(error);
+                    return Ok(());
+                }
+            };
+            read = true;
             work.charge(sites.len(), source)?;
             provenance.extend(sites);
             match (&mut combined, value) {
@@ -185,7 +195,10 @@ pub(crate) fn fact(
             }
             Ok(())
         })?;
-        return Ok((if open_types { None } else { combined }, provenance));
+        return match refusal {
+            Some(error) if !read => Err(error),
+            _ => Ok((if open_types { None } else { combined }, provenance)),
+        };
     }
     fact_result(graph, result, source)
 }

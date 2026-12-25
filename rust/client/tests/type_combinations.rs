@@ -1,0 +1,407 @@
+//! The types that `anyOf` and `oneOf` leave a form value: every combination of their entries
+//! that some value satisfies counts, and only a schema without one is refused.
+use dynamic_openapi_client::{Diagnostic, Document, Limits, diagnostics::*, exact::Value, form::*};
+use serde_json::{Value as Json, json};
+
+const EDITIONS: [&str; 3] = ["3.0.4", "3.1.2", "3.2.1"];
+const COMBINERS: [&str; 2] = ["anyOf", "oneOf"];
+
+fn exact(value: &Json) -> Value {
+    Value::from_serializable(value, Limits::default()).unwrap()
+}
+/// Where the schema stands in the description.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// A field of a body of this media type.
+    Named(&'static str),
+    /// A field of such a body, whose own schema this is.
+    Body(&'static str),
+    /// Each item of such a field.
+    Items(&'static str),
+    /// A field of a whole query. This place and those below are of OpenAPI 3.2.
+    Query,
+    /// An unnamed part.
+    Position,
+    /// An unnamed part of content nested in a part.
+    Nested,
+}
+const PLACES: [Place; 7] = [
+    Place::Named("multipart/form-data"),
+    Place::Named("application/x-www-form-urlencoded"),
+    Place::Items("multipart/form-data"),
+    Place::Items("application/x-www-form-urlencoded"),
+    Place::Query,
+    Place::Position,
+    Place::Nested,
+];
+impl Place {
+    fn of(self, edition: &str) -> bool {
+        edition.starts_with("3.2") || matches!(self, Self::Named(_) | Self::Items(_))
+    }
+}
+/// The request target, Content-Type and body of `value` under `schema`.
+fn within(
+    limits: Limits,
+    edition: &str,
+    place: Place,
+    encoding: &Json,
+    schema: &Json,
+    value: &Json,
+) -> Result<(String, String, String), Diagnostic> {
+    let object = |schema: &Json| json!({"schema":{"type":"object","properties":{"v":schema}},"encoding":{"v":encoding}});
+    let mut operation = json!({"operationId":"send"});
+    let mut content = |media: &str, declared: Json| {
+        operation["requestBody"] = json!({"content":{media:declared}});
+    };
+    match place {
+        Place::Named(media) => content(media, object(schema)),
+        Place::Body(media) => content(media, json!({"schema":schema})),
+        Place::Items(media) => content(media, object(&json!({"type":"array","items":schema}))),
+        Place::Position => content(
+            "multipart/mixed",
+            json!({"itemSchema":schema,"itemEncoding":encoding}),
+        ),
+        Place::Nested => content(
+            "multipart/mixed",
+            json!({"itemSchema":{"type":"array","items":schema},
+                "itemEncoding":{"contentType":"multipart/mixed","itemEncoding":encoding}}),
+        ),
+        Place::Query => {
+            operation["parameters"] = json!([{"name":"q","in":"querystring","content":{
+                "application/x-www-form-urlencoded":object(schema)}}]);
+        }
+    }
+    let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+        "components":{"schemas":{"Choice":{"anyOf":[{"type":"string"},{"type":"integer"}]}}},
+        "paths":{"/":{"post":operation}}});
+    let document = Document::parse(spec.to_string(), None, limits).unwrap();
+    let request = document.operation_id("send").unwrap().request();
+    let field = |value: &Json| FormField::exact("v", exact(value)).named_properties();
+    let request = match place {
+        Place::Named(_) | Place::Body(_) => request.form_fields([field(value)]),
+        Place::Items(_) => request.form_fields([field(&json!([value]))]),
+        Place::Query => request.querystring_fields("q", [field(value)]),
+        Place::Position => request.multipart([Part::value(exact(value))]),
+        Place::Nested => request.multipart([Part::value(exact(&json!([value])))]),
+    }
+    .prepare()?;
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let mut headers = request.headers().iter();
+    let media = headers.find(|h| h.name().eq_ignore_ascii_case("content-type"));
+    Ok((
+        request.target().to_owned(),
+        media.map_or_else(String::new, |h| text(h.value())),
+        request.body().map_or_else(String::new, |b| text(b)),
+    ))
+}
+fn send(
+    edition: &str,
+    place: Place,
+    encoding: &Json,
+    schema: &Json,
+    value: &Json,
+) -> Result<(String, String, String), Diagnostic> {
+    within(Limits::default(), edition, place, encoding, schema, value)
+}
+/// Two types that a string is not: `null` where the edition has that type.
+fn others(edition: &str) -> [Json; 2] {
+    if edition.starts_with("3.0") {
+        [
+            json!({"type":"integer","nullable":true}),
+            json!({"type":"boolean"}),
+        ]
+    } else {
+        [json!({"type":"null"}), json!({"type":["integer","null"]})]
+    }
+}
+fn every(mut visit: impl FnMut(&'static str, Place, &'static str)) {
+    for edition in EDITIONS {
+        for place in PLACES.into_iter().filter(|place| place.of(edition)) {
+            for combiner in COMBINERS {
+                visit(edition, place, combiner);
+            }
+        }
+    }
+}
+
+/// Each schema admits exactly the types of the plain one beside it, so the request is the same.
+#[test]
+fn a_combination_that_no_value_satisfies_takes_nothing_from_the_others() {
+    let declared = json!({"contentType":"text/plain"});
+    let mut compared = 0;
+    every(|edition, place, combiner| {
+        let [none, other] = others(edition);
+        let string = json!({"type":"string"});
+        let uuid = json!({"type":"string","format":"uuid"});
+        let mut cases = vec![
+            // The nullable form with the type also stated outside, in either order.
+            (json!({"type":"string",combiner:[uuid,none]}), &string),
+            (json!({"type":"string",combiner:[none,uuid]}), &string),
+            (json!({"type":"string",combiner:[none,uuid,other]}), &string),
+            // The outer type stands in another entry of `allOf`.
+            (json!({"allOf":[string,{combiner:[uuid,none]}]}), &string),
+            // Nested, with an empty combination at each level.
+            (
+                json!({"type":"string",combiner:[{"anyOf":[none,uuid]},other]}),
+                &string,
+            ),
+            (
+                json!({"type":"string",combiner:[other,{"oneOf":[none,{"anyOf":[none,uuid]}]}]}),
+                &string,
+            ),
+            // Two keywords leave one of four combinations.
+            (json!({"anyOf":[string,none],"oneOf":[other,uuid]}), &string),
+            // An entry that names no type admits every one.
+            (
+                json!({"type":"string",combiner:[none,{"description":"any"}]}),
+                &string,
+            ),
+        ];
+        if !edition.starts_with("3.0") {
+            cases.push((
+                json!({"type":"string","$ref":"#/components/schemas/Choice"}),
+                &string,
+            ));
+            cases.push((json!({combiner:[string,false]}), &string));
+            cases.push((
+                json!({"type":["string","null"],combiner:[uuid,none]}),
+                &string,
+            ));
+        }
+        for (schema, plain) in &cases {
+            for encoding in [&json!({}), &declared] {
+                let at = format!("{edition} {place:?} {encoding} {schema}");
+                let value = json!("a b");
+                let expected = send(edition, place, encoding, plain, &value);
+                let sent = send(edition, place, encoding, schema, &value);
+                assert_eq!(
+                    sent.unwrap_or_else(|e| panic!("{at}: {}", e.display_with_location())),
+                    expected.unwrap(),
+                    "{at}"
+                );
+                compared += 1;
+            }
+        }
+    });
+    assert_eq!(compared, 2 * 2 * (4 * 8 + 4 * 11 + 7 * 11));
+}
+
+/// The same where a field is declared by a pattern or by `additionalProperties`, or twice.
+#[test]
+fn the_rule_holds_wherever_a_field_is_declared() {
+    let string = json!({"type":"string"});
+    for combiner in COMBINERS {
+        let nullable = json!({"type":"string",combiner:[string,{"type":"null"}]});
+        let either = json!({combiner:[string,{"type":"integer"}]});
+        for declared in [
+            json!({"patternProperties":{"^v$":nullable}}),
+            json!({"additionalProperties":nullable}),
+            json!({"allOf":[{"properties":{"v":string}},{"properties":{"v":either}}]}),
+        ] {
+            for media in ["multipart/form-data", "application/x-www-form-urlencoded"] {
+                let place = Place::Body(media);
+                let plain = json!({"properties":{"v":string}});
+                let expected = send("3.2.1", place, &json!({}), &plain, &json!("a")).unwrap();
+                let sent = send("3.2.1", place, &json!({}), &declared, &json!("a"));
+                let at = format!("{media} {declared}");
+                assert_eq!(
+                    sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+                    expected,
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+/// `oneOf` says what types its entries admit together, not which entry a value takes.
+#[test]
+fn entries_of_one_of_may_overlap() {
+    every(|edition, place, combiner| {
+        let [_, other] = others(edition);
+        for (schema, plain, value) in [
+            (
+                json!({"type":"number",combiner:[{"type":"integer"},{"type":"number"},{"type":"string"}]}),
+                json!({"type":"number"}),
+                json!(5),
+            ),
+            (
+                json!({"type":"integer",combiner:[{"type":"string"},{"type":"number"},{"type":"integer"}]}),
+                json!({"type":"integer"}),
+                json!(5),
+            ),
+            (
+                json!({"type":"string",combiner:[{"type":"string","maxLength":9},{"type":"string","minLength":1},other]}),
+                json!({"type":"string"}),
+                json!("a"),
+            ),
+        ] {
+            let at = format!("{edition} {place:?} {schema}");
+            let expected = send(edition, place, &json!({}), &plain, &value).unwrap();
+            let sent = send(edition, place, &json!({}), &schema, &value);
+            assert_eq!(
+                sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+                expected,
+                "{at}"
+            );
+        }
+    });
+}
+
+/// The items and the coding of the combinations that are left still apply.
+#[test]
+fn a_nullable_array_or_coded_string_keeps_what_it_declares() {
+    for combiner in COMBINERS {
+        for edition in ["3.1.2", "3.2.1"] {
+            let place = Place::Named("multipart/form-data");
+            let none = json!({"type":"null"});
+            let array = json!({"type":"array","items":{"type":"integer"}});
+            let coded = json!({"type":"string","contentEncoding":"base64"});
+            for (schema, plain, value) in [
+                (
+                    json!({"type":"array",combiner:[array,none]}),
+                    &array,
+                    json!([1, 2]),
+                ),
+                (
+                    json!({"type":"string",combiner:[coded,none]}),
+                    &coded,
+                    json!("YQ=="),
+                ),
+                (json!({combiner:[coded,false]}), &coded, json!("YQ==")),
+            ] {
+                let expected = send(edition, place, &json!({}), plain, &value).unwrap();
+                let sent = send(edition, place, &json!({}), &schema, &value);
+                let at = format!("{edition} {schema}");
+                assert_eq!(
+                    sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+                    expected,
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_schema_whose_every_combination_is_empty_is_refused() {
+    every(|edition, place, combiner| {
+        let [none, other] = others(edition);
+        let mut cases = vec![
+            json!({"type":"string",combiner:[none,other]}),
+            json!({"type":"string",combiner:[none]}),
+            json!({"type":"string",combiner:[other,{"anyOf":[none,{"oneOf":[other,none]}]}]}),
+            json!({"anyOf":[{"type":"string"},{"type":"boolean"}],"oneOf":[{"type":"object"},{"type":"number"}]}),
+        ];
+        if !edition.starts_with("3.0") {
+            cases.push(json!({combiner:[false,false]}));
+            cases.push(json!({"type":"string",combiner:[none,false]}));
+        }
+        for schema in cases {
+            let at = format!("{edition} {place:?} {schema}");
+            let error = send(edition, place, &json!({}), &schema, &json!("a")).expect_err(&at);
+            assert_eq!(error.code(), Code::UnsupportedSchema, "{at}");
+            if edition.starts_with("3.2") && matches!(place, Place::Named(_) | Place::Query) {
+                let expected = DiagnosticReason::Form(FormReason::TypeIntersection);
+                assert_eq!(error.reason(), Some(&expected), "{at}");
+            }
+        }
+    });
+}
+
+/// A combination is not passed over before all it holds was found well formed.
+#[test]
+fn a_malformed_type_refuses_also_in_an_empty_combination() {
+    every(|edition, place, combiner| {
+        let [none, _] = others(edition);
+        let mut broken = none.clone();
+        broken["allOf"] = json!([{"type":"strng"}]);
+        for entries in [
+            json!([{"type":"string"}, broken]),
+            json!([broken, {"type":"string"}]),
+        ] {
+            let schema = json!({"type":"string",combiner:entries});
+            let at = format!("{edition} {place:?} {schema}");
+            let error = send(edition, place, &json!({}), &schema, &json!("a")).expect_err(&at);
+            assert_eq!(error.code(), Code::InvalidDeclaration, "{at}");
+        }
+    });
+}
+
+/// The work of every combination counts, also of those that are passed over.
+#[test]
+fn passed_over_combinations_spend_the_work_limit() {
+    let place = Place::Named("multipart/form-data");
+    let choices = |count: usize| {
+        let choice = json!({"anyOf":[{"type":"integer"},{"type":"boolean"}]});
+        json!({"type":"string","allOf":vec![choice; count]})
+    };
+    let refused = |edition, count, limits| {
+        within(
+            limits,
+            edition,
+            place,
+            &json!({}),
+            &choices(count),
+            &json!("a"),
+        )
+        .unwrap_err()
+    };
+    for edition in EDITIONS {
+        let ends = |count, schema_fact_work| {
+            let limits = Limits {
+                schema_fact_work,
+                ..Limits::default()
+            };
+            refused(edition, count, limits).code() != Code::Limit
+        };
+        // The least allowance that reads all of the 2 to the power of `count` combinations.
+        let needed = |count| {
+            let (mut low, mut high) = (0, Limits::default().schema_fact_work);
+            assert!(ends(count, high));
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                *(if ends(count, middle) {
+                    &mut high
+                } else {
+                    &mut low
+                }) = middle;
+            }
+            high
+        };
+        for count in [2, 4, 6] {
+            assert!(needed(count) > (1 << count) * count, "{edition} {count}");
+        }
+        // Far more combinations than could ever be read.
+        let error = refused(edition, 40, Limits::default());
+        assert_eq!(error.code(), Code::Limit, "{edition}");
+    }
+}
+
+/// A style writes the value and needs no media type, so nothing reads the declared types.
+#[test]
+fn a_style_does_not_read_the_types() {
+    let schema = json!({"allOf":[{"type":"string"},{"type":"integer"}]});
+    let style = json!({"style":"form"});
+    let form = Place::Named("application/x-www-form-urlencoded");
+    let parts = Place::Named("multipart/form-data");
+    for (edition, place) in [
+        ("3.1.2", form),
+        ("3.1.2", parts),
+        ("3.2.1", form),
+        ("3.2.1", parts),
+        ("3.2.1", Place::Query),
+    ] {
+        let string = json!({"type":"string"});
+        let expected = send(edition, place, &style, &string, &json!("a")).unwrap();
+        let sent = send(edition, place, &style, &schema, &json!("a"));
+        let at = format!("{edition} {place:?}");
+        assert_eq!(
+            sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+            expected,
+            "{at}"
+        );
+        // Without the style they decide the media type.
+        send(edition, place, &json!({}), &schema, &json!("a")).expect_err(&at);
+    }
+}

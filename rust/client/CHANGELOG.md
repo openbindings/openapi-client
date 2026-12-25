@@ -47,6 +47,16 @@
   US-ASCII. It was refused. Text with another character is still refused, as is a part whose
   `Content-Transfer-Encoding` hides what it holds.
 
+- Send a form value whose `anyOf` or `oneOf` has an entry of another type than the schema around it,
+  such as `{"type":"string","anyOf":[{"type":"string","format":"uuid"},{"type":"null"}]}`. It was
+  refused in OpenAPI 3.0, 3.1 and 3.2 as soon as one combination of entries had no type in common,
+  or held `false`. The types are now those of all the other combinations, and only a schema without
+  any is refused.
+
+- Send an OpenAPI 3.2 field with a `style`, `explode` or `allowReserved` in its Encoding Object
+  whatever types its schemas declare. A style writes the value without reading them, in 3.1 too. It
+  was refused when they had no type in common.
+
 - Read named fields as an object whatever schema a `multipart/form-data` body has. `itemSchema`,
   `prefixEncoding` and `itemEncoding` refused them unless the schema described an object. OAS 3.2
   §4.14.5.2 has `prefixEncoding` and `itemEncoding` entries without a corresponding item ignored.
