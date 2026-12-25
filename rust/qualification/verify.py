@@ -51,6 +51,7 @@ for inventory in ['cases', 'additions']:
                               root / 'qualification/fixtures' / (inventory + '.json')])
 run('dynamic-example', ['cargo', 'run', '--locked', '-p', 'dynamic-openapi-client',
                         '--example', 'dynamic'])
+run('package-licenses', [sys.executable, root / 'qualification/packages.py'])
 run('package', ['cargo', 'package', '--locked', '--no-verify', '-p', 'dynamic-openapi-client'])
 archive = target / 'package/dynamic-openapi-client-0.0.0.crate'
 with tempfile.TemporaryDirectory(prefix='openapi-consumer-', dir=output) as temporary:

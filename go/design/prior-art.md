@@ -11,9 +11,9 @@ Sources and conventions:
 
 - Go standard library citations are to the local Go 1.25.12 toolchain source,
   written as `$GOROOT/src/...:line` where
-  `GOROOT=/Users/matt/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.25.12.darwin-arm64`.
+  `GOROOT=$GOMODCACHE/golang.org/toolchain@v0.0.1-go1.25.12.darwin-arm64`.
   Go 1.26 and 1.27 facts come from the release notes (links at the end).
-- Module cache citations are to `/Users/matt/go/pkg/mod/...` (kin-openapi
+- Module cache citations are to `$GOMODCACHE/...` (kin-openapi
   v0.149.0, grpc v1.83.2, jhump/protoreflect v1.18.0, modelcontextprotocol/go-sdk
   v1.6.1).
 - Code snippets below are short illustrations of each library's API shape,
@@ -223,7 +223,7 @@ for v, err := range it.All() { ... }
 - Libraries shipping it: stripe-go, go-github `ListIter`, gax-go
   `iterator.RangeAdapter` / `All()`, the MCP Go SDK
   (`ClientSession.Tools(ctx, ...) iter.Seq2[*Tool, error]`,
-  `/Users/matt/go/pkg/mod/github.com/modelcontextprotocol/go-sdk@v1.6.1/mcp/client.go:1114`),
+  `$GOMODCACHE/github.com/modelcontextprotocol/go-sdk@v1.6.1/mcp/client.go:1114`),
   and ogen SSE.
 
 **Verdict.**
@@ -278,7 +278,7 @@ json.Unmarshal(b, &v, json.RejectUnknownMembers(true)) // variadic Options
     `//nolint:containedctx` comment
     (https://github.com/go-openapi/runtime/blob/master/client_operation.go).
   - kin-openapi's `Loader` still carries a `Context` field
-    (`/Users/matt/go/pkg/mod/github.com/getkin/kin-openapi@v0.149.0/openapi3/loader.go:58`).
+    (`$GOMODCACHE/github.com/getkin/kin-openapi@v0.149.0/openapi3/loader.go:58`).
 
 **Verdict.**
 

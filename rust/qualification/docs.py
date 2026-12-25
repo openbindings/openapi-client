@@ -28,6 +28,14 @@ def excerpt(match):
             "<!-- endinclude -->")
 
 
+def local(document, target):
+    """The file a link names, or None. Pages in a crate name files outside it by their address on GitHub."""
+    path = re.sub(r"^https://github\.com/openbindings/openapi-client/(blob|tree)/main/", "/", target).split("#", 1)[0]
+    if not path or ":" in path:
+        return None
+    return (root / path[1:] if path.startswith("/") else document.parent / path).resolve()
+
+
 count = 0
 for name in ["rust/README.md", "rust/client/README.md"]:
     path = root / name
@@ -64,7 +72,8 @@ for row in rows:
     assert evidence, f"No test or case linked: {columns[0]}"
     jobs = set()
     for target in evidence:
-        path = (root / "rust/client" / target.split("#", 1)[0]).resolve()
+        path = local(root / "rust/client/CAPABILITIES.md", target)
+        assert path, f"Not a file here: {target}"
         assert path.is_relative_to(root), target
         assert path.is_file(), f"Missing evidence: {target}"
         directories = set(path.relative_to(root).parts[:-1])
@@ -82,7 +91,6 @@ references = [root / "README.md", root / "rust/README.md", root / "docs/policies
                   "FORMS.md", "HOSTS.md", "SERIALIZATION.md", "CAPABILITIES.md")]]
 for document in references:
     for target in re.findall(r"\]\(([^)]+)\)", document.read_text()):
-        if ":" in target or target.startswith("#"):
-            continue
-        assert (document.parent / target.split("#", 1)[0]).exists(), (document, target)
+        path = local(document, target)
+        assert path is None or path.exists(), (document, target)
 print("Checked local documentation links")

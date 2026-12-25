@@ -3,7 +3,7 @@
 Load an OpenAPI description at runtime and call an operation with Rust data.
 The core accepts supplied JSON/YAML descriptions in Swagger 2.0 and OpenAPI
 3.0, 3.1 and 3.2 families. For native HTTP, pair it with
-[`dynamic-openapi-client-reqwest`](../reqwest/README.md) and Tokio.
+[`dynamic-openapi-client-reqwest`](https://github.com/openbindings/openapi-client/blob/main/rust/reqwest/README.md) and Tokio.
 Both packages are unpublished; use Cargo path dependencies to `rust/client`
 and `rust/reqwest` in your checkout. Typed models use Serde derives.
 
@@ -90,7 +90,7 @@ declaring both, makes the operation return `Code::InvalidDeclaration`.
 
 ## 3. Build and send natively
 
-[`send`](../reqwest/examples/send.rs) selects `document.operation_id("create")?`
+[`send`](https://github.com/openbindings/openapi-client/blob/main/rust/reqwest/examples/send.rs) selects `document.operation_id("create")?`
 and creates a native `Client::new()?`. Inside its two-call loop:
 
 <!-- include: rust/reqwest/examples/send.rs#send -->
@@ -138,14 +138,14 @@ caller's credential: `credential_schemes()` omits it, and a redirect that repeat
 can be followed to any origin.
 
 Configure shared credentials, a default server or base URL, deadlines, TLS roots, a
-default User-Agent and an explicit proxy in the [native companion](../reqwest/README.md). A prepared
+default User-Agent and an explicit proxy in the [native companion](https://github.com/openbindings/openapi-client/blob/main/rust/reqwest/README.md). A prepared
 request's `credential_schemes()` names the schemes whose credentials it carries.
 For named forms and finite uploads, use [forms](FORMS.md). Custom transports use
 the [host reference](HOSTS.md).
 
 ## 4. Read the outcome
 
-[`read_response`](../reqwest/examples/read_response.rs) keeps the outcome and prints
+[`read_response`](https://github.com/openbindings/openapi-client/blob/main/rust/reqwest/examples/read_response.rs) keeps the outcome and prints
 status, retained headers/body and upload evidence before reading JSON.
 For a successful received response:
 
@@ -188,7 +188,7 @@ See [host evidence and body admission](HOSTS.md) and [Serde projection](EXACT.md
 
 ## Follow a redirect
 
-Neither the client nor its hosts follow redirects on their own. [`redirect`](../reqwest/examples/redirect.rs)
+Neither the client nor its hosts follow redirects on their own. [`redirect`](https://github.com/openbindings/openapi-client/blob/main/rust/reqwest/examples/redirect.rs)
 prepares a call and, for each redirect outcome, derives the next request and sends it as a new call:
 
 <!-- include: rust/reqwest/examples/redirect.rs#follow-redirect -->
@@ -213,7 +213,7 @@ credentials on the same origin, removes them and every sensitive,
 (mark a secret header parameter with `sensitive_parameter`), refuses https to http and stops past `Limits::redirects`
 (default 20). The derived request's `credential_schemes()` lists only the
 credentials it still carries. These are client
-policies ([CP25](../../docs/policies.md#cp25-explicit-redirect-step)). The loop
+policies ([CP25](https://github.com/openbindings/openapi-client/blob/main/docs/policies.md#cp25-explicit-redirect-step)). The loop
 starts from a `PreparedRequest`, so supply credentials on the builder: the native
 companion applies its configured credentials only in `send`. A browser exposes a
 manual redirect only as an opaque response, which the step refuses with

@@ -61,7 +61,7 @@ Top-level positional multipart and another nesting level remain unsupported.
 fields, unless its schema describes an object, which has no items.
 A form-data part leaves out any other header its Encoding Object declares, as
 RFC 7578 §4.8 says, also when it is required. See the [form tests](tests/forms.rs).
-See [the serialization policies](../../docs/policies.md#cp27).
+See [the serialization policies](https://github.com/openbindings/openapi-client/blob/main/docs/policies.md#cp27).
 
 ```rust
 use dynamic_openapi_client::*;

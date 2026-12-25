@@ -14,6 +14,7 @@ concurrency:
 
 # All jobs and pinned prerequisites below belong to the legacy Go/TypeScript
 # line, not to maintained Rust client authority or release qualification.
+# The jobs keep no cache: that would store programs and packages outside the runner.
 jobs:
   typescript:
     runs-on: ubuntu-latest
@@ -25,6 +26,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: openapi-client
+          persist-credentials: false
       # Legacy TypeScript prerequisites: only the neutral JSON leaves are consumed.
       # This exact source pin qualifies unreleased artifacts without publishing SDK packages.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -32,14 +34,13 @@ jobs:
           repository: openbindings/openbindings-ts
           ref: c53ef707ca1170c705775532fd30a8d7e87e3e5e
           path: openbindings-ts
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.15.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: openapi-client/pnpm-lock.yaml
       - name: Build neutral JSON prerequisites
         run: |
           pnpm --dir ../openbindings-ts install --frozen-lockfile --ignore-scripts
@@ -47,7 +48,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: openapi-client/go/go.mod
-          cache-dependency-path: openapi-client/go/go.sum
+          cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm qualify:release
   go:
@@ -55,10 +56,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          cache: false
       - run: go test -race ./...
         working-directory: go
         env:
@@ -79,9 +82,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go/go.mod
+          cache: false
       - name: Verify native Windows drive and file URI loading
         run: go test ./openapi -run '^TestWindowsPathEntryURIs$' -v
         working-directory: go

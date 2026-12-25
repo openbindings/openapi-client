@@ -184,7 +184,7 @@ policy after serialization may have begun. Its proven-unsent connection recovery
 exception is unchanged. HeaderMap evidence is HostProcessed. The disposable
 Fetch qualification bridge also marks delivered metadata HostProcessed, but its
 historical programmable declaration is not qualified as a Fetch replay promise.
-The optional [Fetch companion](../fetch/README.md) declares Browser/Worker
+The optional [Fetch companion](https://github.com/openbindings/openapi-client/blob/main/rust/fetch/README.md) declares Browser/Worker
 restrictions and requires an explicit replay policy. Its complete host/resource
 qualification and a supported TypeScript API remain open work. No H0 callback
 test establishes those host or product capabilities.
@@ -305,7 +305,7 @@ for another origin refuses with `CredentialOrigin` and a `Credential` context, a
 the redirect response stays the final outcome.
 
 The method, content, credential, cookie, downgrade and chain-limit rules are
-client policy [CP25](../../docs/policies.md#cp25-explicit-redirect-step). An unusable
+client policy [CP25](https://github.com/openbindings/openapi-client/blob/main/docs/policies.md#cp25-explicit-redirect-step). An unusable
 `Location` and an https to http redirect refuse with `InvalidDestination` and
 `RedirectRefusal::Location` or `RedirectRefusal::Downgrade`; a chain past
 `Limits::redirects` (default 20) refuses with a `Limit` of `LimitKind::Redirects`.
