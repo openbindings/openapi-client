@@ -1101,7 +1101,6 @@ fn check_format(
     }
     Ok(())
 }
-/// Plan a field's value or its explicit parts, with the item at which a part refuses.
 /// Form data gives a part no header of its own (RFC 7578 §4.8), and a URL-encoded field has no
 /// place for one. Checked before a value that gives no part is left out.
 fn refuse_headers(content: &ReadyValue<'_>, source: &Value) -> Result<(), Diagnostic> {
@@ -1114,6 +1113,7 @@ fn refuse_headers(content: &ReadyValue<'_>, source: &Value) -> Result<(), Diagno
     }
     Ok(())
 }
+/// Plan a field's value or its explicit parts, with the item at which a part refuses.
 fn plan_content<'a>(
     name: &str,
     content: &ReadyValue<'a>,
