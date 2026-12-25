@@ -12,9 +12,11 @@
 
 - Send a supplied token under an `oauth2` scheme whose sign-in flow cannot be read, in every
   edition: one without `scopes` or a required URL, or of an unknown name. The flow only says how
-  to obtain a token. It refused every operation that names the scheme, `describe()` included.
-  `SecurityScheme::OAuth2` now lists in `unreadable` why each such flow could not be read, and
-  where. Without a token the request is still refused, with `MissingCredential`.
+  to obtain a token. It refused every operation that names the scheme. Without a token the
+  request is still refused, with `MissingCredential`.
+  - `describe()` no longer fails for such a scheme. `SecurityScheme::OAuth2` has the new field
+    `unreadable` with a diagnostic at the place of each such flow.
+  - A pattern `SecurityScheme::OAuth2 { flows }` needs the new field or `..`.
 
 - Fill a required Swagger 2.0 header parameter named `Content-Type` from the media type of the
   content. The request was refused with `MissingInput`. A value beside content stays refused, with

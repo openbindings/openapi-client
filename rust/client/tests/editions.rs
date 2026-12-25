@@ -1323,6 +1323,36 @@ fn device_flow_required_endpoints_and_scope_shape_refuse_with_original_sources()
     }
 }
 
+/// A token held for a login whose flow cannot be read chooses that login no more than a sound one's
+/// would.
+#[test]
+fn a_held_token_of_an_unreadable_flow_chooses_no_alternative() {
+    for version in ["2.0", "3.0.4", "3.1.2", "3.2.1"] {
+        for sound in [false, true] {
+            let mut value = oauth_description_fixture(version, "read", 1);
+            value["security"] = json!([{"auth":["read"]},{"key":[]}]);
+            let schemes = if version == "2.0" {
+                &mut value["securityDefinitions"]
+            } else {
+                &mut value["components"]["securitySchemes"]
+            };
+            schemes["key"] = json!({"type":"apiKey","in":"header","name":"X-Key"});
+            if !sound {
+                let auth = schemes["auth"].as_object_mut().unwrap();
+                auth.remove("scopes");
+                auth.remove("flows");
+            }
+            let doc = document(&value);
+            let op = doc.operation_id("read").unwrap();
+            let mut input = oauth_input();
+            assert!(op.prepare_case(&input).is_ok(), "{version}");
+            input.selection.security = None;
+            let error = op.prepare_case(&input).unwrap_err();
+            assert_eq!(error.code(), Code::AmbiguousSelection, "{version} {sound}");
+        }
+    }
+}
+
 #[test]
 fn every_unreadable_flow_is_named_beside_the_flows_that_can_be_read() {
     let places = |value: &serde_json::Value| {

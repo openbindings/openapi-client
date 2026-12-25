@@ -437,8 +437,8 @@ pub enum SecurityScheme {
     OAuth2 {
         /// Normalized acquisition flows.
         flows: Vec<OAuthFlowDescription>,
-        /// Why each declared flow missing from `flows` could not be read, and where; a supplied
-        /// token needs none of it.
+        /// The place of each declared flow that could not be read and is missing from `flows`; a
+        /// supplied token needs none of them.
         unreadable: Vec<Diagnostic>,
     },
     /// OpenID Connect discovery description; caller supplies bearer token.
