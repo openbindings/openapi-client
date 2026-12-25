@@ -346,3 +346,31 @@ fn passed_over_combinations_spend_the_work_limit() {
         assert_eq!(error.code(), Code::Limit, "{edition}");
     }
 }
+
+/// A style writes the value and needs no media type, so nothing reads the declared types.
+#[test]
+fn a_style_does_not_read_the_types() {
+    let schema = json!({"allOf":[{"type":"string"},{"type":"integer"}]});
+    let style = json!({"style":"form"});
+    let form = Place::Named("application/x-www-form-urlencoded");
+    let parts = Place::Named("multipart/form-data");
+    for (edition, place) in [
+        ("3.1.2", form),
+        ("3.1.2", parts),
+        ("3.2.1", form),
+        ("3.2.1", parts),
+        ("3.2.1", Place::Query),
+    ] {
+        let string = json!({"type":"string"});
+        let expected = send(edition, place, &style, &string, &json!("a")).unwrap();
+        let sent = send(edition, place, &style, &schema, &json!("a"));
+        let at = format!("{edition} {place:?}");
+        assert_eq!(
+            sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+            expected,
+            "{at}"
+        );
+        // Without the style they decide the media type.
+        send(edition, place, &json!({}), &schema, &json!("a")).expect_err(&at);
+    }
+}
