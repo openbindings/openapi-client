@@ -115,7 +115,9 @@ or authorizes credentials for a destination.
 
 For 3.2, `$self` establishes description identity and relative reference base.
 The exact identifier, including a nonempty fragment, aliases the resource root;
-the fragment-free URI supplies the relative base. Retrieval aliases remain usable
+the fragment-free URI supplies the relative base. A `$self` can hold userinfo: a
+reference by that URI finds the document, but such a URI is never requested from a
+host, and none can be a retrieval URI. Retrieval aliases remain usable
 and are observable as noncanonical when they differ. Empty `$self` resolves against
 a real retrieval URI; without a base it reports located `MissingResourceBase`.
 API Server URLs use the declaring source's retrieval context independently.

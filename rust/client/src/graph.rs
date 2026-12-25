@@ -216,7 +216,7 @@ impl ResourceInput {
     }
     /// Supply bytes at an absolute fragment-free retrieval URI, including custom schemes.
     pub fn at(uri: &str, bytes: impl Into<Arc<[u8]>>) -> Result<Self, Diagnostic> {
-        absolute_uri(uri, false)?;
+        retrieval_uri(uri)?;
         Ok(Self {
             retrieval: Some(uri.to_owned()),
             ..Self::anonymous(bytes)
@@ -229,7 +229,7 @@ impl ResourceInput {
         aliases: impl IntoIterator<Item = String>,
     ) -> Result<Self, Diagnostic> {
         for alias in aliases {
-            absolute_uri(&alias, false)?;
+            retrieval_uri(&alias)?;
             self.aliases.push(alias);
         }
         Ok(self)
@@ -1148,13 +1148,23 @@ pub(crate) fn bound(
 fn absolute_uri(uri: &str, fragment: bool) -> Result<fluent_uri::UriRef<&str>, Diagnostic> {
     let parsed =
         fluent_uri::UriRef::parse(uri).map_err(|_| Diagnostic::new(Code::InvalidResourceUri))?;
-    if parsed.scheme().is_none()
-        || (!fragment && parsed.fragment().is_some())
-        || parsed.authority().is_some_and(|a| a.userinfo().is_some())
-    {
+    if parsed.scheme().is_none() || (!fragment && parsed.fragment().is_some()) {
         return Err(Diagnostic::new(Code::InvalidResourceUri));
     }
     Ok(parsed)
+}
+/// An address a host obtained a document from. One with userinfo is never dereferenced, so no
+/// document comes from it.
+fn retrieval_uri(uri: &str) -> Result<(), Diagnostic> {
+    absolute_uri(uri, false)?;
+    if has_userinfo(uri) {
+        return Err(Diagnostic::new(Code::InvalidResourceUri));
+    }
+    Ok(())
+}
+fn has_userinfo(uri: &str) -> bool {
+    fluent_uri::UriRef::parse(uri)
+        .is_ok_and(|uri| uri.authority().is_some_and(|a| a.userinfo().is_some()))
 }
 pub(crate) fn without_fragment(uri: &str) -> &str {
     uri.split_once('#').map_or(uri, |(s, _)| s)
@@ -1197,9 +1207,6 @@ pub(crate) fn resolve_scoped(
 ) -> Result<ScopedUri<String>, Diagnostic> {
     let parsed = fluent_uri::UriRef::parse(reference)
         .map_err(|_| Diagnostic::new(Code::InvalidResourceUri))?;
-    if parsed.authority().is_some_and(|a| a.userinfo().is_some()) {
-        return Err(Diagnostic::new(Code::InvalidResourceUri));
-    }
     let base = if parsed.scheme().is_some() {
         ScopedUri::public(reference)
     } else {
@@ -1221,8 +1228,13 @@ pub(crate) fn identity_key(uri: &str) -> Result<String, Diagnostic> {
     bytes[..scheme_end].make_ascii_lowercase();
     if let Some(authority) = parsed.authority() {
         // An absolute URI's authority follows the scheme's colon and `//`.
-        let start = scheme_end + 3;
-        bytes[start..start + authority.as_str().len()].make_ascii_lowercase();
+        // Userinfo is not part of the host, whose case alone is folded.
+        let userinfo = authority
+            .userinfo()
+            .map_or(0, |user| user.as_str().len() + 1);
+        let start = scheme_end + 3 + userinfo;
+        let end = scheme_end + 3 + authority.as_str().len();
+        bytes[start..end].make_ascii_lowercase();
     }
     let mut i = 0;
     while i < bytes.len() {
@@ -1798,6 +1810,11 @@ impl Graph {
             None => exact,
             Some((root_key, _)) => lookup(root_key)?,
         };
+        // A document can be known by a URI with userinfo, which OpenAPI 3.2 `$self` allows. Where
+        // none is, that URI is not dereferenced, so no resource is asked for.
+        if root.or(exact).is_none() && uri.private.is_none() && has_userinfo(&uri.text) {
+            return Err(source.error(Code::InvalidResourceUri));
+        }
         Ok(Address {
             root,
             exact,

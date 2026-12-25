@@ -922,3 +922,80 @@ fn failed_scheme_hops_count_toward_the_shared_descriptor_budget() {
     assert_eq!(inspect(5).unwrap_err().code(), Code::Limit);
     assert_eq!(inspect(6).unwrap().0.security.len(), 3);
 }
+
+fn named(identity: &str, paths: serde_json::Value, more: serde_json::Value) -> Vec<u8> {
+    let mut document = serde_json::json!({"openapi":"3.2.1","$self":identity,
+        "info":{"title":"Named","version":"1"},"servers":[{"url":"https://api.example"}],
+        "paths":paths});
+    for (name, value) in more.as_object().unwrap() {
+        document[name] = value.clone();
+    }
+    document.to_string().into_bytes()
+}
+
+/// `$self` can hold userinfo. A reference by that URI finds the document that is known by it, and
+/// one to any other document is refused without asking for a resource.
+#[test]
+fn a_self_uri_with_userinfo_locates_its_own_document_only() {
+    let me = "https://User@description.example/oad";
+    let items = serde_json::json!({"components":{"pathItems":{"items":{"get":{}}}}});
+    for (reference, found) in [
+        (
+            "https://User@description.example/oad#/components/pathItems/items",
+            true,
+        ),
+        (
+            "https://User@DESCRIPTION.example/oad#/components/pathItems/items",
+            true,
+        ),
+        ("oad#/components/pathItems/items", true),
+        ("#/components/pathItems/items", true),
+        (
+            "https://user@description.example/oad#/components/pathItems/items",
+            false,
+        ),
+        (
+            "https://description.example/oad#/components/pathItems/items",
+            false,
+        ),
+        (
+            "https://User@description.example/other#/components/pathItems/items",
+            false,
+        ),
+        ("other#/components/pathItems/items", false),
+    ] {
+        let paths = serde_json::json!({"/items":{"$ref":reference},"/ok":{"get":{}}});
+        let text = named(me, paths, items.clone());
+        let document = Document::parse(&text, None, Limits::default()).unwrap();
+        assert!(
+            document.operation("/ok", Method::Get).is_ok(),
+            "{reference}"
+        );
+        let site = document
+            .entry_resource()
+            .protocol_at("/paths/~1items", ReferenceKind::PathItem)
+            .unwrap();
+        match document.resolve_protocol(&site) {
+            Ok(resolved) => {
+                assert!(found, "{reference}");
+                assert_eq!(
+                    resolved.target.location().pointer,
+                    "/components/pathItems/items"
+                );
+            }
+            Err(error) => {
+                assert!(!found, "{reference}: {error}");
+                // The plain URI is another document, which a host may supply.
+                let plain = reference.starts_with("https://description");
+                assert_eq!(
+                    error.resource_need().is_some(),
+                    plain,
+                    "{reference}: {error}"
+                );
+                if !plain {
+                    assert_eq!(error.code(), Code::InvalidResourceUri, "{reference}");
+                }
+            }
+        }
+    }
+}

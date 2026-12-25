@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Accept userinfo in an OpenAPI 3.2 `$self`. A reference by that URI finds the document. One that
+  no known document has is still refused, without asking for a resource. Such a document was
+  refused as a whole.
+
 - Send OpenAPI 3.2 multipart content by position. `RequestBuilder::multipart` takes the
   unnamed parts of a `multipart/*` body other than form data, and `form_items` a form-data
   body as an ordered list whose names may repeat. `prefixEncoding`, `itemEncoding`, the item
