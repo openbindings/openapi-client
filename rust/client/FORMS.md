@@ -25,6 +25,30 @@ with a declared non-identity transfer coding carry the supplied text and one
 `binary` send a `Part::bytes` payload unchanged. For a text value, supply canonical Base64.
 For example, `"dGVzdA=="` sends the four bytes of `test`.
 
+## Lists of parts and nested content
+
+OpenAPI 3.2 also describes multipart content by position. `RequestBuilder::multipart(parts)`
+sends unnamed `Part`s under any `multipart/*` type but form data, and `form_items(fields)`
+sends form data as an ordered list whose names may repeat. Each part takes the
+`prefixEncoding` entry at its index or `itemEncoding`, and the schemas at its index in
+`schema` beside `itemSchema`. A list keeps every value: an array is one part, a null is sent
+as JSON or refused, and a style that would split, rename or drop a value refuses. An entry
+without a part says nothing. `form_fields(..)` is always an object, which has no positions.
+
+An unnamed part carries `Content-Type`, a settled `Content-Transfer-Encoding`, and the
+headers its Encoding Object declares and `Part::header(name, value)` gives a value, written
+as a header parameter is. A required one without a value refuses. It has no file name.
+[RFC 2046 §4.1.2](https://www.rfc-editor.org/rfc/rfc2046#section-4.1.2) reads its text as
+US-ASCII, so `text/plain`, `text/xml` and `text/xml-external-parsed-entity` with other
+characters gain `; charset=utf-8`. Another text type needs the charset in its declaration.
+
+A part whose media type is `multipart/*` or URL-encoded holds content of its own, described
+by its Encoding Object's `encoding`, `prefixEncoding` and `itemEncoding`. Supply an array or
+an object, or `Part::multipart`, `Part::form_fields` or `Part::form_items` where an inner
+part needs a media type, a header or an array format. A field of a URL-encoded form or of a
+whole query holds a URL-encoded form in the same way, encoded again as one value. One level
+nests, and every level shares the limits below. Nested content gets no made-up file name.
+
 ## Edition interpretation
 
 The client applies the latest published clarification in each supported minor
@@ -124,7 +148,8 @@ The library generates Content-Disposition and, for parts not serialized by
 style, Content-Type. Omitted optional
 custom declarations remain inspectable and do not block a request. Required
 unsupported authored headers refuse precisely. Part inputs accept filename and
-media metadata; there is no caller-supplied part-header route. References whose
+media metadata. Only an unnamed part takes header values, for headers its Encoding
+Object declares; there is no route for others. References whose
 unresolved target controls required
 header behavior remain an explicit reference dependency. Content-transfer coding
 support and an explicit interoperability policy remain open capabilities.
@@ -176,11 +201,9 @@ plan structures, allocator overhead and RSS are separate measured resource domai
 ## Remaining capabilities
 
 Custom serialization conventions, schema branch/dynamic evaluation,
-non-UTF-8 charsets, nested/positional multipart and streaming are explicit open
-capabilities. A declaration/refusal is not positive support for them. General
-multipart types need their own header/framing rules. The name-free Part/value
-model leaves room to compose those representations without requiring callers to
-build wire bodies or boundaries. Finite raw input remains available now.
+non-UTF-8 charsets, multipart nested more than one level and streaming are explicit open
+capabilities. A declaration/refusal is not positive support for them.
+Finite raw input remains available now.
 
 The finite representation choices, UTF-8 profile, field admission and boundaries
 are client policies where standards do not determine them. Matrix row F01 in

@@ -1,5 +1,28 @@
 # Unreleased (0.0.0)
 
+- Send OpenAPI 3.2 multipart content by position. `RequestBuilder::multipart` takes the
+  unnamed parts of a `multipart/*` body other than form data, and `form_items` a form-data
+  body as an ordered list whose names may repeat. `prefixEncoding`, `itemEncoding`, the item
+  schemas and `itemSchema` apply at each position. `Part::header` gives an unnamed part the
+  value of a header its Encoding Object declares, and `FormReason::UndeclaredHeader` refuses
+  another. `DiagnosticContext::Part` names the position of a refusal.
+
+- Let a part or a URL-encoded field hold any nested form or multipart content that its media
+  type and Encoding Object describe, one level deep. `Part::multipart`, `Part::form_fields`
+  and `Part::form_items` give inner parts metadata of their own, with
+  `FormField::owned_parts` for an array of them. Before, only a part under
+  `multipart/mixed` with a concrete type at every position, or under a URL-encoded type with
+  an `encoding`, was sent.
+
+- **Changed request:** text with a character outside US-ASCII in a `text/plain` part of nested
+  `multipart/mixed` content is now sent as `Content-Type: text/plain; charset=utf-8`. It was sent
+  as `text/plain`, which RFC 2046 §4.1.2 reads as US-ASCII, so a receiver could lose those
+  characters. US-ASCII text, and text whose declaration names `charset=utf-8`, is sent as before.
+
+- Read named fields as an object whatever schema a `multipart/form-data` body has. `itemSchema`,
+  `prefixEncoding` and `itemEncoding` refused them unless the schema described an object. OAS 3.2
+  §4.14.5.2 has entries without a corresponding item ignored, and named fields have no items.
+
 - Read Swagger 2.0 declarations that say nothing about the request, or that only part of it
   depends on, without refusing the operation:
   - `responses` that is empty or declares no response, such as one that holds only `2XX`.
@@ -77,9 +100,8 @@
 
 - Read an OpenAPI 3.2 `itemSchema` only under a sequential media type, whose items it
   describes, and none of `itemSchema`, `prefixEncoding` and `itemEncoding` for a JSON or
-  URL-encoded body. In `multipart/form-data`, which can also be a list of parts, they are
-  ignored where the schema describes an object, and refuse named fields otherwise. They
-  refused every JSON and multipart body, and an `itemSchema` a URL-encoded one.
+  URL-encoded body, nor for named fields. They refused every JSON and multipart body, and an
+  `itemSchema` a URL-encoded one.
 
 - Refuse a primitive or an array under `deepObject` in OpenAPI 3.2, whose style table admits only
   an object (§4.12.3). A declared top-level array there no longer asks for an array format.
