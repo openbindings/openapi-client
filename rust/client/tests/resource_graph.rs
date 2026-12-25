@@ -999,3 +999,42 @@ fn a_self_uri_with_userinfo_locates_its_own_document_only() {
         }
     }
 }
+
+/// A URI that names a whole OpenAPI 3.2 document, also through the fragment of its `$self`, is
+/// read as the object the reference expects. Fields such an object does not have are ignored.
+#[test]
+fn a_document_root_is_read_as_the_object_a_reference_expects() {
+    let me = "https://docs.example/main.json#identity";
+    for reference in [me, "https://docs.example/main.json", "main.json", "#", ""] {
+        let paths = serde_json::json!({"/items":{"$ref":reference}});
+        let more = serde_json::json!({"get":{"operationId":"root"},"security":[]});
+        let text = named(me, paths, more);
+        let document = Document::parse(&text, None, Limits::default()).unwrap();
+        let operation = document.operation("/items", Method::Get).unwrap();
+        assert_eq!(
+            operation.request().prepare().unwrap().target(),
+            "https://api.example/items",
+            "{reference:?}"
+        );
+    }
+    // The same root read as a parameter, schema included, and as a security scheme.
+    let paths = serde_json::json!({"/items":{"get":{"parameters":[{"$ref":me}]}}});
+    let more = serde_json::json!({"name":"q","in":"query","required":true,"schema":{"type":"integer"},
+        "type":"apiKey","components":{"securitySchemes":{"root":{"$ref":me}}},"security":[{"root":[]}]});
+    let document = Document::parse(named(me, paths, more), None, Limits::default()).unwrap();
+    let described = document
+        .operation("/items", Method::Get)
+        .unwrap()
+        .describe()
+        .unwrap();
+    assert_eq!(described.parameters.len(), 1);
+    assert_eq!(described.parameters[0].name(), "q");
+    assert_eq!(described.security.len(), 1);
+
+    // 3.1 gives a document no identity of its own, and there a root is an OpenAPI Object only.
+    let text = br##"{"openapi":"3.1.2","info":{"title":"Root","version":"1"},"get":{},
+        "paths":{"/items":{"$ref":"#"},"/ok":{"get":{}}}}"##;
+    let document = Document::parse(text, None, Limits::default()).unwrap();
+    assert!(document.operation("/ok", Method::Get).is_ok());
+    assert!(document.operation("/items", Method::Get).is_err());
+}

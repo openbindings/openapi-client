@@ -1299,6 +1299,9 @@ pub(crate) struct Graph {
     pub limits: GraphLimits,
     admission: Admission,
     pub(crate) contexts: HashMap<NodeKey, Context>,
+    /// What references to a whole OpenAPI 3.2 document read its root as, beside the OpenAPI
+    /// Object it is: a node is read as the type the referring position expects.
+    root_readings: HashMap<NodeKey, Vec<Context>>,
     /// The objects local references name at places that give an object no kind, each with the
     /// kind and edition one reference gives it.
     untyped: Vec<(NodeKey, (ReferenceKind, Edition))>,
@@ -1323,6 +1326,7 @@ impl Graph {
             limits,
             admission,
             contexts: HashMap::new(),
+            root_readings: HashMap::new(),
             untyped: Vec::new(),
             schemas: crate::schema::SchemaIndex::default(),
             defer_duplicate_schema_anchors: false,
@@ -1366,11 +1370,22 @@ impl Graph {
         let mut edges = 0usize;
         while let Some((node, context)) = queue.pop_front() {
             cancellation.check()?;
-            if let Some(previous) = graph.contexts.insert(key(&node), context) {
-                if previous != context {
-                    return Err(node.error(Code::ConflictingObjectContext));
+            match graph.contexts.get(&key(&node)) {
+                None => {
+                    graph.contexts.insert(key(&node), context);
                 }
-                continue;
+                Some(previous) if *previous == context => continue,
+                Some(_)
+                    if matches!(context.kind, ObjectKind::Reference(kind)
+                        if graph.reads_root(&node, kind, context.edition)) =>
+                {
+                    let readings = graph.root_readings.entry(key(&node)).or_default();
+                    if readings.contains(&context) {
+                        continue;
+                    }
+                    readings.push(context);
+                }
+                Some(_) => return Err(node.error(Code::ConflictingObjectContext)),
             }
             if let ObjectKind::Reference(kind) = context.kind
                 && let Some(reference) = node.get("$ref")
@@ -1396,6 +1411,14 @@ impl Graph {
                         enqueue(
                             &mut queue,
                             resource.json.root(),
+                            ObjectKind::Reference(kind),
+                            context.edition,
+                            graph.limits.nodes,
+                        )?;
+                    } else if graph.reads_root(&target, kind, context.edition) {
+                        enqueue(
+                            &mut queue,
+                            target,
                             ObjectKind::Reference(kind),
                             context.edition,
                             graph.limits.nodes,
@@ -1458,10 +1481,34 @@ impl Graph {
         self.owner(value).ok()?.retrieval.as_deref()
     }
     pub(crate) fn context(&self, node: &Value, kind: ReferenceKind) -> Result<Edition, Diagnostic> {
-        match self.contexts.get(&key(node)) {
-            Some(context) if context.kind == ObjectKind::Reference(kind) => Ok(context.edition),
-            _ => Err(node.error(Code::WrongReferenceKind)),
-        }
+        let node_key = key(node);
+        self.contexts
+            .get(&node_key)
+            .into_iter()
+            .chain(self.root_readings.get(&node_key).into_iter().flatten())
+            .find(|context| context.kind == ObjectKind::Reference(kind))
+            .map(|context| context.edition)
+            .ok_or_else(|| node.error(Code::WrongReferenceKind))
+    }
+    /// Whether a reference expecting `kind` reads `target`, the root of an OpenAPI 3.2 document,
+    /// as that object. A Callback Object is left out: it has a Path Item under any name, so it
+    /// would read the document's own members as other objects than they are.
+    fn reads_root(&self, target: &Value, kind: ReferenceKind, edition: Edition) -> bool {
+        edition == Edition::OpenApi32
+            && kind != ReferenceKind::Callback
+            && self.contexts.get(&key(target))
+                == Some(&Context {
+                    kind: ObjectKind::Document,
+                    edition,
+                })
+    }
+    /// Every interpretation of an admitted object.
+    pub(crate) fn interpretations(&self) -> impl Iterator<Item = (NodeKey, Context)> {
+        let roots = self.root_readings.iter();
+        self.contexts
+            .iter()
+            .map(|(node, context)| (*node, *context))
+            .chain(roots.flat_map(|(node, all)| all.iter().map(|context| (*node, *context))))
     }
     fn children(
         &self,
@@ -1717,6 +1764,12 @@ impl Graph {
                                 && resource.json.root().get("swagger").is_none()
                             {
                                 child(resource.json.root(), refs(ReferenceKind::SecurityScheme))?;
+                            } else if self.reads_root(
+                                &target,
+                                ReferenceKind::SecurityScheme,
+                                edition,
+                            ) {
+                                child(target, refs(ReferenceKind::SecurityScheme))?;
                             }
                         }
                     }

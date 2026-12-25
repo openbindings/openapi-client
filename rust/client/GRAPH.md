@@ -29,6 +29,8 @@ Default diagnostic formatting omits them.
 
 An OpenAPI resource indexes its own standard protocol positions. A reference to
 the root of an otherwise untyped fragment can establish that root's protocol kind.
+In 3.2 a reference to the root of an OpenAPI document reads that root as the object the
+reference expects, beside the OpenAPI Object it is. A Callback Object is the exception.
 A pointer into an untyped bundle requires an explicit `ResourceLayout`; arbitrary
 payload fields are never guessed to be declarations. This is an explicit current
 compatibility limitation. Repair a layout need with

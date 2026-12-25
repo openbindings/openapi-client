@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Read the root of an OpenAPI 3.2 document as the object a reference to the whole document
+  expects, such as a Path Item, also through a `$self` with a fragment. It was refused as the
+  wrong kind of object. A reference that expects a Callback Object still is.
+
 - Accept userinfo in an OpenAPI 3.2 `$self`. A reference by that URI finds the document. One that
   no known document has is still refused, without asking for a resource. Such a document was
   refused as a whole.

@@ -568,7 +568,7 @@ impl SchemaIndex {
         // Only schema-bearing contexts need ordering or owned profiles. Keep the
         // same authored order for their admission and diagnostics.
         let mut contexts = Vec::new();
-        for (&node, &context) in &graph.contexts {
+        for (node, context) in graph.interpretations() {
             checkpoint(cancellation)?;
             if has_protocol_schema(graph, node, context) {
                 contexts.push((node, context));
