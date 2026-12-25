@@ -15,10 +15,13 @@
   expects, such as a Path Item, also through a `$self` with a fragment. It was refused as the
   wrong kind of object. A reference that expects a Callback Object still is.
 
-- Accept userinfo in an OpenAPI 3.2 `$self`. A reference by that URI finds the document. One that
-  no known document has is still refused, without asking for a resource. Such a document was
-  refused as a whole. `Diagnostic::display_with_location` shows no userinfo of a URI in a name or
-  pointer.
+- Accept userinfo in an OpenAPI 3.2 `$self` and in a JSON Schema `$id`, which an OpenAPI 3.1
+  document can hold too. A reference by that URI finds the document or the schema, and a schema
+  reference does so from a document of any edition, 3.0 included. One by a URI with userinfo that
+  nothing known has is still refused, without asking for a resource. A document with such a
+  `$self` was refused as a whole, and such a `$id` or reference where it was used. Error texts do
+  not show the userinfo: `Diagnostic::display_with_location` writes "…" for that of a URI in a
+  name or pointer.
 
 - Send OpenAPI 3.2 multipart content by position. `RequestBuilder::multipart` takes the
   unnamed parts of a `multipart/*` body other than form data, and `form_items` a form-data
@@ -38,6 +41,7 @@
   `multipart/mixed` content is now sent as `Content-Type: text/plain; charset=utf-8`. It was sent
   as `text/plain`, which RFC 2046 §4.1.2 reads as US-ASCII, so a receiver could lose those
   characters. US-ASCII text, and text whose declaration names `charset=utf-8`, is sent as before.
+  This applies to OpenAPI 3.2 only. Requests of 3.0 and 3.1 do not change.
 
 - Send a multipart part whose `text/*` type names `charset=us-ascii` as declared when its text is
   US-ASCII. It was refused. Text with another character is still refused, as is a part whose
