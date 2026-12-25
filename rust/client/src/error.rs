@@ -1029,29 +1029,36 @@ impl fmt::Display for LocatedDisplay<'_> {
         Ok(())
     }
 }
-/// `name` with "…" for the userinfo of each URI in it, which can be a password. A name or a JSON
-/// pointer, where `~1` is a slash, can hold the URI of an OpenAPI 3.2 document.
-fn without_userinfo(name: &str) -> std::borrow::Cow<'_, str> {
-    let mut shown = std::borrow::Cow::Borrowed(name);
-    for (mark, end) in [("://", "/"), (":~1~1", "~1")] {
-        let mut from = 0;
-        while let Some(at) = shown[from..].find(mark) {
-            from += at + mark.len();
-            let rest = &shown[from..];
+/// The characters of `name` with "…" for the userinfo of each URI in it, which can be a password.
+/// A name or a JSON pointer, where `~1` is a slash, can hold the URI of an OpenAPI 3.2 document.
+/// Each authority is read whole before any of it is given out, so a caller can stop anywhere.
+fn without_userinfo(name: &str) -> impl Iterator<Item = char> + '_ {
+    let mut at = 0;
+    let mut hidden = false;
+    std::iter::from_fn(move || {
+        let (before, rest) = name.split_at(at);
+        let end = [("://", "/"), (":~1~1", "~1")]
+            .into_iter()
+            .find_map(|(mark, end)| before.ends_with(mark).then_some(end));
+        if let (Some(end), false) = (end, hidden) {
             let authority = rest[..rest.find(end).unwrap_or(rest.len())]
                 .split(['?', '#'])
                 .next();
             if let Some(length) = authority.and_then(|authority| authority.rfind('@')) {
-                shown.to_mut().replace_range(from..from + length, "…");
+                at += length;
+                hidden = true;
+                return Some('…');
             }
         }
-    }
-    shown
+        hidden = false;
+        let c = rest.chars().next()?;
+        at += c.len_utf8();
+        Some(c)
+    })
 }
 fn display_name(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
-    let name = without_userinfo(name);
     f.write_str("\"")?;
-    let mut chars = name.chars();
+    let mut chars = without_userinfo(name);
     for c in chars.by_ref().take(256) {
         for escaped in c.escape_debug() {
             write!(f, "{escaped}")?;

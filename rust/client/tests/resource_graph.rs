@@ -1221,3 +1221,62 @@ fn no_error_shows_the_userinfo_of_a_self_uri() {
         );
     }
 }
+
+/// What an error shows of a name, by the caller's name and by the pointer that holds it.
+fn shown(name: &str) -> [String; 2] {
+    let paths = serde_json::json!({"/x":{"get":{"parameters":[
+        {"name":"p","in":"query","content":{(name):3}}]}}});
+    let bytes = named("https://docs.example/", paths, serde_json::json!({}));
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let entry = builder
+        .add(input("https://docs.example/entry", &bytes))
+        .unwrap();
+    let document = builder.build(entry).unwrap();
+    let operation = document.operation("/x", Method::Get).unwrap();
+    let place = operation.describe().unwrap_err();
+    let pointer = &place.location().unwrap().pointer;
+    assert!(pointer.ends_with(&name.replace('/', "~1")));
+    let query = ParameterLocation::Query;
+    let request = operation.request().sensitive_parameter(query, name, "v");
+    let given = request.prepare().unwrap_err();
+    let start = std::time::Instant::now();
+    let shown = [given, place].map(|error| error.display_with_location().to_string());
+    // Work that grows with the square of these names takes a minute. This takes milliseconds.
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    shown
+}
+
+/// An error shows 256 characters of a name. A userinfo that starts among them is hidden, also
+/// where it or its "@" comes after the last of them.
+#[test]
+fn the_end_of_a_shown_name_hides_a_userinfo() {
+    for before in 0..300 {
+        for (more, after) in [(0, ""), (0, "/part"), (300, ""), (300, "/part")] {
+            let start = "a".repeat(before);
+            let user = "u".repeat(more);
+            let name = format!("{start}https://{user}hidden-word@docs.example{after}");
+            for shown in shown(&name) {
+                // No piece of either, at whatever character the cut falls.
+                assert!(!shown.contains("//h") && !shown.contains("~1h"), "{shown}");
+                assert!(!shown.contains("//u") && !shown.contains("~1u"), "{shown}");
+            }
+        }
+    }
+    let [given, place] = shown("https://user:hidden-word@docs.example/a?b=https://c@d/e@f");
+    assert!(
+        given.contains(r#""https://…@docs.example/a?b=https://…@d/e@f""#),
+        "{given}"
+    );
+    assert!(
+        place.contains(r#"https:~1~1…@docs.example~1a?b=https:~1~1…@d~1e@f""#),
+        "{place}"
+    );
+}
+
+/// A document can hold a name of its own length. The work of showing it does not grow with the
+/// square of that length.
+#[test]
+fn an_error_shows_a_name_of_megabytes_without_rescanning_it() {
+    let [_, place] = shown(&"://a@/".repeat(700_000));
+    assert!(place.len() < 2000, "{}", place.len());
+}
