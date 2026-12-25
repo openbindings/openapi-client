@@ -1161,6 +1161,233 @@ fn a_self_uri_and_an_address_can_be_the_same() {
     }
 }
 
+/// Where the schema reference at `from` leads: the resource and the pointer.
+fn schema_target(
+    document: &Document,
+    resource: ResourceId,
+    from: &str,
+) -> Result<(ResourceId, String), Diagnostic> {
+    let resource = document.resources().find(|r| r.id() == resource).unwrap();
+    let edge = resource.schema_at(from)?.references()?.next().unwrap();
+    let resolved = edge.resolve_static()?;
+    let target = resolved.target();
+    Ok((target.resource().id(), target.authored().location().pointer))
+}
+fn parameter_names(document: &Document, path: &str) -> Result<Vec<String>, Diagnostic> {
+    let described = document.operation(path, Method::Get)?.describe()?;
+    let names = described.parameters.iter().map(|p| p.name().to_owned());
+    Ok(names.collect())
+}
+fn components(me: &str, id: &str) -> serde_json::Value {
+    let to = |fragment: &str| serde_json::json!({"$ref":format!("{me}{fragment}")});
+    serde_json::json!({
+        "parameters":{"p":{"name":"q","in":"query"}},
+        "schemas":{
+            "Thing":{"$id":id,"$anchor":"thing","type":"object","properties":{
+                "a":{"type":"string"},"b":{"$ref":"#/properties/a"},"c":{"$ref":"#thing"}}},
+            "Plain":{"type":"integer"},
+            "Tagged":{"$dynamicAnchor":"tagged","type":"boolean"},"ByTag":{"$dynamicRef":"#tagged"},
+            "Named":to(""),"Anchored":to("#thing"),"Inside":to("#/properties/a"),
+            "Beside":to("#/components/schemas/Plain"),"Nowhere":to("#/components/schemas/None"),
+            "Local":{"$ref":"#/components/schemas/Plain"}}})
+}
+
+/// A schema's `$id` can be the address of an OpenAPI document. A schema reference by it means the
+/// schema, with its anchors and pointers, and every other reference the document. A fragment
+/// that the schema does not have names a schema of the document.
+#[test]
+fn a_schema_id_can_be_the_address_of_its_document() {
+    let me = "https://docs.example/api.json";
+    let at = "https://docs.example/elsewhere.json";
+    // The edition, the document's `$self`, its address, the schema's `$id`, and the reference to it.
+    for (edition, itself, address, id, reference) in [
+        ("3.2.1", Some(me), None, me, me),
+        ("3.2.1", Some(me), Some(at), me, "api.json"),
+        ("3.2.1", None, Some(me), me, me),
+        ("3.1.2", None, Some(me), me, me),
+        (
+            "3.1.2",
+            None,
+            Some(me),
+            "api.json",
+            "HTTPS://Docs.Example/api.json",
+        ),
+        // The document has a private address only.
+        ("3.1.2", None, None, "", ""),
+        ("3.2.1", None, None, "", ""),
+    ] {
+        let case = format!("{edition} {itself:?} {address:?} {id:?}");
+        let get = |reference: &str| {
+            let parameter = format!("{reference}#/components/parameters/p");
+            serde_json::json!({"get":{"parameters":[{"$ref":parameter}]}})
+        };
+        let mut api = serde_json::json!({"openapi":edition,"info":{"title":"Same","version":"1"},
+            "servers":[{"url":"https://api.example"}],
+            "paths":{"/none":{"get":{}},"/uses":get(reference),
+                "/other":get("https://docs.example/other.json")},
+            "components":components(reference, id)});
+        if let Some(itself) = itself {
+            api["$self"] = itself.into();
+        }
+        let mut parts = components(me, "https://docs.example/part.json");
+        parts["parameters"]["p"] =
+            serde_json::json!({"$ref":format!("{me}#/components/parameters/p")});
+        let other = serde_json::json!({"openapi":edition,"paths":{},
+            "info":{"title":"Other","version":"1"},"components":parts});
+        for order in [[0, 1], [1, 0]] {
+            let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+            let ids = order.map(|at| {
+                let (address, value) = [
+                    (address, &api),
+                    (Some("https://docs.example/other.json"), &other),
+                ][at];
+                let bytes = value.to_string().into_bytes();
+                let input = match address {
+                    Some(address) => ResourceInput::at(address, bytes).unwrap(),
+                    None => ResourceInput::anonymous(bytes),
+                };
+                builder.add(input).unwrap()
+            });
+            let (entry, other) = (ids[order[0]], ids[order[1]]);
+            let document = builder.build(entry).unwrap();
+            let request = document.operation("/none", Method::Get).unwrap().request();
+            let target = request.prepare().unwrap().target().to_owned();
+            assert_eq!(target, "https://api.example/none", "{case}");
+            assert_eq!(
+                parameter_names(&document, "/uses").unwrap(),
+                ["q"],
+                "{case}"
+            );
+
+            let thing = "/components/schemas/Thing";
+            let plain = "/components/schemas/Plain".to_owned();
+            let schemas = |from: &str| format!("/components/schemas/{from}");
+            for (from, to) in [
+                ("Named", thing.to_owned()),
+                ("Anchored", thing.to_owned()),
+                ("Inside", format!("{thing}/properties/a")),
+                ("Thing/properties/b", format!("{thing}/properties/a")),
+                ("Thing/properties/c", thing.to_owned()),
+                ("Beside", plain.clone()),
+                ("Local", plain.clone()),
+            ] {
+                let found = schema_target(&document, entry, &schemas(from)).unwrap();
+                assert_eq!(found, (entry, to.clone()), "{case} {from}");
+                // The other document reaches the same schemas, and its own by its own names.
+                if !from.contains('/') && !reference.is_empty() {
+                    let found = schema_target(&document, other, &schemas(from)).unwrap();
+                    let owner = if from == "Local" { other } else { entry };
+                    assert_eq!(found, (owner, to), "{case} from outside {from}");
+                }
+            }
+            // An anchor beside the schema is still the document's, and still a dynamic one.
+            let tag = document.entry_resource().schema_at(&schemas("ByTag"));
+            let edge = tag.unwrap().references().unwrap().next().unwrap();
+            let resolved = edge.resolve_static().unwrap();
+            let pointer = resolved.target().authored().location().pointer;
+            assert_eq!(pointer, schemas("Tagged"), "{case}");
+            assert!(resolved.requires_dynamic_scope(), "{case}");
+            let error = schema_target(&document, entry, &schemas("Nowhere")).unwrap_err();
+            assert_eq!(error.code(), Code::MissingReference, "{case} {error}");
+            if !reference.is_empty() {
+                assert_eq!(
+                    parameter_names(&document, "/other").unwrap(),
+                    ["q"],
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// Two schemas with one `$id` contradict each other, also where a document has that address. Only
+/// a schema reference by it is refused. A resource that is a schema itself has its address as its
+/// name, so a second schema with that name still stops it.
+#[test]
+fn two_schemas_still_cannot_have_one_id() {
+    let me = "https://docs.example/api.json";
+    let mut parts = components(me, me);
+    parts["schemas"]["Second"] = serde_json::json!({"$id":me,"type":"boolean"});
+    let uses = serde_json::json!({"/uses":{"get":{"parameters":[
+        {"$ref":format!("{me}#/components/parameters/p")}]}}});
+    let text = named(me, uses, serde_json::json!({"components":parts}));
+    let document = Document::parse(text, None, Limits::default()).unwrap();
+    assert_eq!(parameter_names(&document, "/uses").unwrap(), ["q"]);
+    let entry = document.entry_resource().id();
+    for from in ["Named", "Anchored", "Inside"] {
+        let from = format!("/components/schemas/{from}");
+        let error = schema_target(&document, entry, &from).unwrap_err();
+        assert_eq!(error.code(), Code::IdentityCollision, "{from} {error}");
+        assert!(error.resource_need().is_none());
+    }
+
+    let schema = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema",
+        "$defs":{"inner":{"$id":me,"type":"string"}}});
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let id = builder
+        .add(input(me, schema.to_string().as_bytes()))
+        .unwrap();
+    let error = builder.build(id).err().unwrap();
+    assert_eq!(error.code(), Code::IdentityCollision);
+}
+
+/// Two documents and a schema can give one URI. The schema is still found by it, each document
+/// still finds what is its own, and another reference by it from elsewhere is refused.
+#[test]
+fn a_schema_is_found_by_an_id_that_two_documents_have() {
+    let me = "https://docs.example/api.json";
+    let first = named(
+        me,
+        serde_json::json!({}),
+        serde_json::json!({"components":components(me, me)}),
+    );
+    let mut parts = components(me, "https://docs.example/second.json");
+    parts["schemas"]["Thing"]["$anchor"] = "second".into();
+    let second = named(
+        me,
+        serde_json::json!({}),
+        serde_json::json!({"components":parts}),
+    );
+    let uses = serde_json::json!({"openapi":"3.2.1","info":{"title":"Entry","version":"1"},
+        "paths":{"/uses":{"get":{"parameters":[{"$ref":format!("{me}#/components/parameters/p")}]}},
+            "/none":{"get":{}}},
+        "components":components(me, "https://docs.example/entry-thing.json")});
+    let documents = [
+        (
+            "https://docs.example/entry.json",
+            uses.to_string().into_bytes(),
+        ),
+        ("https://docs.example/first.json", first),
+        ("https://docs.example/second-file.json", second),
+    ];
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+        let mut ids = [None; 3];
+        for at in order {
+            let (address, bytes) = &documents[at];
+            ids[at] = Some(builder.add(input(address, bytes)).unwrap());
+        }
+        let [entry, first, second] = ids.map(Option::unwrap);
+        let document = builder.build(entry).unwrap();
+        assert!(document.operation("/none", Method::Get).is_ok());
+        let error = parameter_names(&document, "/uses").unwrap_err();
+        assert_eq!(error.code(), Code::IdentityCollision, "{error}");
+        let schemas = |from: &str| format!("/components/schemas/{from}");
+        for from in [entry, first, second] {
+            for (reference, to) in [("Named", "Thing"), ("Anchored", "Thing")] {
+                let found = schema_target(&document, from, &schemas(reference)).unwrap();
+                assert_eq!(found, (first, schemas(to)), "{reference}");
+            }
+            let found = schema_target(&document, from, &schemas("Local")).unwrap();
+            assert_eq!(found, (from, schemas("Plain")));
+        }
+        for from in [first, second] {
+            let found = schema_target(&document, from, &schemas("Beside")).unwrap();
+            assert_eq!(found, (from, schemas("Plain")));
+        }
+    }
+}
+
 /// Userinfo can be a password (RFC 3986 §3.2.1). Neither what is said of an error nor of the
 /// value that carries it shows the one of a `$self`, also where a name or a pointer holds that URI.
 #[test]

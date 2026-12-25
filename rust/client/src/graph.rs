@@ -1829,25 +1829,24 @@ impl Graph {
             .at_identity(key.1)
             .expect("indexed value")
     }
-    pub(crate) fn indexed_identity(
+    /// The root of the resource known by a URI, whatever schema has the same one.
+    pub(crate) fn document_identity(
         &self,
         private: Option<ResourceId>,
         normalized: &str,
     ) -> Option<NodeKey> {
-        self.schemas
-            .indexed_identity(private, normalized)
-            .or_else(|| match private {
-                Some(id) => {
-                    let identity = self
-                        .resource(id)?
-                        .private_identity
-                        .as_deref()
-                        .unwrap_or(PRIVATE_ROOT);
-                    (normalized == identity || normalized == without_fragment(identity))
-                        .then_some((id.0, 0))
-                }
-                None => self.admission.aliases.get(normalized).map(|id| (id.0, 0)),
-            })
+        match private {
+            Some(id) => {
+                let identity = self
+                    .resource(id)?
+                    .private_identity
+                    .as_deref()
+                    .unwrap_or(PRIVATE_ROOT);
+                (normalized == identity || normalized == without_fragment(identity))
+                    .then_some((id.0, 0))
+            }
+            None => self.admission.aliases.get(normalized).map(|id| (id.0, 0)),
+        }
     }
     pub(crate) fn metadata_usage(&self) -> (usize, usize) {
         (
@@ -1863,6 +1862,7 @@ impl Graph {
         reference: &str,
         base: Option<ScopedUri<&str>>,
         local_root: NodeKey,
+        expects: Expects,
     ) -> Result<Address, Diagnostic> {
         bound(
             0,
@@ -1876,6 +1876,7 @@ impl Graph {
             return Ok(Address {
                 root: Some(local_root),
                 exact: None,
+                document: None,
                 uri: None,
                 fragment: decode_fragment(
                     reference.strip_prefix('#').unwrap_or(reference),
@@ -1898,11 +1899,13 @@ impl Graph {
                     && same(base, root)
             })
             .map(|base| owner.canonical.as_deref().unwrap_or(base));
-        let lookup = |id: &str| -> Result<_, Diagnostic> {
+        let schema = |id: &str| -> Result<_, Diagnostic> {
             self.schemas.check_identity(self, uri.private, id)?;
+            Ok(self.schemas.indexed_identity(uri.private, id))
+        };
+        let document = |id: &str| -> Result<_, Diagnostic> {
             if uri.private.is_none()
                 && let Some(other) = self.admission.contested.get(id)
-                && !self.schemas.identifies(id)
             {
                 if let Some(own) = own {
                     let named = !id.contains('#') || same(own, id);
@@ -1913,9 +1916,20 @@ impl Graph {
                     .value((other.0, 0))
                     .locate(Diagnostic::identity_collision(&first)));
             }
-            Ok(self.indexed_identity(uri.private, id))
+            Ok(self.document_identity(uri.private, id))
         };
-        let exact = lookup(&normalized)?.filter(|key| own.is_none() || key.0 == owner.id.0);
+        let lookup = |id: &str| match expects {
+            Expects::Schema => schema(id)?.map_or_else(|| document(id), |key| Ok(Some(key))),
+            Expects::Object => document(id)?.map_or_else(|| schema(id), |key| Ok(Some(key))),
+        };
+        let root_key = without_fragment(&normalized);
+        // The schema a schema reference names by its `$id`, also in another document than its own.
+        let named = match expects {
+            Expects::Schema => self.schemas.indexed_identity(uri.private, root_key),
+            Expects::Object => None,
+        };
+        let exact = lookup(&normalized)?
+            .filter(|key| own.is_none() || named.is_some() || key.0 == owner.id.0);
         // Exact URI matches bypass the lexical fragment lookup. Check their
         // anchor ownership too, including when both declarations share a node.
         if self.defer_duplicate_schema_anchors
@@ -1926,10 +1940,12 @@ impl Graph {
         }
         // Normalization preserves delimiters and does not decode `%23`. Reuse
         // its fragment-free prefix; empty query and fragment remain distinct.
-        let root = match normalized.split_once('#') {
-            None => exact,
-            Some((root_key, _)) => lookup(root_key)?,
+        let root = if root_key.len() == normalized.len() {
+            exact
+        } else {
+            lookup(root_key)?
         };
+        let document = named.and_then(|_| document(root_key).ok().flatten());
         // A document can be known by a URI with userinfo, which OpenAPI 3.2 `$self` allows. Where
         // none is, that URI is not dereferenced, so no resource is asked for.
         if root.or(exact).is_none() && uri.private.is_none() && has_userinfo(&uri.text) {
@@ -1938,13 +1954,20 @@ impl Graph {
         Ok(Address {
             root,
             exact,
+            document,
             fragment,
             uri: Some(uri),
         })
     }
     fn target_address(&self, source: &Value, reference: &str) -> Result<(Value, bool), Diagnostic> {
         let owner = self.owner(source)?;
-        let address = self.address(source, reference, owner.reference_base(), (owner.id.0, 0))?;
+        let address = self.address(
+            source,
+            reference,
+            owner.reference_base(),
+            (owner.id.0, 0),
+            Expects::Object,
+        )?;
         let target = if let Some(exact) = address.exact {
             self.value(exact)
         } else {
@@ -2303,10 +2326,21 @@ fn valid_kind(value: &Value, kind: ReferenceKind, edition: Edition) -> bool {
     }
 }
 
+/// What a reference expects, which decides where an OpenAPI document and a schema in it, or in
+/// another resource, have one URI: a schema reference means the schema's `$id`, and every other
+/// reference the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Expects {
+    Schema,
+    Object,
+}
+
 /// Owner-free result of URI resolution; no interpretation or acquisition implied.
 pub(crate) struct Address {
     pub root: Option<NodeKey>,
     pub exact: Option<NodeKey>,
+    /// The document that has the URI of the schema at `root`, if one does.
+    pub document: Option<NodeKey>,
     pub fragment: ResourceFragment,
     pub uri: Option<ScopedUri<String>>,
 }
@@ -2390,6 +2424,7 @@ mod identity_controls {
                 case["reference"].as_str().unwrap(),
                 case["base"].as_str().map(ScopedUri::public),
                 local,
+                Expects::Object,
             );
             if let Some(code) = case["code"].as_str() {
                 let error = result.err().unwrap();
@@ -2451,7 +2486,13 @@ mod identity_controls {
         let address = doc
             .0
             .graph
-            .address(&source, source.as_str().unwrap(), None, (root.0, 0))
+            .address(
+                &source,
+                source.as_str().unwrap(),
+                None,
+                (root.0, 0),
+                Expects::Schema,
+            )
             .unwrap();
         let child = resource.root().pointer("/$defs/Child").unwrap();
         assert_eq!(address.exact, Some(key(&child)));

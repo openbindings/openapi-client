@@ -1,5 +1,10 @@
 # Unreleased (0.0.0)
 
+- Accept a JSON Schema `$id` that is the address or the `$self` of an OpenAPI document. A schema
+  reference by that URI finds the schema, and every other reference the document. A fragment
+  that the schema does not have names a schema of the document, as `#/components/schemas/Name` does.
+  Such a document was refused as a whole. Two schemas with one `$id` still contradict each other.
+
 - Send an array inside a Swagger 2.0 array, in a parameter or a `formData` field. Each array is
   joined by the `collectionFormat` at its own depth, so `[["a","b"],["c"]]` is `a%7Cb,c` under
   `csv` with `pipes` inside. Such a value was refused. It still is where an inner array of
