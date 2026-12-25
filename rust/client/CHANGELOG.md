@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- List every object in `Document::untyped_targets()`. The list ended at the `layout_roots` limit
+  without saying so. `Document::layout_roots_left()` gives the number that a layout can add.
+
 - Admit two OpenAPI 3.2 documents with the same `$self`, or one whose `$self` is the address of
   another. Only a reference by that URI is refused (`IdentityCollision`). The second document was
   refused, and with it every operation. Two documents from one address are still refused.

@@ -853,9 +853,29 @@ fn local_references_name_the_targets_that_need_a_layout() {
         named(&builder.build(id).unwrap()),
         [("/x-shared/next".to_owned(), ReferenceKind::Response)]
     );
+    // The limit on layout roots takes no target away, so a caller knows what it leaves untyped.
+    assert_eq!(document.layout_roots_left(), 16_384);
     let mut limits = GraphLimits::default();
     limits.layout_roots = 1;
-    assert_eq!(named(&build(limits).0).len(), 1);
+    let (document, id) = build(limits);
+    assert_eq!(named(&document).len(), 2);
+    assert_eq!(document.layout_roots_left(), 1);
+    let targets = document.untyped_targets();
+    let layout = |count: usize| {
+        (targets.iter().take(count)).fold(ResourceLayout::new(), |layout, target| {
+            layout.protocol(&*target.pointer, target.kind, target.edition)
+        })
+    };
+    let mut builder = DocumentBuilder::from_document(&document);
+    let error = builder.enrich_layout(id, layout(2)).unwrap_err();
+    assert_eq!(error.code(), Code::Limit);
+    builder.enrich_layout(id, layout(1)).unwrap();
+    let document = builder.build(id).unwrap();
+    assert_eq!(document.layout_roots_left(), 0);
+    assert_eq!(
+        named(&document),
+        [("/x-shared/r".to_owned(), ReferenceKind::Response)]
+    );
 }
 
 #[test]

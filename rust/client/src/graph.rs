@@ -1500,9 +1500,11 @@ impl Graph {
             let order = |target: &UntypedTarget| self.admission.indices[&target.resource];
             (order(a), &a.pointer).cmp(&(order(b), &b.pointer))
         });
-        let admitted = self.admission.metadata.layouts;
-        targets.truncate(self.limits.layout_roots.saturating_sub(admitted));
         targets
+    }
+    pub(crate) fn layout_roots_left(&self) -> usize {
+        let admitted = self.admission.metadata.layouts;
+        self.limits.layout_roots.saturating_sub(admitted)
     }
     pub(crate) fn resource(&self, id: ResourceId) -> Option<&Resource> {
         self.admission

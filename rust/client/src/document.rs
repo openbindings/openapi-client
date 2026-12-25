@@ -637,10 +637,14 @@ impl Document {
             .map_err(|e| e.bind_graph(&self.0))
     }
     /// The objects that references within their own resource name at places that give an
-    /// object no kind, by resource and pointer. One whose references disagree is left out, and
-    /// so are those past the graph's limit on layout roots.
+    /// object no kind, by resource and pointer. One whose references disagree is left out. A
+    /// layout can add no more than [`layout_roots_left`](Self::layout_roots_left) of them.
     pub fn untyped_targets(&self) -> Vec<crate::graph::UntypedTarget> {
         self.0.graph.untyped_targets()
+    }
+    /// How many more roots a layout can add under the graph's `layout_roots` limit.
+    pub fn layout_roots_left(&self) -> usize {
+        self.0.graph.layout_roots_left()
     }
     /// Entry source handle, retaining its original identity and bytes.
     pub fn entry_resource(&self) -> crate::graph::ResourceHandle {
