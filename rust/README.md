@@ -55,8 +55,9 @@ consumers. Native tests and examples need loopback sockets. Browser/Worker
 qualification has additional
 tooling and runtime gates in [the release guide](../docs/release-qualification.md).
 Use cached dependencies and `CARGO_NET_OFFLINE=true` for offline replay.
-CI also checks the locked dependencies against the RustSec advisory database
-with `cargo deny check advisories` under [the advisory policy](deny.toml).
+CI also checks the locked dependencies against the RustSec advisory database,
+and their licenses and sources, with `cargo deny check advisories licenses sources`
+under [the dependency policy](deny.toml).
 The non-default `qualification` feature is unsupported test instrumentation;
 ordinary consumers omit it.
 
