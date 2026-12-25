@@ -57,6 +57,8 @@
 
 - Take the item schemas of an array in a form only from the `anyOf` and `oneOf` entries that admit an
   array. One whose schema states them beside `anyOf` with `{"type":"null"}` was refused as conflicting.
+  Items stated beside another type, as in `{"type":"string","items":{}}`, no longer count where another
+  entry admits an array, so the media type of such an item can change.
 
 - Refuse an OpenAPI 3.0 or 3.1 form value without a declared media type whose schemas have no type in
   common also when one of them has a `contentEncoding` or, in 3.0, `format: byte`. It was sent as

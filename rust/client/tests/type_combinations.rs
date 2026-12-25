@@ -344,6 +344,11 @@ fn a_combination_without_an_array_declares_no_items() {
             let at = format!("{edition} {place:?} {schema}");
             assert_eq!(ask(&schema).expect(&at), expected, "{at}");
         }
+        // The entry that admits an array has no items, and the other's do not stand in for them.
+        let beside =
+            json!({combiner:[{"type":"string","items":{"type":"object"}},{"type":"array"}]});
+        let bare = ask(&json!({"type":"array"})).unwrap();
+        assert_eq!(ask(&beside).unwrap(), bare, "{edition} {place:?} {beside}");
         // Two combinations that admit an array still contradict each other.
         let two = json!({combiner:[array,{"type":"array","items":{"type":"object"}},none]});
         assert!(ask(&two).is_err(), "{edition} {place:?} {two}");
