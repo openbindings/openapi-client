@@ -1843,7 +1843,6 @@ fn swagger_missing_retrieval_evidence_does_not_hide_malformed_destinations() {
         (json!({"host":""}), json!({}), "/host"),
         (json!({"host":"u@api.example"}), json!({}), "/host"),
         (json!({"basePath":"v1"}), json!({}), "/basePath"),
-        (json!({"basePath":"/{tenant}"}), json!({}), "/basePath"),
         (json!({"basePath":"/x\\y"}), json!({}), "/basePath"),
         (json!({"basePath":"/x?y"}), json!({}), "/basePath"),
         (json!({"schemes":["https","ftp"]}), json!({}), "/schemes/1"),
@@ -1882,6 +1881,23 @@ fn swagger_missing_retrieval_evidence_does_not_hide_malformed_destinations() {
             .target(),
         "https://supplied.example/v2/ping"
     );
+}
+
+#[test]
+fn swagger_base_path_braces_are_text_of_the_path() {
+    // Swagger 2.0 basePath supports no path templating.
+    for (base, sent) in [("/{v}", "/%7Bv%7D"), ("/a}{/%7b", "/a%7D%7B/%7b")] {
+        let value = json!({"swagger":"2.0","host":"api.example","schemes":["https"],
+            "basePath":base,"paths":{"/items":{"get":{}}}});
+        let doc = Document::parse(value.to_string(), None, Limits::default()).unwrap();
+        let op = doc.operations().next().unwrap();
+        let server = &op.servers().unwrap()[0];
+        assert_eq!(server.url, format!("https://api.example{sent}"));
+        assert_eq!(
+            op.request().prepare().unwrap().target(),
+            format!("https://api.example{sent}/items")
+        );
+    }
 }
 
 #[test]

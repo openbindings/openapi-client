@@ -29,12 +29,15 @@ Default diagnostic formatting omits them.
 
 An OpenAPI resource indexes its own standard protocol positions. A reference to
 the root of an otherwise untyped fragment can establish that root's protocol kind.
+In 3.2 a reference to the root of an OpenAPI document reads that root as the object the
+reference expects, beside the OpenAPI Object it is. A Callback Object is the exception.
 A pointer into an untyped bundle requires an explicit `ResourceLayout`; arbitrary
 payload fields are never guessed to be declarations. This is an explicit current
 compatibility limitation. Repair a layout need with
 `builder.apply_layout(need, ResourceLayout::new().protocol(pointer, kind, edition))`.
 `document.untyped_targets()` lists the objects that references within their own
-resource name this way, with the kind those references give them.
+resource name this way, with the kind those references give them. It lists all of them;
+`document.layout_roots_left()` is how many a layout can still add under `layout_roots`.
 `enrich_layout(resource_id, layout)` also supports deliberate compatible enrichment
 before publication. It shares the original bytes, source arena and ResourceId.
 Conflicting interpretation or byte/identity replacement refuses.
@@ -115,10 +118,16 @@ or authorizes credentials for a destination.
 
 For 3.2, `$self` establishes description identity and relative reference base.
 The exact identifier, including a nonempty fragment, aliases the resource root;
-the fragment-free URI supplies the relative base. Retrieval aliases remain usable
+the fragment-free URI supplies the relative base. A `$self` can hold userinfo: a
+reference by that URI finds the document, but such a URI is never requested from a
+host, and none can be a retrieval URI. Retrieval aliases remain usable
 and are observable as noncanonical when they differ. Empty `$self` resolves against
 a real retrieval URI; without a base it reports located `MissingResourceBase`.
 API Server URLs use the declaring source's retrieval context independently.
+When `$self` gives two documents one URI, or gives one the address another came from,
+both are admitted. A reference by that URI from another document reports
+`IdentityCollision`; references by another address resolve, and so does a document's
+reference to itself, by a fragment or by its own URI (RFC 3986 §4.4).
 Anonymous sources resolve local fragments. When an anonymous source has no
 description base, its modern Schema Objects use a private base to resolve
 relative identifiers and references within that source. Relative OpenAPI

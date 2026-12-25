@@ -319,6 +319,11 @@ pub enum DiagnosticContext {
         /// Zero-based repeated value index, when applicable.
         item: Option<usize>,
     },
+    /// Unnamed part of a body given as a list of parts.
+    Part {
+        /// Zero-based position in the list.
+        index: usize,
+    },
     /// Caller parameter vector entry, independent of its exact value's source owner.
     Parameter {
         /// Index in the caller parameter vector.
@@ -372,6 +377,7 @@ impl fmt::Debug for DiagnosticContext {
                 .field("index", index)
                 .field("item", item)
                 .finish_non_exhaustive(),
+            Self::Part { index } => f.debug_struct("Part").field("index", index).finish(),
             Self::Credential { .. } => f.write_str("Credential { .. }"),
             Self::PreparedRequest => f.write_str("PreparedRequest"),
             Self::CallerInput => f.write_str("CallerInput"),
@@ -1005,6 +1011,7 @@ impl fmt::Display for LocatedDisplay<'_> {
                     write!(f, "; item {item}")?;
                 }
             }
+            Some(DiagnosticContext::Part { index }) => write!(f, "; part {index}")?,
             Some(DiagnosticContext::Parameter { name, .. }) => {
                 f.write_str("; parameter ")?;
                 display_name(f, name)?;
@@ -1022,9 +1029,36 @@ impl fmt::Display for LocatedDisplay<'_> {
         Ok(())
     }
 }
+/// The characters of `name` with "…" for the userinfo of each URI in it, which can be a password.
+/// A name or a JSON pointer, where `~1` is a slash, can hold the URI of an OpenAPI 3.2 document.
+/// Each authority is read whole before any of it is given out, so a caller can stop anywhere.
+fn without_userinfo(name: &str) -> impl Iterator<Item = char> + '_ {
+    let mut at = 0;
+    let mut hidden = false;
+    std::iter::from_fn(move || {
+        let (before, rest) = name.split_at(at);
+        let end = [("://", "/"), (":~1~1", "~1")]
+            .into_iter()
+            .find_map(|(mark, end)| before.ends_with(mark).then_some(end));
+        if let (Some(end), false) = (end, hidden) {
+            let authority = rest[..rest.find(end).unwrap_or(rest.len())]
+                .split(['?', '#'])
+                .next();
+            if let Some(length) = authority.and_then(|authority| authority.rfind('@')) {
+                at += length;
+                hidden = true;
+                return Some('…');
+            }
+        }
+        hidden = false;
+        let c = rest.chars().next()?;
+        at += c.len_utf8();
+        Some(c)
+    })
+}
 fn display_name(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
     f.write_str("\"")?;
-    let mut chars = name.chars();
+    let mut chars = without_userinfo(name);
     for c in chars.by_ref().take(256) {
         for escaped in c.escape_debug() {
             write!(f, "{escaped}")?;

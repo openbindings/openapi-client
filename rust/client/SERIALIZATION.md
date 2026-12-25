@@ -50,15 +50,12 @@ JSON null gives `?null`. An omitted optional parameter leaves independent query
 pairs alone. A supplied JSON value cannot share its query with a fixed pair or
 a query API key.
 
-A named 3.2 multipart request can carry an object as a URL-encoded part with
-its own named encoding rules. It can also carry items as `multipart/mixed` parts
-with positional rules. The outer array supplies occurrences of the named field.
-Each inner array supplies positions in one mixed part. For example, `[[1]]`
-can carry one JSON number in one mixed part. `[1]` lacks the inner array.
-Use explicit JSON, plain text or octet-stream media for supplied positions.
-Top-level positional multipart and another nesting level remain unsupported.
-`itemSchema`, `prefixEncoding` and `itemEncoding` of a form-data body refuse named
-fields, unless its schema describes an object, which has no items.
+A 3.2 part can carry an object as a URL-encoded form with its own named encoding
+rules, or an array as `multipart/*` parts with positional rules. For a named field
+the outer array supplies occurrences, and each inner array the positions in one part.
+For example, `[[1]]` can carry one JSON number in one mixed part. `[1]` lacks the
+inner array. [Lists of parts and nested content](FORMS.md) has the rules, also for a
+body that is itself a list. Another nesting level remains unsupported.
 A form-data part leaves out any other header its Encoding Object declares, as
 RFC 7578 §4.8 says, also when it is required. See the [form tests](tests/forms.rs).
 See [the serialization policies](https://github.com/openbindings/openapi-client/blob/main/docs/policies.md#cp27).

@@ -216,7 +216,7 @@ impl ResourceInput {
     }
     /// Supply bytes at an absolute fragment-free retrieval URI, including custom schemes.
     pub fn at(uri: &str, bytes: impl Into<Arc<[u8]>>) -> Result<Self, Diagnostic> {
-        absolute_uri(uri, false)?;
+        retrieval_uri(uri)?;
         Ok(Self {
             retrieval: Some(uri.to_owned()),
             ..Self::anonymous(bytes)
@@ -229,7 +229,7 @@ impl ResourceInput {
         aliases: impl IntoIterator<Item = String>,
     ) -> Result<Self, Diagnostic> {
         for alias in aliases {
-            absolute_uri(&alias, false)?;
+            retrieval_uri(&alias)?;
             self.aliases.push(alias);
         }
         Ok(self)
@@ -662,8 +662,9 @@ impl DocumentBuilder {
                         id,
                         &resource.json.root(),
                         pending.iter().map(|s| s.as_str()),
+                        std::iter::empty(),
                         &self.admission.aliases,
-                        |id| self.resources[self.admission.indices[&id]].json.root(),
+                        |id| &self.resources[self.admission.indices[&id]],
                         cancellation,
                     )
                     .map_err(fail)?;
@@ -676,7 +677,7 @@ impl DocumentBuilder {
                             reserve_vec(&mut updated.aliases, self.graph_limits.identities);
                             updated.aliases.push(alias.clone());
                         }
-                        self.admission.aliases.extend(identities);
+                        self.admission.identify(identities);
                         self.admission.metadata = self.admission.metadata.plus(extra);
                     }
                     return Ok(id);
@@ -834,14 +835,11 @@ impl DocumentBuilder {
         let identities = stage_aliases(
             id,
             &resource.json.root(),
-            resource
-                .aliases
-                .iter()
-                .map(String::as_str)
-                .chain(resource.canonical.as_deref())
-                .chain(resource.canonical.as_deref().map(without_fragment)),
+            resource.aliases.iter().map(String::as_str),
+            (resource.canonical.as_deref().into_iter())
+                .flat_map(|uri| [uri, without_fragment(uri)]),
             &self.admission.aliases,
-            |id| self.resources[self.admission.indices[&id]].json.root(),
+            |id| &self.resources[self.admission.indices[&id]],
             cancellation,
         )?;
         cancellation.check()?;
@@ -851,7 +849,7 @@ impl DocumentBuilder {
         self.admission.nodes = nodes.saturating_add(resource.json.node_count());
         self.admission.retained_bytes = retained.saturating_add(resource.json.retained_bytes());
         self.admission.metadata = self.admission.metadata.plus(resource.metadata());
-        self.admission.aliases.extend(identities);
+        self.admission.identify(identities);
         self.admission.indices.insert(id, self.resources.len());
         reserve_vec(&mut self.resources, self.graph_limits.resources);
         self.resources.push(Arc::new(resource));
@@ -990,11 +988,28 @@ impl DocumentBuilder {
 #[derive(Clone, Default)]
 struct Admission {
     aliases: HashMap<String, ResourceId>,
+    /// Identities that `$self` gives a second document, with one of its other claimants. Only a
+    /// reference by such a URI fails. An address the host obtained a document from keeps its
+    /// place in `aliases`, where a repeated admission finds it.
+    contested: HashMap<String, ResourceId>,
     indices: HashMap<ResourceId, usize>,
     original_bytes: usize,
     nodes: usize,
     retained_bytes: usize,
     metadata: MetadataUse,
+}
+
+impl Admission {
+    fn identify(&mut self, staged: Staged) {
+        self.aliases.extend(staged.aliases);
+        self.contested.extend(staged.contested);
+    }
+}
+/// The identities one admission adds, before anything is committed.
+#[derive(Default)]
+struct Staged {
+    aliases: HashMap<String, ResourceId>,
+    contested: HashMap<String, ResourceId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1148,13 +1163,23 @@ pub(crate) fn bound(
 fn absolute_uri(uri: &str, fragment: bool) -> Result<fluent_uri::UriRef<&str>, Diagnostic> {
     let parsed =
         fluent_uri::UriRef::parse(uri).map_err(|_| Diagnostic::new(Code::InvalidResourceUri))?;
-    if parsed.scheme().is_none()
-        || (!fragment && parsed.fragment().is_some())
-        || parsed.authority().is_some_and(|a| a.userinfo().is_some())
-    {
+    if parsed.scheme().is_none() || (!fragment && parsed.fragment().is_some()) {
         return Err(Diagnostic::new(Code::InvalidResourceUri));
     }
     Ok(parsed)
+}
+/// An address a host obtained a document from. One with userinfo is never dereferenced, so no
+/// document comes from it.
+fn retrieval_uri(uri: &str) -> Result<(), Diagnostic> {
+    absolute_uri(uri, false)?;
+    if has_userinfo(uri) {
+        return Err(Diagnostic::new(Code::InvalidResourceUri));
+    }
+    Ok(())
+}
+fn has_userinfo(uri: &str) -> bool {
+    fluent_uri::UriRef::parse(uri)
+        .is_ok_and(|uri| uri.authority().is_some_and(|a| a.userinfo().is_some()))
 }
 pub(crate) fn without_fragment(uri: &str) -> &str {
     uri.split_once('#').map_or(uri, |(s, _)| s)
@@ -1197,9 +1222,6 @@ pub(crate) fn resolve_scoped(
 ) -> Result<ScopedUri<String>, Diagnostic> {
     let parsed = fluent_uri::UriRef::parse(reference)
         .map_err(|_| Diagnostic::new(Code::InvalidResourceUri))?;
-    if parsed.authority().is_some_and(|a| a.userinfo().is_some()) {
-        return Err(Diagnostic::new(Code::InvalidResourceUri));
-    }
     let base = if parsed.scheme().is_some() {
         ScopedUri::public(reference)
     } else {
@@ -1221,8 +1243,13 @@ pub(crate) fn identity_key(uri: &str) -> Result<String, Diagnostic> {
     bytes[..scheme_end].make_ascii_lowercase();
     if let Some(authority) = parsed.authority() {
         // An absolute URI's authority follows the scheme's colon and `//`.
-        let start = scheme_end + 3;
-        bytes[start..start + authority.as_str().len()].make_ascii_lowercase();
+        // Userinfo is not part of the host, whose case alone is folded.
+        let userinfo = authority
+            .userinfo()
+            .map_or(0, |user| user.as_str().len() + 1);
+        let start = scheme_end + 3 + userinfo;
+        let end = scheme_end + 3 + authority.as_str().len();
+        bytes[start..end].make_ascii_lowercase();
     }
     let mut i = 0;
     while i < bytes.len() {
@@ -1236,31 +1263,56 @@ pub(crate) fn identity_key(uri: &str) -> Result<String, Diagnostic> {
     }
     Ok(String::from_utf8(bytes).expect("URI is UTF-8"))
 }
-fn stage_aliases<'a>(
+/// `addresses` are where the host obtained the document, and `declared` is what its `$self` says.
+/// Two documents obtained from one address contradict each other. Where `$self` is one side, both
+/// are kept and the URI is contested.
+fn stage_aliases<'a, 'r>(
     id: ResourceId,
     source: &Value,
-    aliases: impl Iterator<Item = &'a str>,
+    addresses: impl Iterator<Item = &'a str>,
+    declared: impl Iterator<Item = &'a str>,
     existing: &HashMap<String, ResourceId>,
-    previous_source: impl Fn(ResourceId) -> Value,
+    resource: impl Fn(ResourceId) -> &'r Resource,
     cancellation: &crate::Cancellation,
-) -> Result<HashMap<String, ResourceId>, Diagnostic> {
-    let mut pending = HashMap::new();
-    for alias in aliases {
+) -> Result<Staged, Diagnostic> {
+    let mut staged = Staged::default();
+    for alias in addresses {
         cancellation.check()?;
         let key = identity_key(alias)?;
         match existing.get(&key) {
             Some(previous) if *previous != id => {
-                return Err(
-                    source.locate(Diagnostic::identity_collision(&previous_source(*previous)))
-                );
+                let holder = resource(*previous);
+                let obtained = |uri: &String| identity_key(uri).is_ok_and(|held| held == key);
+                if holder.aliases.iter().any(obtained) {
+                    let collision = Diagnostic::identity_collision(&holder.json.root());
+                    return Err(source.locate(collision));
+                }
+                staged.contested.insert(key.clone(), *previous);
+                staged.aliases.insert(key, id);
             }
             Some(_) => {}
             None => {
-                pending.insert(key, id);
+                staged.aliases.insert(key, id);
             }
         }
     }
-    Ok(pending)
+    for uri in declared {
+        cancellation.check()?;
+        let key = identity_key(uri)?;
+        if staged.aliases.contains_key(&key) {
+            continue;
+        }
+        match existing.get(&key) {
+            Some(previous) if *previous != id => {
+                staged.contested.insert(key, id);
+            }
+            Some(_) => {}
+            None => {
+                staged.aliases.insert(key, id);
+            }
+        }
+    }
+    Ok(staged)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1287,6 +1339,9 @@ pub(crate) struct Graph {
     pub limits: GraphLimits,
     admission: Admission,
     pub(crate) contexts: HashMap<NodeKey, Context>,
+    /// What references to a whole OpenAPI 3.2 document read its root as, beside the OpenAPI
+    /// Object it is: a node is read as the type the referring position expects.
+    root_readings: HashMap<NodeKey, Vec<Context>>,
     /// The objects local references name at places that give an object no kind, each with the
     /// kind and edition one reference gives it.
     untyped: Vec<(NodeKey, (ReferenceKind, Edition))>,
@@ -1311,6 +1366,7 @@ impl Graph {
             limits,
             admission,
             contexts: HashMap::new(),
+            root_readings: HashMap::new(),
             untyped: Vec::new(),
             schemas: crate::schema::SchemaIndex::default(),
             defer_duplicate_schema_anchors: false,
@@ -1354,11 +1410,22 @@ impl Graph {
         let mut edges = 0usize;
         while let Some((node, context)) = queue.pop_front() {
             cancellation.check()?;
-            if let Some(previous) = graph.contexts.insert(key(&node), context) {
-                if previous != context {
-                    return Err(node.error(Code::ConflictingObjectContext));
+            match graph.contexts.get(&key(&node)) {
+                None => {
+                    graph.contexts.insert(key(&node), context);
                 }
-                continue;
+                Some(previous) if *previous == context => continue,
+                Some(_)
+                    if matches!(context.kind, ObjectKind::Reference(kind)
+                        if graph.reads_root(&node, kind, context.edition)) =>
+                {
+                    let readings = graph.root_readings.entry(key(&node)).or_default();
+                    if readings.contains(&context) {
+                        continue;
+                    }
+                    readings.push(context);
+                }
+                Some(_) => return Err(node.error(Code::ConflictingObjectContext)),
             }
             if let ObjectKind::Reference(kind) = context.kind
                 && let Some(reference) = node.get("$ref")
@@ -1384,6 +1451,14 @@ impl Graph {
                         enqueue(
                             &mut queue,
                             resource.json.root(),
+                            ObjectKind::Reference(kind),
+                            context.edition,
+                            graph.limits.nodes,
+                        )?;
+                    } else if graph.reads_root(&target, kind, context.edition) {
+                        enqueue(
+                            &mut queue,
+                            target,
                             ObjectKind::Reference(kind),
                             context.edition,
                             graph.limits.nodes,
@@ -1425,9 +1500,11 @@ impl Graph {
             let order = |target: &UntypedTarget| self.admission.indices[&target.resource];
             (order(a), &a.pointer).cmp(&(order(b), &b.pointer))
         });
-        let admitted = self.admission.metadata.layouts;
-        targets.truncate(self.limits.layout_roots.saturating_sub(admitted));
         targets
+    }
+    pub(crate) fn layout_roots_left(&self) -> usize {
+        let admitted = self.admission.metadata.layouts;
+        self.limits.layout_roots.saturating_sub(admitted)
     }
     pub(crate) fn resource(&self, id: ResourceId) -> Option<&Resource> {
         self.admission
@@ -1446,10 +1523,34 @@ impl Graph {
         self.owner(value).ok()?.retrieval.as_deref()
     }
     pub(crate) fn context(&self, node: &Value, kind: ReferenceKind) -> Result<Edition, Diagnostic> {
-        match self.contexts.get(&key(node)) {
-            Some(context) if context.kind == ObjectKind::Reference(kind) => Ok(context.edition),
-            _ => Err(node.error(Code::WrongReferenceKind)),
-        }
+        let node_key = key(node);
+        self.contexts
+            .get(&node_key)
+            .into_iter()
+            .chain(self.root_readings.get(&node_key).into_iter().flatten())
+            .find(|context| context.kind == ObjectKind::Reference(kind))
+            .map(|context| context.edition)
+            .ok_or_else(|| node.error(Code::WrongReferenceKind))
+    }
+    /// Whether a reference expecting `kind` reads `target`, the root of an OpenAPI 3.2 document,
+    /// as that object. A Callback Object is left out: it has a Path Item under any name, so it
+    /// would read the document's own members as other objects than they are.
+    fn reads_root(&self, target: &Value, kind: ReferenceKind, edition: Edition) -> bool {
+        edition == Edition::OpenApi32
+            && kind != ReferenceKind::Callback
+            && self.contexts.get(&key(target))
+                == Some(&Context {
+                    kind: ObjectKind::Document,
+                    edition,
+                })
+    }
+    /// Every interpretation of an admitted object.
+    pub(crate) fn interpretations(&self) -> impl Iterator<Item = (NodeKey, Context)> {
+        let roots = self.root_readings.iter();
+        self.contexts
+            .iter()
+            .map(|(node, context)| (*node, *context))
+            .chain(roots.flat_map(|(node, all)| all.iter().map(|context| (*node, *context))))
     }
     fn children(
         &self,
@@ -1705,6 +1806,12 @@ impl Graph {
                                 && resource.json.root().get("swagger").is_none()
                             {
                                 child(resource.json.root(), refs(ReferenceKind::SecurityScheme))?;
+                            } else if self.reads_root(
+                                &target,
+                                ReferenceKind::SecurityScheme,
+                                edition,
+                            ) {
+                                child(target, refs(ReferenceKind::SecurityScheme))?;
                             }
                         }
                     }
@@ -1779,11 +1886,36 @@ impl Graph {
         let uri = resolve_scoped(reference, base).map_err(|e| source.locate(e))?;
         let fragment = decode_fragment(uri.text.split_once('#').map_or("", |(_, f)| f), source)?;
         let normalized = identity_key(&uri.text)?;
+        let owner = self.owner(source)?;
+        let same = |uri: &str, id: &str| identity_key(uri).is_ok_and(|key| key == id);
+        // A reference by the URI of the document it stands in is to that document (RFC 3986
+        // §4.4), whatever other document gives the same one.
+        let own = (owner.base.as_deref())
+            .filter(|base| {
+                let root = without_fragment(&normalized);
+                uri.private.is_none()
+                    && self.admission.contested.contains_key(root)
+                    && same(base, root)
+            })
+            .map(|base| owner.canonical.as_deref().unwrap_or(base));
         let lookup = |id: &str| -> Result<_, Diagnostic> {
             self.schemas.check_identity(self, uri.private, id)?;
+            if uri.private.is_none()
+                && let Some(other) = self.admission.contested.get(id)
+                && !self.schemas.identifies(id)
+            {
+                if let Some(own) = own {
+                    let named = !id.contains('#') || same(own, id);
+                    return Ok(named.then_some((owner.id.0, 0)));
+                }
+                let first = self.value((self.admission.aliases[id].0, 0));
+                return Err(self
+                    .value((other.0, 0))
+                    .locate(Diagnostic::identity_collision(&first)));
+            }
             Ok(self.indexed_identity(uri.private, id))
         };
-        let exact = lookup(&normalized)?;
+        let exact = lookup(&normalized)?.filter(|key| own.is_none() || key.0 == owner.id.0);
         // Exact URI matches bypass the lexical fragment lookup. Check their
         // anchor ownership too, including when both declarations share a node.
         if self.defer_duplicate_schema_anchors
@@ -1798,6 +1930,11 @@ impl Graph {
             None => exact,
             Some((root_key, _)) => lookup(root_key)?,
         };
+        // A document can be known by a URI with userinfo, which OpenAPI 3.2 `$self` allows. Where
+        // none is, that URI is not dereferenced, so no resource is asked for.
+        if root.or(exact).is_none() && uri.private.is_none() && has_userinfo(&uri.text) {
+            return Err(source.error(Code::InvalidResourceUri));
+        }
         Ok(Address {
             root,
             exact,
@@ -2409,13 +2546,7 @@ mod ownership_tests {
         let mut metadata = MetadataUse::default();
         for (index, resource) in builder.resources.iter().enumerate() {
             assert_eq!(builder.admission.indices.get(&resource.id), Some(&index));
-            for alias in resource
-                .aliases
-                .iter()
-                .map(String::as_str)
-                .chain(resource.canonical.as_deref())
-                .chain(resource.canonical.as_deref().map(without_fragment))
-            {
+            for alias in &resource.aliases {
                 let previous = aliases.insert(identity_key(alias).unwrap(), resource.id);
                 assert!(previous.is_none_or(|id| id == resource.id));
             }
@@ -2425,7 +2556,29 @@ mod ownership_tests {
             metadata = metadata.plus(resource.metadata());
         }
         assert_eq!(builder.admission.indices.len(), builder.resources.len());
+        let mut contested = HashSet::new();
+        for resource in &builder.resources {
+            for uri in resource
+                .canonical
+                .iter()
+                .flat_map(|uri| [uri.as_str(), without_fragment(uri)])
+            {
+                let key = identity_key(uri).unwrap();
+                if *aliases.entry(key.clone()).or_insert(resource.id) != resource.id {
+                    contested.insert(key);
+                }
+            }
+        }
         assert_eq!(builder.admission.aliases, aliases);
+        assert_eq!(
+            builder
+                .admission
+                .contested
+                .keys()
+                .cloned()
+                .collect::<HashSet<_>>(),
+            contested
+        );
         assert_eq!(builder.totals(), totals);
         assert_eq!(builder.metadata_total(), metadata);
     }
@@ -2482,20 +2635,17 @@ mod ownership_tests {
         assert_eq!(builder.resources[0].aliases.len(), 2);
         check_admission(&builder);
 
-        // A new source's canonical collision also rolls back its retrieval key.
-        let failure = builder
-            .add(ResourceInput::at("https://docs.example/uncommitted", bytes.clone()).unwrap())
-            .unwrap_err();
-        assert_eq!(failure.code(), Code::IdentityCollision);
-        assert!(
-            !builder
-                .admission
-                .aliases
-                .contains_key("https://docs.example/uncommitted")
-        );
-        check_admission(&builder);
-
         let doc = builder.build(entry).unwrap();
+        {
+            // A second document with the same `$self` is admitted beside the first.
+            let mut both = DocumentBuilder::from_document(&doc);
+            let second = both
+                .add(ResourceInput::at("https://docs.example/second", bytes.clone()).unwrap())
+                .unwrap();
+            assert_ne!(second, entry);
+            assert_eq!(both.admission.contested.len(), 2);
+            check_admission(&both);
+        }
         let weak = Arc::downgrade(&doc.0);
         let mut fork = DocumentBuilder::from_document(&doc);
         check_admission(&fork);

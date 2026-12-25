@@ -369,7 +369,8 @@ fn wire(
     let values = match field {
         Some(ReadyValue::One(part)) => match &part.payload {
             Payload::Value(value) => value.elements(),
-            Payload::Bytes(_) => None,
+            // Nested content is given for one part, whose own schema this is.
+            Payload::Bytes(_) | Payload::Parts(_) | Payload::Fields(_) | Payload::Items(_) => None,
         },
         _ => None,
     };
@@ -538,6 +539,12 @@ fn matches_part(
             Ok(sites
                 .into_iter()
                 .all(|site| graph.value(site).as_bool() != Some(false)))
+        }
+        Payload::Parts(_) | Payload::Items(_) => {
+            Ok(member_items(graph, schema, ValueKind::Array, None, facts)?.is_some())
+        }
+        Payload::Fields(_) => {
+            Ok(member_items(graph, schema, ValueKind::Object, None, facts)?.is_some())
         }
         Payload::Value(v) => {
             let mut pending = vec![(schema.clone(), v.clone())];

@@ -853,9 +853,29 @@ fn local_references_name_the_targets_that_need_a_layout() {
         named(&builder.build(id).unwrap()),
         [("/x-shared/next".to_owned(), ReferenceKind::Response)]
     );
+    // The limit on layout roots takes no target away, so a caller knows what it leaves untyped.
+    assert_eq!(document.layout_roots_left(), 16_384);
     let mut limits = GraphLimits::default();
     limits.layout_roots = 1;
-    assert_eq!(named(&build(limits).0).len(), 1);
+    let (document, id) = build(limits);
+    assert_eq!(named(&document).len(), 2);
+    assert_eq!(document.layout_roots_left(), 1);
+    let targets = document.untyped_targets();
+    let layout = |count: usize| {
+        (targets.iter().take(count)).fold(ResourceLayout::new(), |layout, target| {
+            layout.protocol(&*target.pointer, target.kind, target.edition)
+        })
+    };
+    let mut builder = DocumentBuilder::from_document(&document);
+    let error = builder.enrich_layout(id, layout(2)).unwrap_err();
+    assert_eq!(error.code(), Code::Limit);
+    builder.enrich_layout(id, layout(1)).unwrap();
+    let document = builder.build(id).unwrap();
+    assert_eq!(document.layout_roots_left(), 0);
+    assert_eq!(
+        named(&document),
+        [("/x-shared/r".to_owned(), ReferenceKind::Response)]
+    );
 }
 
 #[test]
@@ -921,4 +941,342 @@ fn failed_scheme_hops_count_toward_the_shared_descriptor_budget() {
     // Each alias costs a declaration, an attempted hop and an unavailable name.
     assert_eq!(inspect(5).unwrap_err().code(), Code::Limit);
     assert_eq!(inspect(6).unwrap().0.security.len(), 3);
+}
+
+fn named(identity: &str, paths: serde_json::Value, more: serde_json::Value) -> Vec<u8> {
+    let mut document = serde_json::json!({"openapi":"3.2.1","$self":identity,
+        "info":{"title":"Named","version":"1"},"servers":[{"url":"https://api.example"}],
+        "paths":paths});
+    for (name, value) in more.as_object().unwrap() {
+        document[name] = value.clone();
+    }
+    document.to_string().into_bytes()
+}
+
+/// `$self` can hold userinfo. A reference by that URI finds the document that is known by it, and
+/// one to any other document is refused without asking for a resource.
+#[test]
+fn a_self_uri_with_userinfo_locates_its_own_document_only() {
+    let me = "https://User@description.example/oad";
+    let items = serde_json::json!({"components":{"pathItems":{"items":{"get":{}}}}});
+    for (reference, found) in [
+        (
+            "https://User@description.example/oad#/components/pathItems/items",
+            true,
+        ),
+        (
+            "https://User@DESCRIPTION.example/oad#/components/pathItems/items",
+            true,
+        ),
+        ("oad#/components/pathItems/items", true),
+        ("#/components/pathItems/items", true),
+        (
+            "https://user@description.example/oad#/components/pathItems/items",
+            false,
+        ),
+        (
+            "https://description.example/oad#/components/pathItems/items",
+            false,
+        ),
+        (
+            "https://User@description.example/other#/components/pathItems/items",
+            false,
+        ),
+        ("other#/components/pathItems/items", false),
+    ] {
+        let paths = serde_json::json!({"/items":{"$ref":reference},"/ok":{"get":{}}});
+        let text = named(me, paths, items.clone());
+        let document = Document::parse(&text, None, Limits::default()).unwrap();
+        assert!(
+            document.operation("/ok", Method::Get).is_ok(),
+            "{reference}"
+        );
+        let site = document
+            .entry_resource()
+            .protocol_at("/paths/~1items", ReferenceKind::PathItem)
+            .unwrap();
+        match document.resolve_protocol(&site) {
+            Ok(resolved) => {
+                assert!(found, "{reference}");
+                assert_eq!(
+                    resolved.target.location().pointer,
+                    "/components/pathItems/items"
+                );
+            }
+            Err(error) => {
+                assert!(!found, "{reference}: {error}");
+                // The plain URI is another document, which a host may supply.
+                let plain = reference.starts_with("https://description");
+                assert_eq!(
+                    error.resource_need().is_some(),
+                    plain,
+                    "{reference}: {error}"
+                );
+                if !plain {
+                    assert_eq!(error.code(), Code::InvalidResourceUri, "{reference}");
+                }
+            }
+        }
+    }
+}
+
+/// A URI that names a whole OpenAPI 3.2 document, also through the fragment of its `$self`, is
+/// read as the object the reference expects. Fields such an object does not have are ignored.
+#[test]
+fn a_document_root_is_read_as_the_object_a_reference_expects() {
+    let me = "https://docs.example/main.json#identity";
+    for reference in [me, "https://docs.example/main.json", "main.json", "#", ""] {
+        let paths = serde_json::json!({"/items":{"$ref":reference}});
+        let more = serde_json::json!({"get":{"operationId":"root"},"security":[]});
+        let text = named(me, paths, more);
+        let document = Document::parse(&text, None, Limits::default()).unwrap();
+        let operation = document.operation("/items", Method::Get).unwrap();
+        assert_eq!(
+            operation.request().prepare().unwrap().target(),
+            "https://api.example/items",
+            "{reference:?}"
+        );
+    }
+    // The same root read as a parameter, schema included, and as a security scheme.
+    let paths = serde_json::json!({"/items":{"get":{"parameters":[{"$ref":me}]}}});
+    let more = serde_json::json!({"name":"q","in":"query","required":true,"schema":{"type":"integer"},
+        "type":"apiKey","components":{"securitySchemes":{"root":{"$ref":me}}},"security":[{"root":[]}]});
+    let document = Document::parse(named(me, paths, more), None, Limits::default()).unwrap();
+    let described = document
+        .operation("/items", Method::Get)
+        .unwrap()
+        .describe()
+        .unwrap();
+    assert_eq!(described.parameters.len(), 1);
+    assert_eq!(described.parameters[0].name(), "q");
+    assert_eq!(described.security.len(), 1);
+
+    // 3.1 gives a document no identity of its own, and there a root is an OpenAPI Object only.
+    let text = br##"{"openapi":"3.1.2","info":{"title":"Root","version":"1"},"get":{},
+        "paths":{"/items":{"$ref":"#"},"/ok":{"get":{}}}}"##;
+    let document = Document::parse(text, None, Limits::default()).unwrap();
+    assert!(document.operation("/ok", Method::Get).is_ok());
+    assert!(document.operation("/items", Method::Get).is_err());
+}
+
+/// Two documents can give one `$self`. Only a reference by that URI from another document is
+/// refused, with both documents named. Each stays usable by the address it came from, and by its
+/// own references: one by the URI of its own document has one answer (RFC 3986 §4.4).
+#[test]
+fn a_self_uri_two_documents_give_stops_only_references_by_it() {
+    let me = "https://docs.example/auth.json";
+    let part = |title: &str| {
+        let more = serde_json::json!({"components":{"parameters":{
+            "p":{"name":title,"in":"query"},"own":{"$ref":"#/components/parameters/p"},
+            "by-uri":{"$ref":"auth.json#/components/parameters/p"},
+            "by-full-uri":{"$ref":format!("{me}#/components/parameters/p")}}}});
+        named(me, serde_json::json!({}), more)
+    };
+    let get = |reference: &str| serde_json::json!({"get":{"parameters":[{"$ref":reference}]}});
+    let paths = serde_json::json!({
+        "/one":get("one.json#/components/parameters/own"),
+        "/two":get("two.json#/components/parameters/p"),
+        "/both":get("auth.json#/components/parameters/p"),
+        "/inside-one":get("one.json#/components/parameters/by-uri"),
+        "/inside-two":get("two.json#/components/parameters/by-full-uri"),
+        "/none":{"get":{}}});
+    let entry = serde_json::json!({"openapi":"3.2.1","info":{"title":"Entry","version":"1"},
+        "servers":[{"url":"https://api.example"}],"paths":paths});
+    let (one, two) = (part("one"), part("two"));
+    let documents = [("one.json", one.as_slice()), ("two.json", two.as_slice())];
+    for order in [[0, 1], [1, 0]] {
+        let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+        let id = builder
+            .add(input(
+                "https://docs.example/entry",
+                entry.to_string().as_bytes(),
+            ))
+            .unwrap();
+        for at in order {
+            let (name, bytes) = documents[at];
+            let add = |builder: &mut DocumentBuilder| {
+                builder
+                    .add(input(&format!("https://docs.example/{name}"), bytes))
+                    .unwrap()
+            };
+            // Admitting the same document again changes nothing.
+            assert_eq!(add(&mut builder), add(&mut builder));
+        }
+        let document = builder.build(id).unwrap();
+        let described = |path: &str| {
+            let operation = document.operation(path, Method::Get).unwrap();
+            let described = operation.describe()?;
+            let names = described.parameters.iter().map(|p| p.name().to_owned());
+            Ok::<Vec<_>, Diagnostic>(names.collect())
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(described("/none").unwrap(), none);
+        // A call that uses neither document is prepared as if they were not there.
+        let request = document.operation("/none", Method::Get).unwrap().request();
+        assert_eq!(
+            request.prepare().unwrap().target(),
+            "https://api.example/none"
+        );
+        for (path, name) in [
+            ("/one", "one"),
+            ("/two", "two"),
+            ("/inside-one", "one"),
+            ("/inside-two", "two"),
+        ] {
+            assert_eq!(described(path).unwrap(), [name], "{path}");
+        }
+        let error = described("/both").unwrap_err();
+        assert_eq!(error.code(), Code::IdentityCollision, "{error}");
+        assert!(error.resource_need().is_none());
+    }
+}
+
+/// A document obtained from an address is another one than a document whose `$self` is that
+/// address, in either order. Two documents obtained from one address still contradict each other.
+#[test]
+fn a_self_uri_and_an_address_can_be_the_same() {
+    let me = "https://docs.example/auth.json";
+    let claims = named(me, serde_json::json!({}), serde_json::json!({}));
+    let held = br#"{"components":{}}"#;
+    let documents = [
+        ("https://docs.example/claims.json", &claims[..]),
+        (me, &held[..]),
+    ];
+    for order in [[0, 1], [1, 0]] {
+        let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+        let ids = order.map(|at| {
+            builder
+                .add(input(documents[at].0, documents[at].1))
+                .unwrap()
+        });
+        assert_ne!(ids[0], ids[1]);
+        for at in order {
+            let again = builder
+                .add(input(documents[at].0, documents[at].1))
+                .unwrap();
+            assert!(ids.contains(&again));
+        }
+        let error = builder.add(input(me, b"{}")).unwrap_err();
+        assert_eq!(error.code(), Code::IdentityCollision);
+    }
+}
+
+/// Userinfo can be a password (RFC 3986 §3.2.1). Neither what is said of an error nor of the
+/// value that carries it shows the one of a `$self`, also where a name or a pointer holds that URI.
+#[test]
+fn no_error_shows_the_userinfo_of_a_self_uri() {
+    let me = "https://user:hidden-word@docs.example/auth.json";
+    let missing = format!("{me}#/components/parameters/missing");
+    let scheme = format!("{me}#/components/securitySchemes/missing");
+    let requirement = serde_json::json!({(scheme.as_str()):[]});
+    let get = |reference: &str| serde_json::json!({"get":{"parameters":[{"$ref":reference}]}});
+    let paths = serde_json::json!({
+        "/missing":get(&missing),
+        "/other":get("other.json#/components/parameters/p"),
+        "/shared":get("https://user:hidden-word@docs.example/part.json#/components/parameters/p"),
+        "/login":{"get":{"security":[requirement]}}});
+    // A place whose pointer holds the URI, and which is no object of the expected kind.
+    let more = serde_json::json!({"components":{"parameters":{
+        (me):{"$ref":"#/components/schemas/s"}},"schemas":{"s":{"$ref":scheme}}}});
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let entry = builder
+        .add(input("https://docs.example/entry", &named(me, paths, more)))
+        .unwrap();
+    let part = "https://user:hidden-word@docs.example/part.json";
+    for name in ["one", "two"] {
+        let bytes = named(
+            part,
+            serde_json::json!({}),
+            serde_json::json!({"tags":[{"name":name}]}),
+        );
+        builder
+            .add(input(&format!("https://docs.example/{name}"), &bytes))
+            .unwrap();
+    }
+    let document = builder.build(entry).unwrap();
+    let mut errors = Vec::new();
+    for path in ["/missing", "/other", "/shared"] {
+        let operation = document.operation(path, Method::Get).unwrap();
+        errors.push(operation.describe().unwrap_err());
+    }
+    let login = document.operation("/login", Method::Get).unwrap();
+    errors.push(login.request().security(0).prepare().unwrap_err());
+    let site = document
+        .entry_resource()
+        .protocol_at(
+            &format!("/components/parameters/{}", me.replace('/', "~1")),
+            ReferenceKind::Parameter,
+        )
+        .unwrap();
+    errors.push(document.resolve_protocol(&site).unwrap_err());
+    for error in errors {
+        let said = format!(
+            "{error} {error:?} {error:#?} {}",
+            error.display_with_location()
+        );
+        let more = format!("{:?} {:?}", error.reason(), error.resource_need());
+        assert!(
+            !format!("{said} {more}").contains("hidden-word"),
+            "{said} {more}"
+        );
+    }
+}
+
+/// What an error shows of a name, by the caller's name and by the pointer that holds it.
+fn shown(name: &str) -> [String; 2] {
+    let paths = serde_json::json!({"/x":{"get":{"parameters":[
+        {"name":"p","in":"query","content":{(name):3}}]}}});
+    let bytes = named("https://docs.example/", paths, serde_json::json!({}));
+    let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+    let entry = builder
+        .add(input("https://docs.example/entry", &bytes))
+        .unwrap();
+    let document = builder.build(entry).unwrap();
+    let operation = document.operation("/x", Method::Get).unwrap();
+    let place = operation.describe().unwrap_err();
+    let pointer = &place.location().unwrap().pointer;
+    assert!(pointer.ends_with(&name.replace('/', "~1")));
+    let query = ParameterLocation::Query;
+    let request = operation.request().sensitive_parameter(query, name, "v");
+    let given = request.prepare().unwrap_err();
+    let start = std::time::Instant::now();
+    let shown = [given, place].map(|error| error.display_with_location().to_string());
+    // Work that grows with the square of these names takes a minute. This takes milliseconds.
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    shown
+}
+
+/// An error shows 256 characters of a name. A userinfo that starts among them is hidden, also
+/// where it or its "@" comes after the last of them.
+#[test]
+fn the_end_of_a_shown_name_hides_a_userinfo() {
+    for before in 0..300 {
+        for (more, after) in [(0, ""), (0, "/part"), (300, ""), (300, "/part")] {
+            let start = "a".repeat(before);
+            let user = "u".repeat(more);
+            let name = format!("{start}https://{user}hidden-word@docs.example{after}");
+            for shown in shown(&name) {
+                // No piece of either, at whatever character the cut falls.
+                assert!(!shown.contains("//h") && !shown.contains("~1h"), "{shown}");
+                assert!(!shown.contains("//u") && !shown.contains("~1u"), "{shown}");
+            }
+        }
+    }
+    let [given, place] = shown("https://user:hidden-word@docs.example/a?b=https://c@d/e@f");
+    assert!(
+        given.contains(r#""https://…@docs.example/a?b=https://…@d/e@f""#),
+        "{given}"
+    );
+    assert!(
+        place.contains(r#"https:~1~1…@docs.example~1a?b=https:~1~1…@d~1e@f""#),
+        "{place}"
+    );
+}
+
+/// A document can hold a name of its own length. The work of showing it does not grow with the
+/// square of that length.
+#[test]
+fn an_error_shows_a_name_of_megabytes_without_rescanning_it() {
+    let [_, place] = shown(&"://a@/".repeat(700_000));
+    assert!(place.len() < 2000, "{}", place.len());
 }

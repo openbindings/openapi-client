@@ -1,11 +1,13 @@
 //! Finite logical named forms. Encoding is internal to shared request preparation.
 pub(crate) mod composition;
+mod parts;
 use crate::diagnostics::{Code, DiagnosticContext, DiagnosticReason, LimitKind};
 use crate::exact::{Value, ValueKind};
 use crate::inspect::{Edition, FieldRequirement};
 use crate::prepare::{FieldDeclarations, MediaDeclaration};
 use crate::schema_facts::{FactWork, SchemaSelection};
 use crate::{Cancellation, Diagnostic, Limits};
+pub(crate) use parts::{PartList, encode_list};
 use std::{borrow::Cow, fmt, sync::Arc};
 
 /// How a name or value is percent-encoded in a URL-encoded request body.
@@ -75,7 +77,8 @@ pub enum FormReason {
     UnsupportedCoding,
     /// Named and positional Encoding Objects appear on the same representation.
     ConflictingEncodings,
-    /// Positional or nested multipart needs a richer body representation.
+    /// The value and the selected media type do not make one supported structure: a form, a
+    /// list of parts, or one level of content nested in a part.
     StructuredMultipart,
     /// The supplied multipart form yields no parts.
     EmptyMultipart,
@@ -83,8 +86,11 @@ pub enum FormReason {
     PartMediaRequired,
     /// A supplied part media type does not match its declaration.
     PartMediaMismatch,
-    /// The library owns Content-Type, Content-Disposition and boundary framing.
+    /// The library owns Content-Type, Content-Transfer-Encoding, the Content-Disposition of
+    /// form data and boundary framing.
     FramingConflict,
+    /// The Encoding Object of an unnamed part does not declare a supplied header.
+    UndeclaredHeader,
     /// A part's metadata was assigned more than once.
     DuplicateMetadata,
     /// A name or filename holds a control character, or a filename holds a `"` or `\` that
@@ -129,7 +135,8 @@ impl fmt::Debug for FiniteBytes<'_> {
 }
 /// Name-free finite content with optional representation metadata.
 /// Metadata may borrow caller storage; this object grows no hidden collections.
-/// Caller-supplied part headers are not an input route.
+/// Only an unnamed part takes a header, as the value of one that its Encoding Object
+/// declares ([`header`](Self::header)). Free header fields are not an input route.
 ///
 /// ```compile_fail,E0599
 /// use dynamic_openapi_client::{form::Part, Header};
@@ -156,6 +163,39 @@ impl<'a> Part<'a> {
     pub fn bytes(v: impl Into<FiniteBytes<'a>>) -> Self {
         Self::new(Payload::Bytes(AdmittedBytes::from(v.into())))
     }
+    /// Supply the unnamed parts of a part that is itself `multipart/*` other than
+    /// `multipart/form-data`, in order (OpenAPI 3.2 §4.15.2). An exact array does the same
+    /// where no inner part needs metadata of its own.
+    pub fn multipart(parts: Vec<Part<'a>>) -> Self {
+        let duplicate = parts.iter().any(|part| part.duplicate);
+        Self {
+            duplicate,
+            ..Self::new(Payload::Parts(
+                parts.into_iter().map(|part| part.ready).collect(),
+            ))
+        }
+    }
+    /// Supply the named fields of a part or field that is itself a form, URL-encoded or form
+    /// data (OpenAPI 3.2 §4.15.2). An exact object does the same where no inner field needs
+    /// metadata of its own.
+    pub fn form_fields(fields: Vec<FormField<'a>>) -> Self {
+        Self::fields(fields, Payload::Fields)
+    }
+    /// Supply a part that is itself form data given as a list, one part per field, whose names
+    /// may repeat.
+    pub fn form_items(fields: Vec<FormField<'a>>) -> Self {
+        Self::fields(fields, Payload::Items)
+    }
+    fn fields(fields: Vec<FormField<'a>>, payload: fn(Vec<ReadyField<'a>>) -> Payload<'a>) -> Self {
+        let mut duplicate = false;
+        let fields = fields.into_iter().map(|field| {
+            let (field, repeated) = field.ready();
+            duplicate |= repeated;
+            field
+        });
+        let part = Self::new(payload(fields.collect()));
+        Self { duplicate, ..part }
+    }
     fn new(payload: Payload<'a>) -> Self {
         Self {
             ready: ReadyPart {
@@ -163,6 +203,7 @@ impl<'a> Part<'a> {
                 payload,
                 filename: None,
                 media: None,
+                headers: Vec::new(),
             },
             duplicate: false,
         }
@@ -181,6 +222,15 @@ impl<'a> Part<'a> {
         self.ready.media = Some(v.into());
         self
     }
+    /// Give a header that the Encoding Object of this unnamed part declares its value, written
+    /// as a header parameter with the same `schema` or `content` is (OpenAPI 3.2 §4.15.1.1).
+    /// Names compare without case, and the part carries the declared spelling. Form data takes
+    /// no other headers (RFC 7578 §4.8), and `Content-Type` and `Content-Transfer-Encoding`
+    /// follow from the part's representation, so those refuse.
+    pub fn header(mut self, name: impl Into<Cow<'a, str>>, value: Value) -> Self {
+        self.ready.headers.push((name.into(), value));
+        self
+    }
 }
 impl fmt::Debug for Part<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -195,7 +245,22 @@ enum FormValue<'a> {
     /// One resource/value carrying part metadata.
     Part(Part<'a>),
     /// One logical array whose items carry individual metadata or binary data.
-    Parts(&'a [Part<'a>]),
+    Parts(PartArray<'a>),
+}
+/// The items of a logical array, borrowed until admission or owned by the field.
+#[derive(Clone)]
+enum PartArray<'a> {
+    Borrowed(&'a [Part<'a>]),
+    Owned(Vec<Part<'a>>),
+}
+impl<'a> std::ops::Deref for PartArray<'a> {
+    type Target = [Part<'a>];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(parts) => parts,
+            Self::Owned(parts) => parts,
+        }
+    }
 }
 impl fmt::Debug for FormValue<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -243,7 +308,11 @@ impl<'a> FormField<'a> {
     }
     /// Supply an explicit array of finite parts.
     pub fn parts(name: impl Into<Cow<'a, str>>, parts: &'a [Part<'a>]) -> Self {
-        Self::new(name, FormValue::Parts(parts))
+        Self::new(name, FormValue::Parts(PartArray::Borrowed(parts)))
+    }
+    /// Supply an explicit array of finite parts that the field owns, as nested content does.
+    pub fn owned_parts(name: impl Into<Cow<'a, str>>, parts: Vec<Part<'a>>) -> Self {
+        Self::new(name, FormValue::Parts(PartArray::Owned(parts)))
     }
     fn new(name: impl Into<Cow<'a, str>>, value: FormValue<'a>) -> Self {
         Self {
@@ -253,6 +322,28 @@ impl<'a> FormField<'a> {
             format: None,
             duplicate_format: false,
         }
+    }
+    /// The field as nested content holds it, and whether metadata was assigned twice.
+    fn ready(self) -> (ReadyField<'a>, bool) {
+        let mut duplicate = self.duplicate_format;
+        let content = match self.value {
+            FormValue::Value(value) => ReadyValue::One(implicit_part(value)),
+            FormValue::Part(part) => {
+                duplicate |= part.duplicate;
+                ReadyValue::One(part.ready)
+            }
+            FormValue::Parts(parts) => {
+                duplicate |= parts.iter().any(|part| part.duplicate);
+                ReadyValue::Many(parts.iter().map(|part| part.ready.clone()).collect())
+            }
+        };
+        let field = ReadyField {
+            named_properties: self.named_properties,
+            format: self.format,
+            name: self.name,
+            content,
+        };
+        (field, duplicate)
     }
 }
 impl fmt::Debug for FormField<'_> {
@@ -282,6 +373,7 @@ pub(crate) struct Admission {
     parts: usize,
     work: usize,
     bytes: usize,
+    nested: bool,
 }
 impl Admission {
     pub(crate) fn field_name(&mut self, name: &str, limits: &Limits) -> Result<(), Diagnostic> {
@@ -317,7 +409,7 @@ impl Admission {
                         parts.len(),
                     ));
                 }
-                for p in *parts {
+                for p in parts.iter() {
                     self.part(&p.ready, p.duplicate, limits, cancel)?;
                 }
                 Ok(())
@@ -339,13 +431,7 @@ impl<'a> FormField<'a> {
         cancel: &Cancellation,
         visit: &mut impl FnMut(&Value),
     ) -> Result<(), Diagnostic> {
-        let mut part = |p: &Part<'a>| -> Result<(), Diagnostic> {
-            cancel.check()?;
-            if let Payload::Value(v) = &p.ready.payload {
-                visit(v);
-            }
-            Ok(())
-        };
+        let mut part = |p: &Part<'a>| -> Result<(), Diagnostic> { p.ready.values(cancel, visit) };
         match &self.value {
             FormValue::Value(v) => {
                 cancel.check()?;
@@ -353,7 +439,7 @@ impl<'a> FormField<'a> {
             }
             FormValue::Part(p) => part(p)?,
             FormValue::Parts(ps) => {
-                for p in *ps {
+                for p in ps.iter() {
                     part(p)?;
                 }
             }
@@ -371,7 +457,7 @@ impl<'a> FormField<'a> {
             FormValue::Part(p) => ReadyValue::One(p.lower(exact, cancel)?),
             FormValue::Parts(ps) => {
                 let mut parts = Vec::with_capacity(ps.len());
-                for part in ps {
+                for part in ps.iter() {
                     cancel.check()?;
                     parts.push(part.clone().lower(exact, cancel)?);
                 }
@@ -395,6 +481,7 @@ impl<'a> Part<'a> {
     ) -> Result<ReadyPart<'a>, Diagnostic> {
         cancel.check()?;
         let mut ready = self.ready;
+        // Nested content already holds exact values.
         if let Payload::Value(value) = ready.payload {
             ready.payload = Payload::Value(exact(value));
         }
@@ -429,6 +516,12 @@ impl AdmittedBytes<'_> {
 enum Payload<'a> {
     Value(Value),
     Bytes(AdmittedBytes<'a>),
+    /// Unnamed parts of nested content.
+    Parts(Vec<ReadyPart<'a>>),
+    /// Named fields of a nested form.
+    Fields(Vec<ReadyField<'a>>),
+    /// Nested form data given as a list.
+    Items(Vec<ReadyField<'a>>),
 }
 fn value_media(kind: ValueKind) -> Option<&'static str> {
     match kind {
@@ -442,6 +535,8 @@ impl Payload<'_> {
         match self {
             Self::Value(v) => value_media(v.kind()),
             Self::Bytes(_) => Some("application/octet-stream"),
+            // The structure stands for an array or an object.
+            Self::Parts(_) | Self::Fields(_) | Self::Items(_) => Some("application/json"),
         }
     }
 }
@@ -457,12 +552,21 @@ enum ReadyValue<'a> {
     One(ReadyPart<'a>),
     Many(Vec<ReadyPart<'a>>),
 }
+impl<'a> ReadyValue<'a> {
+    fn parts(&self) -> &[ReadyPart<'a>] {
+        match self {
+            Self::One(part) => std::slice::from_ref(part),
+            Self::Many(parts) => parts,
+        }
+    }
+}
 #[derive(Clone)]
-struct ReadyPart<'a> {
+pub(crate) struct ReadyPart<'a> {
     explicit: bool,
     payload: Payload<'a>,
     filename: Option<Cow<'a, str>>,
     media: Option<Cow<'a, str>>,
+    headers: Vec<(Cow<'a, str>, Value)>,
 }
 fn implicit_part(v: Value) -> ReadyPart<'static> {
     ReadyPart {
@@ -470,6 +574,7 @@ fn implicit_part(v: Value) -> ReadyPart<'static> {
         payload: Payload::Value(v),
         filename: None,
         media: None,
+        headers: Vec::new(),
     }
 }
 // Convert only at the explicitly elected ownership boundary. Fluent lowering
@@ -490,6 +595,18 @@ fn owned_text(text: Cow<'_, str>, cancel: &Cancellation) -> Result<Cow<'static, 
         }
     }
 }
+fn owned_fields(
+    fields: Vec<ReadyField<'_>>,
+    cancel: &Cancellation,
+) -> Result<Vec<ReadyField<'static>>, Diagnostic> {
+    fields.into_iter().map(|f| f.into_owned(cancel)).collect()
+}
+fn owned_parts(
+    parts: Vec<ReadyPart<'_>>,
+    cancel: &Cancellation,
+) -> Result<Vec<ReadyPart<'static>>, Diagnostic> {
+    parts.into_iter().map(|p| p.into_owned(cancel)).collect()
+}
 impl ReadyField<'_> {
     pub(crate) fn into_owned(
         self,
@@ -501,19 +618,40 @@ impl ReadyField<'_> {
             name: owned_text(self.name, cancel)?,
             content: match self.content {
                 ReadyValue::One(p) => ReadyValue::One(p.into_owned(cancel)?),
-                ReadyValue::Many(parts) => {
-                    let mut owned = Vec::with_capacity(parts.len());
-                    for part in parts {
-                        cancel.check()?;
-                        owned.push(part.into_owned(cancel)?);
-                    }
-                    ReadyValue::Many(owned)
-                }
+                ReadyValue::Many(parts) => ReadyValue::Many(owned_parts(parts, cancel)?),
             },
         })
     }
 }
 impl ReadyPart<'_> {
+    /// Visit every exact value of an admitted part, its headers' and nested ones included.
+    fn values(
+        &self,
+        cancel: &Cancellation,
+        visit: &mut dyn FnMut(&Value),
+    ) -> Result<(), Diagnostic> {
+        cancel.check()?;
+        for (_, value) in &self.headers {
+            visit(value);
+        }
+        match &self.payload {
+            Payload::Value(value) => visit(value),
+            Payload::Bytes(_) => {}
+            Payload::Parts(parts) => {
+                for part in parts {
+                    part.values(cancel, visit)?;
+                }
+            }
+            Payload::Fields(fields) | Payload::Items(fields) => {
+                for field in fields {
+                    for part in field.content.parts() {
+                        part.values(cancel, visit)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     fn into_owned(self, cancel: &Cancellation) -> Result<ReadyPart<'static>, Diagnostic> {
         cancel.check()?;
         let payload = match self.payload {
@@ -530,8 +668,16 @@ impl ReadyPart<'_> {
                 // data-sized Vec-to-Arc-slice relocation or unsafe initialization.
                 Payload::Bytes(AdmittedBytes::Owned(Arc::new(bytes)))
             }
+            Payload::Parts(parts) => Payload::Parts(owned_parts(parts, cancel)?),
+            Payload::Fields(fields) => Payload::Fields(owned_fields(fields, cancel)?),
+            Payload::Items(fields) => Payload::Items(owned_fields(fields, cancel)?),
         };
+        let mut headers = Vec::with_capacity(self.headers.len());
+        for (name, value) in self.headers {
+            headers.push((owned_text(name, cancel)?, value));
+        }
         Ok(ReadyPart {
+            headers,
             explicit: self.explicit,
             payload,
             filename: self.filename.map(|v| owned_text(v, cancel)).transpose()?,
@@ -548,30 +694,75 @@ pub(crate) fn admit_ready(
     let mut budget = Admission::default();
     for (index, field) in fields.iter().enumerate() {
         cancel.check()?;
-        let result = (|| {
-            budget.field_name(&field.name, limits)?;
-            match &field.content {
-                ReadyValue::One(p) => budget.part(p, false, limits, cancel),
-                ReadyValue::Many(parts) => {
-                    if parts.len() > limits.form_parts {
-                        return Err(Diagnostic::limited(
-                            LimitKind::FormParts,
-                            limits.form_parts,
-                            parts.len(),
-                        ));
-                    }
-                    for part in parts {
-                        budget.part(part, false, limits, cancel)?;
-                    }
-                    Ok(())
-                }
-            }
-        })();
-        result.map_err(|e| field_context(e, index, &field.name, None))?;
+        budget
+            .ready_field(field, limits, cancel)
+            .map_err(|e| field_context(e, index, &field.name, None))?;
     }
     Ok(())
 }
 impl Admission {
+    fn ready_field(
+        &mut self,
+        field: &ReadyField<'_>,
+        limits: &Limits,
+        cancel: &Cancellation,
+    ) -> Result<(), Diagnostic> {
+        self.field_name(&field.name, limits)?;
+        match &field.content {
+            ReadyValue::One(part) => self.part(part, false, limits, cancel),
+            ReadyValue::Many(parts) => self.parts(parts, limits, cancel),
+        }
+    }
+    /// A list's length is refused before any of its parts is read.
+    fn parts(
+        &mut self,
+        parts: &[ReadyPart<'_>],
+        limits: &Limits,
+        cancel: &Cancellation,
+    ) -> Result<(), Diagnostic> {
+        if parts.len() > limits.form_parts {
+            return Err(Diagnostic::limited(
+                LimitKind::FormParts,
+                limits.form_parts,
+                parts.len(),
+            ));
+        }
+        for part in parts {
+            self.part(part, false, limits, cancel)?;
+        }
+        Ok(())
+    }
+    /// Content nested in one part. A second level refuses here, so that every later walk over
+    /// admitted input has a fixed depth.
+    fn nested(
+        &mut self,
+        payload: &Payload<'_>,
+        limits: &Limits,
+        cancel: &Cancellation,
+    ) -> Result<(), Diagnostic> {
+        if std::mem::replace(&mut self.nested, true) {
+            return Err(refusal(
+                Code::UnsupportedMedia,
+                FormReason::StructuredMultipart,
+            ));
+        }
+        match payload {
+            Payload::Value(_) | Payload::Bytes(_) => {}
+            Payload::Parts(parts) => self.parts(parts, limits, cancel)?,
+            Payload::Fields(fields) | Payload::Items(fields) => {
+                let mut names = std::collections::BTreeSet::new();
+                for field in fields {
+                    cancel.check()?;
+                    self.ready_field(field, limits, cancel)?;
+                    if matches!(payload, Payload::Fields(_)) && !names.insert(&*field.name) {
+                        return Err(refusal(Code::InvalidSelection, FormReason::DuplicateField));
+                    }
+                }
+            }
+        }
+        self.nested = false;
+        Ok(())
+    }
     fn part(
         &mut self,
         part: &ReadyPart<'_>,
@@ -599,7 +790,14 @@ impl Admission {
                 LimitKind::FormMetadataBytes,
             )?;
         }
+        for (name, value) in &part.headers {
+            self.field_name(name, limits)?;
+            self.arg(value, limits)?;
+        }
         match &part.payload {
+            Payload::Parts(_) | Payload::Fields(_) | Payload::Items(_) => {
+                self.nested(&part.payload, limits, cancel)
+            }
             Payload::Value(v) => self.arg(v, limits),
             Payload::Bytes(b) => add(
                 &mut self.bytes,
@@ -611,9 +809,10 @@ impl Admission {
     }
 }
 enum Piece<'a> {
-    /// A single URL-encoded body streamed by the outer multipart writer.
+    /// A nested URL-encoded form, streamed by the outer writer.
     Form(Vec<Emission<'a>>),
-    Mixed {
+    /// Nested multipart content, streamed by the outer writer.
+    Multipart {
         parts: Vec<Emission<'a>>,
         boundary: String,
     },
@@ -638,7 +837,7 @@ impl Piece<'_> {
                 ValueKind::Number | ValueKind::Boolean => v.raw().as_bytes(),
                 _ => return Err(located(v, Code::UnsupportedValue, FormReason::ValueShape)),
             },
-            Self::Form(_) | Self::Mixed { .. } => {
+            Self::Form(_) | Self::Multipart { .. } => {
                 return Err(refusal(
                     Code::UnsupportedMedia,
                     FormReason::StructuredMultipart,
@@ -652,6 +851,8 @@ impl Piece<'_> {
     }
 }
 struct Emission<'a> {
+    // An unnamed part carries no Content-Disposition of the library's own.
+    unnamed: bool,
     name: String,
     filename: Option<String>,
     // None for a part serialized by style: OAS ignores `contentType` there, and
@@ -659,6 +860,8 @@ struct Emission<'a> {
     media: Option<String>,
     pieces: Vec<Piece<'a>>,
     transfer: Option<String>,
+    // Declared headers of an unnamed part, ready to write.
+    headers: Vec<(String, String)>,
     style: Option<crate::style::Escape>,
 }
 pub(crate) struct Work<'a> {
@@ -698,6 +901,7 @@ impl<'a> Work<'a> {
             cancel: self.cancel,
             work: &mut self.visits,
             maximum_work: self.limits.form_work,
+            inside_form: false,
         }
     }
     fn visit(&mut self) -> Result<(), Diagnostic> {
@@ -709,13 +913,16 @@ impl<'a> Work<'a> {
             LimitKind::FormWork,
         )
     }
-    fn text(&mut self, s: &str) -> Result<String, Diagnostic> {
+    fn metadata(&mut self, bytes: usize) -> Result<(), Diagnostic> {
         add(
             &mut self.metadata,
-            s.len(),
+            bytes,
             self.limits.form_metadata_bytes,
             LimitKind::FormMetadataBytes,
-        )?;
+        )
+    }
+    fn text(&mut self, s: &str) -> Result<String, Diagnostic> {
+        self.metadata(s.len())?;
         Ok(s.into())
     }
 }
@@ -748,34 +955,6 @@ fn field_context(error: Diagnostic, index: usize, name: &str, item: Option<usize
     } else {
         error.omit_context()
     }
-}
-
-/// Whether the body's schema admits an object and no array, by its `type` or, without one,
-/// by its `properties`.
-fn describes_object(media: &MediaDeclaration, work: &mut Work<'_>) -> Result<bool, Diagnostic> {
-    use crate::schema_facts::{FactQuery, FactValue, SchemaType, composition};
-    let roots = crate::form_description::root_selection(media);
-    if roots.0.is_empty() {
-        return Ok(false);
-    }
-    let types = crate::form_description::fact(
-        work.graph,
-        &roots,
-        FactQuery::Types,
-        &mut work.facts,
-        &media.authored,
-    )?;
-    if let Some(FactValue::Types(types)) = types.0 {
-        return Ok(types.contains(&SchemaType::Object) && !types.contains(&SchemaType::Array));
-    }
-    Ok(
-        match composition::read(work.graph, &roots, None, &mut work.facts)? {
-            composition::Reading::Nodes(nodes) => nodes
-                .into_iter()
-                .any(|node| work.graph.value(node).get("properties").is_some()),
-            _ => false,
-        },
-    )
 }
 
 pub(crate) fn encode<'a>(
@@ -813,15 +992,8 @@ pub(crate) fn encode<'a>(
             FormReason::ConflictingEncodings,
         ));
     }
-    // A form can also be modelled as an array with one item per part, which these fields
-    // describe. Named fields cannot stand for it, but an object has no items to describe.
-    if multipart && (positional || media.item_schema.is_some()) && !describes_object(media, work)? {
-        return Err(located(
-            &media.authored,
-            Code::UnsupportedMedia,
-            FormReason::StructuredMultipart,
-        ));
-    }
+    // Named fields are an object's members, which has no items for positions to describe.
+    // Form data given as a list takes `encode_list`.
     let known = match &media.fields {
         FieldDeclarations::Declared(fs) => fs.as_slice(),
         _ => &[],
@@ -883,17 +1055,9 @@ pub(crate) fn encode<'a>(
             };
             if field.format.is_some()
                 && let Some(config) = styled
-                && crate::array_format::inspect(
-                    graph,
-                    selection.as_ref().expect("styled selection"),
-                    config,
-                    edition == Edition::OpenApi32,
-                    &mut work.facts,
-                )?
-                .formats
-                .is_empty()
             {
-                return Err(media.authored.error(Code::InvalidSelection));
+                let selection = selection.as_ref().expect("styled selection");
+                check_format(selection, config, edition, &media.authored, work)?;
             }
             let source = encoding
                 .as_ref()
@@ -910,44 +1074,77 @@ pub(crate) fn encode<'a>(
                 source,
                 edition,
                 multipart,
+                unnamed: false,
+                whole: false,
+                nested: false,
             };
-            match &field.content {
-                ReadyValue::One(part) => plan(&field.name, part, rules, &mut out, work),
-                ReadyValue::Many(parts) => {
-                    if edition == Edition::Swagger20
-                        || edition != Edition::OpenApi32 && styled.is_some_and(|s| !s.explode)
-                    {
-                        return Err(located(
-                            source,
-                            Code::UnsupportedValue,
-                            FormReason::ValueShape,
-                        ));
-                    }
-                    let item = schema.as_ref().and_then(|s| s.get("items"));
-                    let item_schemas = rules.items(work)?;
-                    for (i, part) in parts.iter().enumerate() {
-                        let selection = item_schemas.as_ref().map(|s| s.at(i));
-                        plan_item(
-                            &field.name,
-                            part,
-                            &part.payload,
-                            Rules {
-                                schema: item.as_ref(),
-                                selection: selection.as_ref(),
-                                ..rules
-                            },
-                            &mut out,
-                            work,
-                        )
-                        .map_err(|e| field_context(e, index, &field.name, Some(i)))?;
-                    }
-                    Ok(())
-                }
-            }
+            plan_content(&field.name, &field.content, rules, &mut out, work)
+                .map_err(|(e, item)| field_context(e, index, &field.name, item))
         })();
         result.map_err(|e| field_context(e, index, &field.name, None))?;
     }
     finish(out, selected, multipart, work)
+}
+/// Refuse an array format that the declared style and schemas do not offer.
+fn check_format(
+    selection: &SchemaSelection,
+    config: crate::style::Config,
+    edition: Edition,
+    source: &Value,
+    work: &mut Work<'_>,
+) -> Result<(), Diagnostic> {
+    let edition32 = edition == Edition::OpenApi32;
+    let offered =
+        crate::array_format::inspect(work.graph, selection, config, edition32, &mut work.facts)?;
+    if offered.formats.is_empty() {
+        return Err(source.error(Code::InvalidSelection));
+    }
+    Ok(())
+}
+/// Form data gives a part no header of its own (RFC 7578 §4.8), and a URL-encoded field has no
+/// place for one. Checked before a value that gives no part is left out.
+fn refuse_headers(content: &ReadyValue<'_>, source: &Value) -> Result<(), Diagnostic> {
+    if content.parts().iter().any(|part| !part.headers.is_empty()) {
+        return Err(located(
+            source,
+            Code::InvalidSelection,
+            FormReason::FramingConflict,
+        ));
+    }
+    Ok(())
+}
+/// Plan a field's value or its explicit parts, with the item at which a part refuses.
+fn plan_content<'a>(
+    name: &str,
+    content: &ReadyValue<'a>,
+    rules: Rules<'_>,
+    out: &mut Vec<Emission<'a>>,
+    work: &mut Work<'_>,
+) -> Result<(), (Diagnostic, Option<usize>)> {
+    refuse_headers(content, rules.source).map_err(|e| (e, None))?;
+    let parts = match content {
+        ReadyValue::One(part) => return plan(name, part, rules, out, work).map_err(|e| (e, None)),
+        ReadyValue::Many(parts) => parts,
+    };
+    let edition = rules.edition;
+    if edition == Edition::Swagger20
+        || edition != Edition::OpenApi32 && rules.styled.is_some_and(|s| !s.explode)
+    {
+        let error = located(rules.source, Code::UnsupportedValue, FormReason::ValueShape);
+        return Err((error, None));
+    }
+    let item = rules.schema.and_then(|s| s.get("items"));
+    let item_schemas = rules.items(work).map_err(|e| (e, None))?;
+    for (i, part) in parts.iter().enumerate() {
+        let selection = item_schemas.as_ref().map(|s| s.at(i));
+        let rules = Rules {
+            schema: item.as_ref(),
+            selection: selection.as_ref(),
+            ..rules
+        };
+        plan_item(name, part, &part.payload, rules, out, work).map_err(|e| (e, Some(i)))?;
+    }
+    Ok(())
 }
 /// Check the style, explode and allowReserved fields of a named Encoding Object.
 pub fn check_encoding_style(
@@ -956,43 +1153,6 @@ pub fn check_encoding_style(
     multipart: bool,
 ) -> Result<(), Diagnostic> {
     style(Some(encoding), edition, multipart).map(|_| ())
-}
-
-fn nested_url(e: &Value) -> bool {
-    e.get("encoding")
-        .is_some_and(|m| m.kind() == ValueKind::Object)
-        && [
-            "prefixEncoding",
-            "itemEncoding",
-            "style",
-            "explode",
-            "allowReserved",
-        ]
-        .iter()
-        .all(|key| e.get(key).is_none())
-        && e.get("contentType").is_some_and(|v| {
-            v.as_str()
-                .and_then(|s| crate::prepare::parse_media(s, false).ok())
-                .is_some_and(|m| m.essence == "application/x-www-form-urlencoded")
-        })
-}
-
-fn nested_mixed(e: &Value) -> bool {
-    ["encoding", "style", "explode", "allowReserved"]
-        .iter()
-        .all(|k| e.get(k).is_none())
-        && (e.get("prefixEncoding").is_some() || e.get("itemEncoding").is_some())
-        && e.get("prefixEncoding")
-            .is_none_or(|v| v.kind() == ValueKind::Array)
-        && e.get("itemEncoding")
-            .is_none_or(|v| v.kind() == ValueKind::Object)
-        && e.get("contentType").is_some_and(|v| {
-            v.as_str()
-                .and_then(|s| crate::prepare::parse_media(s, false).ok())
-                .is_some_and(|m| {
-                    m.essence == "multipart/mixed" && m.parameter("boundary").is_none()
-                })
-        })
 }
 
 pub(crate) fn style(
@@ -1004,9 +1164,16 @@ pub(crate) fn style(
     if e.kind() != ValueKind::Object {
         return Err(e.error(Code::InvalidDeclaration));
     }
-    if edition == Edition::OpenApi32 && multipart && (nested_url(e) || nested_mixed(e)) {
+    if multipart && edition == Edition::OpenApi30 {
         return Ok(None);
     }
+    if !["style", "explode", "allowReserved"]
+        .iter()
+        .any(|k| e.get(k).is_some())
+    {
+        return Ok(None);
+    }
+    // Without a style the value's media type decides whether these describe nested content.
     if edition == Edition::OpenApi32
         && ["encoding", "prefixEncoding", "itemEncoding"]
             .iter()
@@ -1017,15 +1184,6 @@ pub(crate) fn style(
             Code::UnsupportedMedia,
             FormReason::StructuredMultipart,
         ));
-    }
-    if multipart && edition == Edition::OpenApi30 {
-        return Ok(None);
-    }
-    if !["style", "explode", "allowReserved"]
-        .iter()
-        .any(|k| e.get(k).is_some())
-    {
-        return Ok(None);
     }
     let declared = str_field(e, "style")?;
     let kind = match declared.as_ref().and_then(Value::as_str).unwrap_or("form") {
@@ -1061,6 +1219,12 @@ struct Rules<'s> {
     source: &'s Value,
     edition: Edition,
     multipart: bool,
+    /// The part has no name, so RFC 2046 and not RFC 7578 governs it.
+    unnamed: bool,
+    /// The value is exactly one part or field: neither split nor left out.
+    whole: bool,
+    /// This is already content nested in a part.
+    nested: bool,
 }
 impl Rules<'_> {
     fn items(
@@ -1486,6 +1650,7 @@ fn validate_part(
         let empty = match &part.payload {
             Payload::Value(v) => v.as_str() == Some(""),
             Payload::Bytes(b) => !file && b.bytes().is_empty(),
+            Payload::Parts(_) | Payload::Fields(_) | Payload::Items(_) => false,
         };
         swagger_empty(s, empty)?;
     }
@@ -1504,172 +1669,6 @@ fn swagger_empty(declaration: &Value, empty: bool) -> Result<(), Diagnostic> {
     }
     Ok(())
 }
-/// A named multipart field containing a URL-encoded object. Reuse the
-/// normal field planner, including schema facts and array behavior. Child
-/// fields use multipart=false, so a further nested encoding is refused.
-fn nested_pairs<'a>(
-    value: &Value,
-    outer: Rules<'_>,
-    work: &mut Work<'_>,
-) -> Result<Vec<Emission<'a>>, Diagnostic> {
-    let source = outer.source;
-    let enc = outer
-        .encoding
-        .and_then(|e| e.get("encoding"))
-        .ok_or_else(|| source.error(Code::InvalidDeclaration))?;
-    let roots = outer
-        .selection
-        .ok_or_else(|| located(source, Code::UnsupportedMedia, FormReason::UnresolvedShape))?;
-    let mut fields = Vec::new();
-    for (name, v) in value
-        .members()
-        .ok_or_else(|| located(source, Code::UnsupportedValue, FormReason::ValueShape))?
-    {
-        work.visit()?;
-        if v.kind() == ValueKind::Null {
-            continue;
-        }
-        reserve_admitted(&mut fields, work.limits.form_work);
-        fields.push(ReadyField {
-            named_properties: true,
-            format: None,
-            name: Cow::Borrowed(name),
-            content: ReadyValue::One(implicit_part(v)),
-        });
-    }
-    let mut pairs = Vec::new();
-    for field in &fields {
-        work.visit()?;
-        let ReadyValue::One(ReadyPart {
-            payload: Payload::Value(v),
-            ..
-        }) = &field.content
-        else {
-            unreachable!()
-        };
-        // Only the name borrows from the input. Retain the shared value handle
-        // independently so the plan can outlive the staged fields.
-        let part = implicit_part(v.clone());
-        let encoding = enc.get(&field.name);
-        let styled = style(encoding.as_ref(), outer.edition, false)?;
-        let selection = composition::property(
-            work.graph,
-            roots,
-            &field.name,
-            &mut work.facts,
-            source,
-            encoding.as_ref(),
-            Some((field, &fields)),
-        )?;
-        let rules = Rules {
-            transfer: None,
-            format: None,
-            schema: None,
-            selection: Some(&selection),
-            styled,
-            encoding: encoding.as_ref(),
-            source: encoding.as_ref().unwrap_or(source),
-            edition: outer.edition,
-            multipart: false,
-        };
-        plan(&field.name, &part, rules, &mut pairs, work)?;
-    }
-    Ok(pairs)
-}
-
-/// The caller already applied the outer named Encoding once per item.
-/// Only this item's array supplies positions. Do not expand its children.
-fn mixed_parts<'a>(
-    value: &Value,
-    outer: Rules<'_>,
-    work: &mut Work<'_>,
-) -> Result<Vec<Emission<'a>>, Diagnostic> {
-    let source = outer.source;
-    let object = outer
-        .encoding
-        .ok_or_else(|| source.error(Code::InvalidDeclaration))?;
-    let prefix = object.get("prefixEncoding");
-    let tail = object.get("itemEncoding");
-    let schemas = outer.items(work)?;
-    let mut parts = Vec::new();
-    let values = value
-        .elements()
-        .ok_or_else(|| located(source, Code::UnsupportedValue, FormReason::ValueShape))?;
-    for (index, v) in values.enumerate() {
-        work.visit()?;
-        let entry = prefix
-            .as_ref()
-            .and_then(|p| p.at(index))
-            .or_else(|| tail.clone());
-        let unsupported = || {
-            located(
-                entry.as_ref().unwrap_or(source),
-                Code::UnsupportedMedia,
-                FormReason::StructuredMultipart,
-            )
-        };
-        let e = entry.as_ref().ok_or_else(unsupported)?;
-        // Only concrete, individually selected media in this first-level
-        // implementation. Never infer a part type or drop an authored header.
-        if ["encoding", "prefixEncoding", "itemEncoding"]
-            .iter()
-            .any(|key| e.get(key).is_some())
-            || e.get("headers").is_some_and(|h| {
-                h.members().is_none_or(|mut entries| {
-                    entries.any(|(k, _)| !k.eq_ignore_ascii_case("content-type"))
-                })
-            })
-        {
-            return Err(unsupported());
-        }
-        let authored = e.get("contentType").ok_or_else(unsupported)?;
-        let media = authored.as_str().ok_or_else(unsupported)?;
-        if media.len() > work.limits.form_metadata_bytes {
-            return Err(unsupported());
-        }
-        let parsed = crate::prepare::parse_media(media, false)?;
-        if parsed.essence.contains('*')
-            || !(parsed.is_json()
-                || parsed.essence == "text/plain"
-                || parsed.essence == "application/octet-stream")
-        {
-            return Err(unsupported());
-        }
-        let selection = schemas.as_ref().map(|s| s.at(index));
-        let part = ReadyPart {
-            explicit: true,
-            payload: Payload::Value(v),
-            filename: None,
-            media: Some(Cow::Owned(media.into())),
-        };
-        let rules = Rules {
-            transfer: None,
-            format: None,
-            schema: None,
-            selection: selection.as_ref(),
-            styled: None,
-            encoding: Some(e),
-            source: e,
-            edition: outer.edition,
-            multipart: true,
-        };
-        plan_one("", &part, &part.payload, rules, &mut parts, work)?;
-        let child = parts.last_mut().ok_or_else(unsupported)?;
-        if child.transfer.is_some() {
-            return Err(unsupported());
-        }
-        child.filename = None;
-    }
-    if parts.is_empty() {
-        return Err(located(
-            source,
-            Code::UnsupportedValue,
-            FormReason::ValueShape,
-        ));
-    }
-    Ok(parts)
-}
-
 fn plan_one<'a>(
     name: &str,
     part: &ReadyPart<'_>,
@@ -1716,6 +1715,7 @@ fn plan_one<'a>(
         && matches!(payload, Payload::Value(v) if v.kind() == ValueKind::Null)
         && part.media.is_none()
         && part.filename.is_none()
+        && !rules.whole
     {
         return Ok(());
     }
@@ -1731,7 +1731,7 @@ fn plan_one<'a>(
     {
         return plan_style(name, part, value, config, rules, out, work);
     }
-    let content_type = if styled.is_some() {
+    let mut content_type = if styled.is_some() {
         "text/plain".to_owned()
     } else if let Some(media) = choose_part_media(
         part.media.as_deref(),
@@ -1741,6 +1741,12 @@ fn plan_one<'a>(
         coding.is_some(),
     )? {
         media
+    } else if rules.whole {
+        return Err(located(
+            source,
+            Code::UnsupportedValue,
+            FormReason::ValueShape,
+        ));
     } else {
         return Ok(());
     };
@@ -1753,7 +1759,20 @@ fn plan_one<'a>(
         ));
     }
     let parsed = crate::prepare::parse_media(&content_type, false)?;
-    if parsed.parameter("charset").is_some_and(|v| v != "utf-8") {
+    let identity = multipart
+        && coding.as_ref().is_some_and(|c| {
+            ["7bit", "8bit", "binary"]
+                .iter()
+                .any(|v| c.eq_ignore_ascii_case(v))
+        });
+    let charset = parsed.parameter("charset");
+    // US-ASCII text has the same bytes in UTF-8. Encoded text does not show what it holds.
+    let us_ascii = charset.is_some_and(|v| v == "us-ascii")
+        && multipart
+        && parsed.essence.starts_with("text/")
+        && !parsed.is_json()
+        && (coding.is_none() || identity);
+    if !us_ascii && charset.is_some_and(|v| v != "utf-8") {
         return Err(located(
             source,
             Code::UnsupportedMedia,
@@ -1761,33 +1780,19 @@ fn plan_one<'a>(
         ));
     }
     if edition == Edition::OpenApi32
-        && multipart
-        && parsed.essence == "multipart/mixed"
-        && rules.encoding.is_some_and(nested_mixed)
+        && styled.is_none()
+        && coding.is_none()
+        && let Some(piece) = parts::nested(payload, &parsed, rules, work)?
     {
-        let Payload::Value(value) = payload else {
-            return Err(located(
-                source,
-                Code::UnsupportedValue,
-                FormReason::ValueShape,
-            ));
-        };
-        if coding.is_some() || parsed.parameter("boundary").is_some() {
-            return Err(located(
-                source,
-                Code::UnsupportedMedia,
-                FormReason::StructuredMultipart,
-            ));
+        if let Piece::Multipart { boundary, .. } = &piece {
+            content_type += &work.text(&format!("; boundary={boundary}"))?;
         }
-        let parts = mixed_parts(value, rules, work)?;
-        let boundary = select_boundary(&parts, true, work)?;
-        let suffix = work.text(&format!("; boundary={boundary}"))?;
         return emit(
             name,
             part,
-            Some(content_type + &suffix),
-            vec![Piece::Mixed { parts, boundary }],
-            true,
+            Some(content_type),
+            vec![piece],
+            multipart,
             out,
             work,
         );
@@ -1799,44 +1804,16 @@ fn plan_one<'a>(
             FormReason::StructuredMultipart,
         ));
     }
-    if edition == Edition::OpenApi32
-        && parsed.essence == "application/x-www-form-urlencoded"
-        && rules.encoding.is_some_and(nested_url)
-    {
-        let Payload::Value(value) = payload else {
+    let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
+    let mut transfer = None;
+    let piece = match payload {
+        Payload::Parts(_) | Payload::Fields(_) | Payload::Items(_) => {
             return Err(located(
                 source,
                 Code::UnsupportedValue,
                 FormReason::ValueShape,
             ));
-        };
-        if !multipart || coding.is_some() {
-            return Err(located(
-                source,
-                Code::UnsupportedMedia,
-                FormReason::StructuredMultipart,
-            ));
         }
-        let nested = nested_pairs(value, rules, work)?;
-        return emit(
-            name,
-            part,
-            Some(content_type),
-            vec![Piece::Form(nested)],
-            true,
-            out,
-            work,
-        );
-    }
-    let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
-    let identity = multipart
-        && coding.as_ref().is_some_and(|c| {
-            ["7bit", "8bit", "binary"]
-                .iter()
-                .any(|v| c.eq_ignore_ascii_case(v))
-        });
-    let mut transfer = None;
-    let piece = match payload {
         Payload::Value(v) if coding.is_some() => {
             use base64::Engine;
             let coding = coding.as_deref().unwrap();
@@ -1886,7 +1863,22 @@ fn plan_one<'a>(
         Payload::Value(v) if parsed.is_json() => Piece::Json(v.clone()),
         Payload::Value(v) if parsed.essence.starts_with("text/") => {
             let piece = scalar_piece(v, work.limits.body_bytes)?;
-            piece.bytes()?;
+            // RFC 2046 §4.1.2 reads text without a charset as US-ASCII. RFC 7578 §5.1.2 has
+            // form data use UTF-8 instead. RFC 7303 §9.2 and §9.4 give the XML types a charset.
+            if !piece.bytes()?.is_ascii() && rules.unnamed && parsed.parameter("charset").is_none()
+            {
+                if !matches!(
+                    parsed.essence.as_str(),
+                    "text/plain" | "text/xml" | "text/xml-external-parsed-entity"
+                ) {
+                    return Err(located(
+                        source,
+                        Code::UnsupportedValue,
+                        FormReason::UnsupportedCoding,
+                    ));
+                }
+                content_type += &work.text("; charset=utf-8")?;
+            }
             piece
         }
         Payload::Value(v) if binary_media && v.as_str().is_some() => {
@@ -1908,6 +1900,13 @@ fn plan_one<'a>(
             ));
         }
     };
+    if us_ascii && !piece.bytes()?.is_ascii() {
+        return Err(located(
+            source,
+            Code::UnsupportedValue,
+            FormReason::UnsupportedCoding,
+        ));
+    }
     if styled.is_some_and(|config| config.style != crate::style::Style::Form) {
         return Err(source
             .error(Code::UnsupportedValue)
@@ -1920,6 +1919,8 @@ fn plan_one<'a>(
         && matches!(payload, Payload::Value(_))
         && binary_media
         && emission.filename.is_none()
+        && !rules.unnamed
+        && !rules.nested
     {
         emission.filename = Some(work.text("blob")?);
     }
@@ -2145,6 +2146,8 @@ fn emit_named<'a>(
     }
     reserve_admitted(out, work.limits.form_parts);
     out.push(Emission {
+        unnamed: false,
+        headers: Vec::new(),
         name,
         filename: part.filename.as_deref().map(str::to_owned),
         media,
@@ -2187,9 +2190,19 @@ struct Writer<'a, 'b> {
     cancel: &'b Cancellation,
     work: &'b mut usize,
     maximum_work: usize,
+    /// Writing a form that is one value of another form, which encodes it again.
+    inside_form: bool,
 }
 impl Writer<'_, '_> {
     fn put(&mut self, bytes: &[u8]) -> Result<(), Diagnostic> {
+        if self.inside_form {
+            return crate::style::encode(bytes, crate::style::Escape::FormContent, &mut |chunk| {
+                self.write(chunk)
+            });
+        }
+        self.write(bytes)
+    }
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Diagnostic> {
         add(
             &mut self.count,
             bytes.len(),
@@ -2241,53 +2254,41 @@ impl Writer<'_, '_> {
         self.put(&text.as_bytes()[start..])
     }
 }
-fn positional_bytes(e: &Emission<'_>, writer: &mut Writer<'_, '_>) -> Result<(), Diagnostic> {
-    let media = e
-        .media
-        .as_ref()
-        .ok_or_else(|| refusal(Code::UnsupportedMedia, FormReason::StructuredMultipart))?;
-    writer.put(b"Content-Type: ")?;
-    writer.put(media.as_bytes())?;
-    writer.put(b"\r\n\r\n")?;
-    for piece in &e.pieces {
-        writer.put(piece.bytes()?)?;
-    }
-    Ok(())
-}
-
 fn part_bytes(e: &Emission<'_>, writer: &mut Writer<'_, '_>) -> Result<(), Diagnostic> {
-    writer.put(b"Content-Disposition: form-data; name=\"")?;
-    writer.quoted(&e.name)?;
-    writer.put(b"\"")?;
-    if let Some(filename) = &e.filename {
-        writer.put(b"; filename=\"")?;
-        writer.put(filename.as_bytes())?;
+    if !e.unnamed {
+        writer.put(b"Content-Disposition: form-data; name=\"")?;
+        writer.quoted(&e.name)?;
         writer.put(b"\"")?;
+        if let Some(filename) = &e.filename {
+            writer.put(b"; filename=\"")?;
+            writer.put(filename.as_bytes())?;
+            writer.put(b"\"")?;
+        }
     }
     if let Some(media) = &e.media {
-        writer.put(b"\r\nContent-Type: ")?;
+        // An unnamed part starts with this field, and always has one.
+        writer.put(if e.unnamed {
+            b"Content-Type: "
+        } else {
+            b"\r\nContent-Type: "
+        })?;
         writer.put(media.as_bytes())?;
     }
     if let Some(coding) = &e.transfer {
         writer.put(b"\r\nContent-Transfer-Encoding: ")?;
         writer.put(coding.as_bytes())?;
     }
+    for (name, value) in &e.headers {
+        writer.put(b"\r\n")?;
+        writer.put(name.as_bytes())?;
+        writer.put(b": ")?;
+        writer.put(value.as_bytes())?;
+    }
     writer.put(b"\r\n\r\n")?;
     for piece in &e.pieces {
         match piece {
             Piece::Form(pairs) => write_body(pairs, None, writer)?,
-            Piece::Mixed { parts, boundary } => {
-                for part in parts {
-                    writer.put(b"--")?;
-                    writer.put(boundary.as_bytes())?;
-                    writer.put(b"\r\n")?;
-                    positional_bytes(part, writer)?;
-                    writer.put(b"\r\n")?;
-                }
-                writer.put(b"--")?;
-                writer.put(boundary.as_bytes())?;
-                writer.put(b"--\r\n")?;
-            }
+            Piece::Multipart { parts, boundary } => write_body(parts, Some(boundary), writer)?,
             _ => writer.put(piece.bytes()?)?,
         }
     }
@@ -2321,6 +2322,12 @@ fn write_body(
             )?;
             writer.put(b"=")?;
             for piece in &part.pieces {
+                if let Piece::Form(pairs) = piece {
+                    writer.inside_form = true;
+                    write_body(pairs, None, writer)?;
+                    writer.inside_form = false;
+                    continue;
+                }
                 let mode = match (part.style, piece) {
                     (Some(_), Piece::Separator(_)) => crate::style::Escape::Literal,
                     (Some(mode), Piece::Key(_)) => mode.name(),
@@ -2355,7 +2362,7 @@ fn boundary_fallback(needle: &[u8]) -> [usize; 70] {
 
 fn select_boundary(
     parts: &[Emission<'_>],
-    positional: bool,
+    inner: bool,
     work: &mut Work<'_>,
 ) -> Result<String, Diagnostic> {
     let mut chosen = None;
@@ -2363,7 +2370,7 @@ fn select_boundary(
         work.visit()?;
         let candidate = format!(
             "openapi-{}-{attempt:016x}",
-            if positional { "inner" } else { "boundary" }
+            if inner { "inner" } else { "boundary" }
         );
         let fallback = boundary_fallback(candidate.as_bytes());
         let mut scan = work.writer(Sink::Scan {
@@ -2373,11 +2380,7 @@ fn select_boundary(
             found: false,
         });
         for part in parts {
-            if positional {
-                positional_bytes(part, &mut scan)?;
-            } else {
-                part_bytes(part, &mut scan)?;
-            }
+            part_bytes(part, &mut scan)?;
             scan.put(b"\r\n")?;
         }
         if matches!(scan.sink, Sink::Scan { found: false, .. }) {
@@ -2714,6 +2717,8 @@ mod tests {
                 pieces: vec![Piece::Scalar(value)],
                 transfer: None,
                 style: None,
+                unnamed: false,
+                headers: Vec::new(),
             }],
             "multipart/form-data",
             true,
@@ -2769,6 +2774,7 @@ mod tests {
             cancel: &cancellation,
             work: &mut work,
             maximum_work: 100,
+            inside_form: false,
         };
         scanner.put(&vec![b'x'; 4090]).unwrap();
         scanner.put(&needle[..15]).unwrap();
@@ -2792,6 +2798,7 @@ mod tests {
             cancel: &cancellation,
             work: &mut work,
             maximum_work: usize::MAX,
+            inside_form: false,
         };
         scanner.put(&bytes[..split]).unwrap();
         scanner.put(&bytes[split..]).unwrap();
