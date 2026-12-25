@@ -377,7 +377,7 @@ pub(crate) enum Escape {
 }
 impl Escape {
     pub fn delimiter(self, bytes: &[u8]) -> Self {
-        if matches!(bytes, b" " | b"|") {
+        if matches!(bytes, b" " | b"\t" | b"|") {
             self.name()
         } else {
             Self::Literal

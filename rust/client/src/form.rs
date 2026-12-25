@@ -1335,53 +1335,23 @@ fn plan<'a>(
                     "multi" => None,
                     name => Some(
                         crate::prepare::collection_delimiter(name)
-                            .ok_or_else(|| schema.error(Code::InvalidDeclaration))?
-                            .as_bytes(),
+                            .ok_or_else(|| schema.error(Code::InvalidDeclaration))?,
                     ),
                 }
             } else {
                 None
             };
             if let Some(separator) = separator {
-                if part.media.is_some() {
-                    return Err(located(
-                        source,
-                        Code::InvalidSelection,
-                        FormReason::PartMediaMismatch,
-                    ));
-                }
-                let mut pieces = Vec::new();
-                for value in value.elements().unwrap() {
-                    work.visit()?;
-                    if !pieces.is_empty() {
-                        push_piece(&mut pieces, Piece::Separator(separator), work)?;
-                    }
-                    Piece::Scalar(value.clone()).bytes()?;
-                    push_piece(&mut pieces, Piece::Scalar(value), work)?;
-                }
-                // Only a single empty item joins to an empty field.
-                if let [Piece::Scalar(only)] = pieces.as_slice() {
-                    swagger_empty(
-                        schema.expect("declared Swagger form field"),
-                        only.as_str() == Some(""),
-                    )?;
-                }
-                if !pieces.is_empty() {
-                    emit(
-                        name,
-                        part,
-                        Some(work.text("text/plain")?),
-                        pieces,
-                        multipart,
-                        out,
-                        work,
-                    )?;
-                }
+                plan_joined(name, part, value, Some(separator), rules, out, work)?;
             } else {
                 for (index, value) in value.elements().unwrap().enumerate() {
                     work.visit()?;
                     // Each multi item is its own field occurrence.
                     if edition == Edition::Swagger20 {
+                        if value.kind() == ValueKind::Array {
+                            plan_joined(name, part, &value, None, rules, out, work)?;
+                            continue;
+                        }
                         swagger_empty(
                             schema.expect("declared Swagger form field"),
                             value.as_str() == Some(""),
@@ -1419,6 +1389,51 @@ fn plan<'a>(
         }
     }
     plan_one(name, part, &part.payload, rules, out, work)
+}
+/// A Swagger 2.0 array as one field. Without a `separator`, `value` is an item under `multi`.
+fn plan_joined<'a>(
+    name: &str,
+    part: &ReadyPart<'_>,
+    value: &Value,
+    separator: Option<&'static str>,
+    rules: Rules<'_>,
+    out: &mut Vec<Emission<'a>>,
+    work: &mut Work<'_>,
+) -> Result<(), Diagnostic> {
+    use crate::prepare::{LegacyPart, join_legacy, write_legacy_item};
+    let schema = rules.schema.expect("declared Swagger form field");
+    if part.media.is_some() {
+        return Err(located(
+            rules.source,
+            Code::InvalidSelection,
+            FormReason::PartMediaMismatch,
+        ));
+    }
+    let mut pieces = Vec::new();
+    let mut write = |part: LegacyPart<'_>| {
+        let piece = match part {
+            LegacyPart::Separator(separator) => Piece::Separator(separator.as_bytes()),
+            LegacyPart::Item(item) => {
+                work.visit()?;
+                Piece::Scalar(item.clone())
+            }
+        };
+        piece.bytes()?;
+        push_piece(&mut pieces, piece, work)
+    };
+    match separator {
+        Some(separator) => join_legacy(value, schema, separator, &mut Vec::new(), &mut write)?,
+        None => write_legacy_item(value, schema, &mut Vec::new(), &mut write)?,
+    }
+    // Only a single empty item joins to an empty field.
+    if let [Piece::Scalar(only)] = pieces.as_slice() {
+        swagger_empty(schema, only.as_str() == Some(""))?;
+    }
+    if pieces.is_empty() {
+        return Ok(());
+    }
+    let media = work.text("text/plain")?;
+    emit(name, part, Some(media), pieces, rules.multipart, out, work)
 }
 fn plan_item<'a>(
     name: &str,

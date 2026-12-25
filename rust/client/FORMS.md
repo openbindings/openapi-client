@@ -66,7 +66,8 @@ says tooling should not distinguish patch versions. This policy resolves the
 internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
 
 - Swagger 2.0 uses `formData`, `consumes`, primitive/file types and array
-  `collectionFormat` (`csv`, `ssv`, `tsv`, `pipes`, `multi`). Protocol-required
+  `collectionFormat` (`csv`, `ssv`, `tsv`, `pipes`, `multi`), also for an array inside
+  an array. Protocol-required
   fields are enforced. File resources require multipart for this lossless profile;
   arrays of `type: file` are not fabricated as valid Swagger Items Objects.
 - OAS 3.x keeps each media schema/encoding independently. With no applicable

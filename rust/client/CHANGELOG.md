@@ -1,5 +1,18 @@
 # Unreleased (0.0.0)
 
+- Send an array inside a Swagger 2.0 array, in a parameter or a `formData` field. Each array is
+  joined by the `collectionFormat` at its own depth, so `[["a","b"],["c"]]` is `a%7Cb,c` under
+  `csv` with `pipes` inside. Such a value was refused. It still is where an inner array of
+  several items has the separator of an array around it.
+
+- Send an OpenAPI 3.2 whole query (`in: querystring`) of `text/plain`, `text/*` or `*/*` with
+  `RequestBuilder::parameter`, percent-encoded once. An operation that declared a whole query
+  under any type but JSON and a URL-encoded form was refused, also without a value for it.
+
+- Add `RequestBuilder::serialized_parameter` for a `content` parameter whose bytes the caller has
+  serialized, under any media type, and `RequestBuilder::encoded_querystring` for a whole query
+  that is already percent-encoded.
+
 - Send the braces of a Swagger 2.0 `basePath` as text of the path (`%7B`, `%7D`). It supports no
   templating. Such a path was refused.
 

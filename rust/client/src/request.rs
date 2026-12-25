@@ -1,6 +1,6 @@
 use crate::diagnostics::{Code, DiagnosticContext, DiagnosticReason, LimitKind, SelectionKind};
 use crate::exact::Value;
-use crate::prepare::{Body, CredentialValue, Input, ParameterInput};
+use crate::prepare::{Body, CredentialValue, Input, ParameterInput, ParameterValue};
 use crate::transport::PreparedRequest;
 use crate::{Cancellation, Credential, Diagnostic, Header, Limits, Operation, ParameterLocation};
 use serde::Serialize;
@@ -13,7 +13,7 @@ struct ParameterDraft {
     format: Option<crate::ArrayFormat>,
     location: ParameterLocation,
     name: String,
-    value: Value,
+    value: ParameterValue,
     sensitive: bool,
     event: usize,
 }
@@ -463,7 +463,13 @@ impl RequestBuilder {
         if let Some(event) = self.parameter_slot(location, name)
             && let Some(value) = self.encode(value, false, false)
         {
-            self.store_parameter(location, name, value, sensitive, event);
+            self.store_parameter(
+                location,
+                name,
+                ParameterValue::Logical(value),
+                sensitive,
+                event,
+            );
         }
         self
     }
@@ -481,7 +487,55 @@ impl RequestBuilder {
         if let Some(event) = self.parameter_slot(location, name)
             && self.exact(value, false)
         {
-            self.store_parameter(location, name, value.clone(), false, event);
+            let value = ParameterValue::Logical(value.clone());
+            self.store_parameter(location, name, value, false, event);
+        }
+        self
+    }
+    /// Supply a parameter declared with `content` as bytes already in its media type, for one
+    /// this client does not write, such as a CBOR query or JSON Lines. The request encodes them
+    /// for their place: percent-encoded in a path or query, unchanged in a header or cookie,
+    /// which refuses what a field cannot hold. This client does not read them, so a header field
+    /// is sensitive, as [`sensitive_parameter`](Self::sensitive_parameter) makes one. A whole
+    /// query declared as a URL-encoded form takes [`querystring_fields`](Self::querystring_fields)
+    /// instead.
+    pub fn serialized_parameter(
+        self,
+        location: ParameterLocation,
+        name: impl AsRef<str>,
+        content: impl Into<Arc<[u8]>>,
+    ) -> Self {
+        self.content_parameter(
+            location,
+            name.as_ref(),
+            content.into(),
+            ParameterValue::Serialized,
+        )
+    }
+    /// Supply an OpenAPI 3.2 whole query that is already percent-encoded, such as the output of
+    /// an application's own OData or RSQL query builder. It is sent as it is, with an apostrophe
+    /// as `%27`. Characters outside RFC 3986's `query` and an incomplete percent triplet refuse.
+    /// Use [`serialized_parameter`](Self::serialized_parameter) for content whose percent signs
+    /// are data.
+    pub fn encoded_querystring(self, name: impl AsRef<str>, query: impl AsRef<str>) -> Self {
+        self.content_parameter(
+            ParameterLocation::QueryString,
+            name.as_ref(),
+            query.as_ref().as_bytes().into(),
+            ParameterValue::Encoded,
+        )
+    }
+    fn content_parameter(
+        mut self,
+        location: ParameterLocation,
+        name: &str,
+        content: Arc<[u8]>,
+        value: fn(Arc<[u8]>) -> ParameterValue,
+    ) -> Self {
+        if let Some(event) = self.parameter_slot(location, name)
+            && self.bytes(content.len())
+        {
+            self.store_parameter(location, name, value(content), true, event);
         }
         self
     }
@@ -489,7 +543,7 @@ impl RequestBuilder {
         &mut self,
         location: ParameterLocation,
         name: &str,
-        value: Value,
+        value: ParameterValue,
         sensitive: bool,
         event: usize,
     ) {

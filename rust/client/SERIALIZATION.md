@@ -46,9 +46,21 @@ For an OpenAPI 3.2 whole query declared as form-urlencoded, use
 `RequestBuilder::querystring_fields`. For a JSON media type use
 `parameter(ParameterLocation::QueryString, "filter", &value)` with the declared
 name in place of `filter`. An object `{"a":1}` gives `?%7B%22a%22%3A1%7D`.
-JSON null gives `?null`. An omitted optional parameter leaves independent query
-pairs alone. A supplied JSON value cannot share its query with a fixed pair or
-a query API key.
+JSON null gives `?null`. A string for `text/plain`, `text/*` or `*/*` is sent the same
+way: `a=b` gives `?a%3Db`, and an empty string `?` alone. An omitted optional parameter
+leaves independent query pairs alone. A supplied value of these types cannot share its
+query with a fixed pair or a query API key.
+
+Some formats do their own percent-encoding ([OAS 3.2.1 §4.12.4](https://spec.openapis.org/oas/v3.2.1.html#parameter-object)),
+and a description does not say which. `RequestBuilder::encoded_querystring` sends such a
+whole query as it is, with an apostrophe as `%27`, the URL Standard's spelling. It must match
+[RFC3986 §3.4](https://www.rfc-editor.org/rfc/rfc3986#section-3.4)'s `query`: a space, a `#` or
+an incomplete percent triplet refuses with `UnsupportedValue`.
+
+A Swagger 2.0 array is joined by its `collectionFormat`, and an array inside it by that of
+the Items Object at its depth, `csv` by default: `[["a","b"],["c"]]` is `a%7Cb,c` under `csv`
+with `pipes` inside. An inner array of several items refuses with `AmbiguousStyleDelimiter`
+when an array around it has the same separator, since the two would run together.
 
 A 3.2 part can carry an object as a URL-encoded form with its own named encoding
 rules, or an array as `multipart/*` parts with positional rules. For a named field
@@ -144,8 +156,10 @@ content remains literal UTF-8 with header-injection checks. Cookie content is th
 representation unchanged, as OAS recommends for a cookie that percent-encoding does not
 suit (§4.8.12.2.3, Appendix D.1); one that is not a cookie-value refuses with
 `InvalidHeader`. JSON null is supported; text null and containers are not coerced.
-Schema-only style flags do not govern content parameters. Other codecs remain
-unsupported.
+Schema-only style flags do not govern content parameters. This client writes no other
+type: a logical value for one refuses with `UnsupportedParameter`.
+`RequestBuilder::serialized_parameter` takes the content as bytes instead, under any type,
+and encodes them for their place as above. A header takes UTF-8 text without a line break.
 
 Content codecs do not evaluate the payload schema. An opaque schema reference
 does not block these codecs. An actual OAS 3.2 Media Type reference uses the same
