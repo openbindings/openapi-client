@@ -2392,7 +2392,6 @@
       "credentials": {
         "auth": {
           "kind": "basic",
-          "value": "",
           "origins": [
             "https://api.example:443"
           ],
@@ -2423,7 +2422,6 @@
       "credentials": {
         "auth": {
           "kind": "basic",
-          "value": "",
           "origins": [
             "https://other.example:443"
           ],
