@@ -1638,16 +1638,58 @@ fn nested_text_that_its_label_already_describes_keeps_that_label() {
         );
     }
     // Another charset that the description names is neither replaced nor written.
-    for media in [
-        "text/plain; charset=us-ascii",
-        "text/plain; charset=iso-8859-1",
-    ] {
-        for text in ["cafe", "caf\u{e9}"] {
-            assert_eq!(
-                nested_text(media, text),
-                Err(Code::UnsupportedMedia),
-                "{media} {text}"
+    for text in ["cafe", "caf\u{e9}"] {
+        assert_eq!(
+            nested_text("text/plain; charset=iso-8859-1", text),
+            Err(Code::UnsupportedMedia),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_part_declared_us_ascii_sends_us_ascii_text_as_declared() {
+    let ascii = "text/plain; charset=us-ascii";
+    assert_eq!(
+        nested_text(ascii, "cafe").unwrap(),
+        nested_text_bytes(ascii, "cafe")
+    );
+    assert_eq!(nested_text(ascii, "caf\u{e9}"), Err(Code::UnsupportedValue));
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let send = |media: &str, part: Part<'static>| {
+            let doc = document(
+                version,
+                "multipart/form-data",
+                json!({"a":{"type":"string"}}),
+                json!({}),
+                Limits::default(),
             );
+            let part = FormField::part("a", part.media_type(media.to_owned()));
+            let request = doc.operation_id("send").unwrap().request();
+            let request = request.form_fields([part]).prepare();
+            let request = request.map_err(|error| (error.code(), error.reason().cloned()))?;
+            Ok(String::from_utf8(request.body().unwrap().to_vec()).unwrap())
+        };
+        let text =
+            |text: &str| Part::value(Value::from_serializable(&text, Limits::default()).unwrap());
+        assert_eq!(
+            send(ascii, text("cafe")).unwrap(),
+            "--openapi-boundary-0000000000000000\r\n\
+                 Content-Disposition: form-data; name=\"a\"\r\n\
+                 Content-Type: text/plain; charset=us-ascii\r\n\r\ncafe\r\n\
+                 --openapi-boundary-0000000000000000--\r\n",
+            "{version}"
+        );
+        let refused = Err((
+            Code::UnsupportedValue,
+            Some(DiagnosticReason::Form(FormReason::UnsupportedCoding)),
+        ));
+        assert_eq!(send(ascii, text("caf\u{e9}")), refused, "{version}");
+        for media in [
+            "text/plain; charset=iso-8859-1",
+            "application/json; charset=us-ascii",
+        ] {
+            assert!(send(media, text("cafe")).is_err(), "{version} {media}");
         }
     }
 }

@@ -201,7 +201,7 @@ plan structures, allocator overhead and RSS are separate measured resource domai
 ## Remaining capabilities
 
 Custom serialization conventions, schema branch/dynamic evaluation,
-non-UTF-8 charsets, multipart nested more than one level and streaming are explicit open
+charsets other than UTF-8 and, for the text of a part, US-ASCII, multipart nested more than one level and streaming are explicit open
 capabilities. A declaration/refusal is not positive support for them.
 Finite raw input remains available now.
 

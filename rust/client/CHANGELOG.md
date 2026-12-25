@@ -19,6 +19,10 @@
   as `text/plain`, which RFC 2046 §4.1.2 reads as US-ASCII, so a receiver could lose those
   characters. US-ASCII text, and text whose declaration names `charset=utf-8`, is sent as before.
 
+- Send a multipart part whose `text/*` type names `charset=us-ascii` as declared when its text is
+  US-ASCII. It was refused. Text with another character is still refused, as is a part whose
+  `Content-Transfer-Encoding` hides what it holds.
+
 - Read named fields as an object whatever schema a `multipart/form-data` body has. `itemSchema`,
   `prefixEncoding` and `itemEncoding` refused them unless the schema described an object. OAS 3.2
   §4.14.5.2 has entries without a corresponding item ignored, and named fields have no items.

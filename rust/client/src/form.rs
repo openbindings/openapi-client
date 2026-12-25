@@ -1746,7 +1746,20 @@ fn plan_one<'a>(
         ));
     }
     let parsed = crate::prepare::parse_media(&content_type, false)?;
-    if parsed.parameter("charset").is_some_and(|v| v != "utf-8") {
+    let identity = multipart
+        && coding.as_ref().is_some_and(|c| {
+            ["7bit", "8bit", "binary"]
+                .iter()
+                .any(|v| c.eq_ignore_ascii_case(v))
+        });
+    let charset = parsed.parameter("charset");
+    // US-ASCII text has the same bytes in UTF-8. Encoded text does not show what it holds.
+    let us_ascii = charset.is_some_and(|v| v == "us-ascii")
+        && multipart
+        && parsed.essence.starts_with("text/")
+        && !parsed.is_json()
+        && (coding.is_none() || identity);
+    if !us_ascii && charset.is_some_and(|v| v != "utf-8") {
         return Err(located(
             source,
             Code::UnsupportedMedia,
@@ -1779,12 +1792,6 @@ fn plan_one<'a>(
         ));
     }
     let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
-    let identity = multipart
-        && coding.as_ref().is_some_and(|c| {
-            ["7bit", "8bit", "binary"]
-                .iter()
-                .any(|v| c.eq_ignore_ascii_case(v))
-        });
     let mut transfer = None;
     let piece = match payload {
         Payload::Parts(_) | Payload::Fields(_) | Payload::Items(_) => {
@@ -1880,6 +1887,13 @@ fn plan_one<'a>(
             ));
         }
     };
+    if us_ascii && !piece.bytes()?.is_ascii() {
+        return Err(located(
+            source,
+            Code::UnsupportedValue,
+            FormReason::UnsupportedCoding,
+        ));
+    }
     if styled.is_some_and(|config| config.style != crate::style::Style::Form) {
         return Err(source
             .error(Code::UnsupportedValue)
