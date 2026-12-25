@@ -582,13 +582,23 @@ fn several_formats_agree_where_they_select_one_media_type() {
                     [None, None, TEXT],
                 ));
             }
+            let mut cases: Vec<_> = cases
+                .into_iter()
+                .map(|(schema, media)| (json!({"properties":{"v":schema}}), media))
+                .collect();
+            if combiner == "allOf" {
+                let [byte, binary] =
+                    ["byte", "binary"].map(|f| json!({"properties":{"v":string(f)}}));
+                cases.push((json!({"allOf":[byte,binary]}), [OCTETS, OCTETS, TEXT]));
+            }
             for (schema, media) in cases {
                 let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
                     "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
-                        "multipart/form-data":{"schema":{"properties":{"v":schema}}}}}}}}});
+                        "multipart/form-data":{"schema":schema}}}}}}});
                 let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
                 let request = document.operation_id("send").unwrap().request();
-                let request = request.form_fields([FormField::part("v", Part::bytes(b"a"))]);
+                // Base64 text can be sent under each of the media types.
+                let request = request.form_fields([FormField::exact("v", exact(&json!("YQ==")))]);
                 let at = format!("{edition} {schema}");
                 match (request.prepare(), media[first]) {
                     (Ok(request), Some(media)) => {
