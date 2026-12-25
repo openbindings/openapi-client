@@ -1,4 +1,4 @@
-use oac_qualification::{campaign, check, run};
+use oac_qualification::{campaign, check, run, unread};
 use serde_json::{Value, json};
 use std::{env, fs, time::Instant};
 fn main() {
@@ -27,7 +27,12 @@ fn main() {
         let outcome = std::panic::catch_unwind(|| run(c));
         let (facts, error) = match outcome {
             Ok(f) => {
-                let e = check(&c["expected"], &f).err();
+                let unread = unread(c);
+                let e = if unread.is_empty() {
+                    check(&c["expected"], &f).err()
+                } else {
+                    Some(format!("the runner does not read {}", unread.join(", ")))
+                };
                 (f, e)
             }
             Err(_) => (json!({}), Some("panic".to_owned())),

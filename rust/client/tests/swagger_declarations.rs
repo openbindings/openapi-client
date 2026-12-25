@@ -462,3 +462,50 @@ fn a_required_parameter_takes_no_credential_outside_the_elected_alternative() {
         }
     }
 }
+
+#[test]
+fn the_content_fills_a_required_content_type_parameter() {
+    let op = |name: &str| {
+        operation(
+            json!({}),
+            json!({"consumes": ["application/json"], "responses": {}, "parameters": [
+                {"name": name, "in": "header", "type": "string", "required": true},
+                {"name": "b", "in": "body", "schema": {"type": "object"}}]}),
+        )
+    };
+    for name in ["Content-Type", "content-type"] {
+        let request = op(name).request().json(&json!({"a": 1})).prepare().unwrap();
+        assert_eq!(header(&request, "content-type"), [b"application/json"]);
+        // Without content only the caller's value fills it, and that value goes as given.
+        let error = op(name).request().prepare().unwrap_err();
+        assert_eq!(error.code(), Code::MissingInput);
+        let location = error.location().unwrap();
+        assert_eq!(location.pointer, "/paths/~1items/post/parameters/0");
+        let given = |request: RequestBuilder| {
+            request.parameter(ParameterLocation::Header, "Content-Type", &"text/x-given")
+        };
+        let request = given(op(name).request()).prepare().unwrap();
+        assert_eq!(header(&request, "content-type"), [b"text/x-given"]);
+        // Two fields of that name are never sent.
+        let both = given(op(name).request().json(&json!({"a": 1})));
+        assert_eq!(both.prepare().unwrap_err().code(), Code::InvalidHeader);
+    }
+    // Another required header is still the caller's to give.
+    let error = op("X-Type").request().json(&json!({})).prepare();
+    assert_eq!(error.unwrap_err().code(), Code::MissingInput);
+}
+
+#[test]
+fn a_login_without_scopes_takes_a_given_token() {
+    let op = operation(
+        json!({"securityDefinitions": {"login": {"type": "oauth2", "flow": "implicit",
+            "authorizationUrl": "https://auth.example/"}}, "security": [{"login": []}]}),
+        json!({"responses": {}}),
+    );
+    assert!(op.describe().is_ok());
+    let token = Credential::bearer("token", vec![ORIGIN.into()]);
+    let request = op.request().credential("login", token).prepare().unwrap();
+    assert_eq!(header(&request, "authorization"), [b"Bearer token"]);
+    let error = op.request().prepare().unwrap_err();
+    assert_eq!(error.code(), Code::MissingCredential);
+}

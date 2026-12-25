@@ -437,6 +437,9 @@ pub enum SecurityScheme {
     OAuth2 {
         /// Normalized acquisition flows.
         flows: Vec<OAuthFlowDescription>,
+        /// The place of each declared flow that could not be read and is missing from `flows`; a
+        /// supplied token needs none of them.
+        unreadable: Vec<Diagnostic>,
     },
     /// OpenID Connect discovery description; caller supplies bearer token.
     OpenIdConnect {
@@ -1909,12 +1912,14 @@ enum SecurityMechanism {
     MutualTls,
     Unsupported,
 }
+/// A declared OAuth flow under its common name, or why it cannot be read. `Err` from `visit` ends
+/// the walk.
 fn visit_oauth_flows(
-    mut visit: impl FnMut(&'static str, &Value) -> Result<(), Diagnostic>,
+    mut visit: impl FnMut(Result<(&'static str, &Value), Diagnostic>) -> Result<(), Diagnostic>,
     scheme: &Value,
     edition: Edition,
 ) -> Result<(), Diagnostic> {
-    let mut flow = |name: &str, value: &Value| {
+    let read = |name: &str, value: &Value| {
         let name = match (edition, name) {
             (_, "implicit") => "implicit",
             (_, "password") => "password",
@@ -1959,24 +1964,25 @@ fn visit_oauth_flows(
                 return Err(description.error(Code::InvalidDeclaration));
             }
         }
-        visit(name, value)
+        Ok(name)
     };
     if edition == Edition::Swagger20 {
-        flow(string_value(scheme, "flow")?.as_str().unwrap(), scheme)
-    } else {
-        let flows = scheme
-            .get("flows")
-            .ok_or_else(|| scheme.error(Code::InvalidDeclaration))?;
-        for (name, value) in flows
-            .members()
-            .ok_or_else(|| flows.error(Code::InvalidDeclaration))?
-        {
-            if !name.starts_with("x-") {
-                flow(name, &value)?;
-            }
-        }
-        Ok(())
+        let name = string_value(scheme, "flow")
+            .and_then(|flow| read(flow.as_str().expect("checked string"), scheme));
+        return visit(name.map(|name| (name, scheme)));
     }
+    let Some(flows) = scheme.get("flows") else {
+        return visit(Err(scheme.error(Code::InvalidDeclaration)));
+    };
+    let Some(members) = flows.members() else {
+        return visit(Err(flows.error(Code::InvalidDeclaration)));
+    };
+    for (name, value) in members {
+        if !name.starts_with("x-") {
+            visit(read(name, &value).map(|name| (name, &value)))?;
+        }
+    }
+    Ok(())
 }
 /// Validate without allocating descriptions, scope maps or endpoint strings.
 fn security_mechanism(scheme: &Value, edition: Edition) -> Result<SecurityMechanism, Diagnostic> {
@@ -2020,10 +2026,8 @@ fn security_mechanism(scheme: &Value, edition: Edition) -> Result<SecurityMechan
                 .ok_or_else(|| scheme.error(Code::InvalidDeclaration))?;
             SecurityMechanism::ApiKey
         }
-        "oauth2" => {
-            visit_oauth_flows(|_, _| Ok(()), scheme, edition)?;
-            SecurityMechanism::OAuth2
-        }
+        // The flows say how to obtain a token, and a supplied one needs none of them.
+        "oauth2" => SecurityMechanism::OAuth2,
         "openIdConnect" if edition != Edition::Swagger20 => {
             string_value(scheme, "openIdConnectUrl")?;
             SecurityMechanism::OpenIdConnect
@@ -2052,8 +2056,19 @@ fn describe_security(
         },
         SecurityMechanism::OAuth2 => {
             let mut flows = vec![];
+            let mut unreadable = vec![];
             visit_oauth_flows(
-                |name, value| {
+                |flow| {
+                    let (name, value) = match flow {
+                        Ok(flow) => flow,
+                        Err(error) => {
+                            work.entry(scheme)?;
+                            let place = error.location().map_or("", |at| &at.pointer);
+                            work.admit_text(scheme, place)?;
+                            unreadable.push(error);
+                            return Ok(());
+                        }
+                    };
                     work.entry(value)?;
                     let mut scopes = BTreeMap::new();
                     let source = value.get("scopes").expect("validated scopes");
@@ -2083,7 +2098,7 @@ fn describe_security(
                 scheme,
                 edition,
             )?;
-            SecurityScheme::OAuth2 { flows }
+            SecurityScheme::OAuth2 { flows, unreadable }
         }
         SecurityMechanism::OpenIdConnect => SecurityScheme::OpenIdConnect {
             url: work.required(scheme, "openIdConnectUrl")?,
@@ -2803,6 +2818,7 @@ impl Operation {
         let mut whole_present = false;
         let mut whole_json = None;
         let mut required_length = false;
+        let mut content_type = None;
         let mut coding = None;
         let mut placed = Vec::new();
         for (pi, p) in compiled.parameters.iter().enumerate() {
@@ -2895,6 +2911,17 @@ impl Operation {
                 if p.name.eq_ignore_ascii_case("accept-encoding") {
                     continue;
                 }
+            }
+            // Swagger 2.0 lets a header parameter be named Content-Type (§6.4.9). The media
+            // type of the content fills a required one, which has no value without content.
+            if self.store.edition == Ok(Edition::Swagger20)
+                && p.required
+                && p.location == ParameterLocation::Header
+                && values.is_empty()
+                && p.name.eq_ignore_ascii_case("content-type")
+            {
+                content_type = Some(p);
+                continue;
             }
             let key_name = p
                 .api_keys
@@ -3342,6 +3369,8 @@ impl Operation {
                 return Err(Diagnostic::new(Code::InvalidHeader));
             }
             headers.push(Header::new("Content-Type", media.as_bytes()));
+        } else if let Some(p) = content_type {
+            return Err(p.node.error(Code::MissingInput));
         }
         // A key that the Paths key fixes is no caller's credential, but it is still a key.
         if trace

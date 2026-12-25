@@ -200,6 +200,63 @@ pub fn outcome_facts(out: Outcome, p: &PreparedRequest) -> J {
     }
     facts
 }
+/// The members of a case that `run` reads nothing from, each by its place in the case. A case
+/// with one could pass without what it states being tested.
+pub fn unread(c: &J) -> Vec<String> {
+    const LOAD: &str = " document_hex limits base ";
+    const REQUEST: &str = " operation_id path method server security media variables parameters \
+        body headers credentials cancel ";
+    let read = match c["action"].as_str().unwrap() {
+        "uri" => "reference base".to_owned(),
+        "number" => "number limits".into(),
+        "limits" => "bound limit position".into(),
+        "depth_drop" => "depth cycles".into(),
+        "ownership" => "document_hex limits cycles".into(),
+        "document" => format!("{LOAD}select"),
+        "concurrency" => format!("{LOAD}threads iterations"),
+        "prepare" => format!("{LOAD}{REQUEST}"),
+        "exchange" => format!("{LOAD}{REQUEST}response transport_error"),
+        action => panic!("unknown executable action {action}"),
+    };
+    let mut unread = Vec::new();
+    let mut look = |at: &str, value: Option<&J>, read: &str| {
+        for name in value
+            .and_then(J::as_object)
+            .into_iter()
+            .flat_map(|o| o.keys())
+        {
+            if !read.split_whitespace().any(|known| known == name) {
+                unread.push(format!("{at}/{name}"));
+            }
+        }
+    };
+    let every = "id group action document authority expected";
+    look("", Some(c), &format!("{every} {read}"));
+    // `input` reads one of the two and never both.
+    let json = c.get("body").is_some_and(|body| body.get("json").is_some());
+    look(
+        "/body",
+        c.get("body"),
+        if json { "json" } else { "raw_hex" },
+    );
+    look(
+        "/response",
+        c.get("response"),
+        "status headers body_hex body_error truncated provenance opaque_redirect upload",
+    );
+    for (i, p) in c["parameters"].as_array().into_iter().flatten().enumerate() {
+        look(&format!("/parameters/{i}"), Some(p), "location name value");
+    }
+    for (name, credential) in c["credentials"].as_object().into_iter().flatten() {
+        let value = if credential["kind"] == "basic" {
+            "kind origins username password"
+        } else {
+            "kind origins value"
+        };
+        look(&format!("/credentials/{name}"), Some(credential), value);
+    }
+    unread
+}
 pub fn run(c: &J) -> J {
     let action = c["action"].as_str().unwrap();
     if action == "uri" {
@@ -584,4 +641,29 @@ pub fn campaign(family: &str, seconds: u64, seed: u64) -> J {
     }
     drop(doc);
     json!({"passed":iterations>0&&live_owners()==before,"family":family,"seconds":started.elapsed().as_secs_f64(),"seed":seed,"iterations":iterations,"accepted":accepted,"max_generated_bytes":4096,"live_delta":live_owners()as i64-before as i64})
+}
+
+#[test]
+fn a_member_the_runner_does_not_read_is_named() {
+    let case = json!({"id": "x", "group": "g", "action": "exchange", "document": "", "authority": "",
+        "expected": {}, "NEW0": 1, "threads": 2, "body": {"json": "1", "raw_hex": "31"},
+        "response": {"status": 200, "NEW1": 1},
+        "parameters": [{"location": "query", "name": "q", "value": "1", "NEW2": 1}],
+        "credentials": {"k": {"kind": "bearer", "origins": [], "value": "t", "username": "u"}}});
+    let mut found = unread(&case);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "/NEW0",
+            "/body/raw_hex",
+            "/credentials/k/username",
+            "/parameters/0/NEW2",
+            "/response/NEW1",
+            "/threads",
+        ]
+    );
+    let read = json!({"id": "x", "group": "g", "action": "uri", "document": "", "authority": "",
+        "expected": {}, "reference": "a", "base": "b"});
+    assert_eq!(unread(&read), [""; 0]);
 }
