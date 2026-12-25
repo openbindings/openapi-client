@@ -1,5 +1,8 @@
 # Unreleased (0.0.0)
 
+- Send the braces of a Swagger 2.0 `basePath` as text of the path (`%7B`, `%7D`). It supports no
+  templating. Such a path was refused.
+
 - List every object in `Document::untyped_targets()`. The list ended at the `layout_roots` limit
   without saying so. `Document::layout_roots_left()` gives the number that a layout can add.
 

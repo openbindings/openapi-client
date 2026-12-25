@@ -1344,12 +1344,15 @@ impl Operation {
         // Check the authored path and effective schemes before falling back to
         // retrieval data. MissingBase can prompt a caller for a replacement URL.
         let path = work.optional(&root, "basePath")?.unwrap_or_default();
-        if !path.is_empty() && !path.starts_with('/') || path.contains(['?', '#', '{', '}', '\\']) {
+        if !path.is_empty() && !path.starts_with('/') || path.contains(['?', '#', '\\']) {
             return Err(path_node
                 .as_ref()
                 .unwrap_or(&root)
                 .error(Code::InvalidDeclaration));
         }
+        // `basePath` has no template expressions, so its braces are text of the path. A URI
+        // holds none, and the server URL below would read them as variables.
+        let path = path.replace('{', "%7B").replace('}', "%7D");
         // A scheme is case-insensitive (RFC 3986 §3.1), authored or retrieved.
         let known = |scheme: &str| {
             ["http", "https", "ws", "wss"]
