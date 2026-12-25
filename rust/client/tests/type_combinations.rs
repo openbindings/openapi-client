@@ -14,6 +14,8 @@ fn exact(value: &Json) -> Value {
 enum Place {
     /// A field of a body of this media type.
     Named(&'static str),
+    /// A field of such a body, whose own schema this is.
+    Body(&'static str),
     /// Each item of such a field.
     Items(&'static str),
     /// A field of a whole query. This place and those below are of OpenAPI 3.2.
@@ -53,6 +55,7 @@ fn within(
     };
     match place {
         Place::Named(media) => content(media, object(schema)),
+        Place::Body(media) => content(media, json!({"schema":schema})),
         Place::Items(media) => content(media, object(&json!({"type":"array","items":schema}))),
         Place::Position => content(
             "multipart/mixed",
@@ -75,7 +78,7 @@ fn within(
     let request = document.operation_id("send").unwrap().request();
     let field = |value: &Json| FormField::exact("v", exact(value)).named_properties();
     let request = match place {
-        Place::Named(_) => request.form_fields([field(value)]),
+        Place::Named(_) | Place::Body(_) => request.form_fields([field(value)]),
         Place::Items(_) => request.form_fields([field(&json!([value]))]),
         Place::Query => request.querystring_fields("q", [field(value)]),
         Place::Position => request.multipart([Part::value(exact(value))]),
@@ -181,6 +184,34 @@ fn a_combination_that_no_value_satisfies_takes_nothing_from_the_others() {
         }
     });
     assert_eq!(compared, 2 * 2 * (4 * 8 + 4 * 11 + 7 * 11));
+}
+
+/// The same where a field is declared by a pattern or by `additionalProperties`, or twice.
+#[test]
+fn the_rule_holds_wherever_a_field_is_declared() {
+    let string = json!({"type":"string"});
+    for combiner in COMBINERS {
+        let nullable = json!({"type":"string",combiner:[string,{"type":"null"}]});
+        let either = json!({combiner:[string,{"type":"integer"}]});
+        for declared in [
+            json!({"patternProperties":{"^v$":nullable}}),
+            json!({"additionalProperties":nullable}),
+            json!({"allOf":[{"properties":{"v":string}},{"properties":{"v":either}}]}),
+        ] {
+            for media in ["multipart/form-data", "application/x-www-form-urlencoded"] {
+                let place = Place::Body(media);
+                let plain = json!({"properties":{"v":string}});
+                let expected = send("3.2.1", place, &json!({}), &plain, &json!("a")).unwrap();
+                let sent = send("3.2.1", place, &json!({}), &declared, &json!("a"));
+                let at = format!("{media} {declared}");
+                assert_eq!(
+                    sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+                    expected,
+                    "{at}"
+                );
+            }
+        }
+    }
 }
 
 /// `oneOf` says what types its entries admit together, not which entry a value takes.
