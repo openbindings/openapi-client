@@ -1463,6 +1463,68 @@ fn a_malformed_scheme_disables_only_its_alternatives() {
     }
 }
 
+/// A scheme that is a reference without a target disables the alternatives that name it and no
+/// other. A document that was not supplied is no such defect, and is still asked for.
+#[test]
+fn an_unresolved_scheme_disables_only_its_alternatives() {
+    for version in ["2.0", "3.0.4", "3.1.2", "3.2.1"] {
+        let map = if version == "2.0" {
+            "/securityDefinitions"
+        } else {
+            "/components/securitySchemes"
+        };
+        let reference = |to: &str| json!({"$ref": format!("#{map}/{to}")});
+        let mut cases = vec![
+            ("key", reference("nowhere")),
+            ("key", reference("key")),
+            ("key", json!({"$ref":42})),
+        ];
+        if version == "3.2.1" {
+            cases.push(("#/components/securitySchemes/nowhere", json!(null)));
+        }
+        for (name, scheme) in cases {
+            let mut value = oauth_description_fixture(version, "read", 1);
+            value["security"] = json!([{"auth":["read"]},{(name):[]},{"auth":["read"],(name):[]}]);
+            if name == "key" {
+                value.pointer_mut(map).unwrap()["key"] = scheme.clone();
+            }
+            let doc = document(&value);
+            let op = doc.operation_id("read").unwrap();
+            let case = format!("{version} {name} {scheme}");
+            let mut input = oauth_input();
+            assert_eq!(sent_logins(&op, &input), ["Bearer access-token"], "{case}");
+            input.credentials.insert(
+                name.into(),
+                Credential::api_key("held-key", vec!["https://api.example".into()]),
+            );
+            let description = op.describe().unwrap();
+            assert_eq!(description.security.len(), 3, "{case}");
+            for index in [1, 2] {
+                input.selection.security = Some(index);
+                let refused = op.prepare_case(&input).unwrap_err();
+                let requirement = (description.security[index].requirements.iter())
+                    .find(|requirement| requirement.name == name)
+                    .unwrap();
+                let SecurityScheme::Malformed { error } = &requirement.scheme else {
+                    panic!("{case}: {requirement:?}")
+                };
+                assert_eq!(error.code(), refused.code(), "{case}");
+                assert_eq!(error.location(), refused.location(), "{case}");
+                assert!(error.location().is_some(), "{case}");
+            }
+        }
+        if version != "2.0" {
+            let mut value = oauth_description_fixture(version, "read", 1);
+            value["components"]["securitySchemes"]["key"] =
+                json!({"$ref":"https://api.example/other.json#/key"});
+            value["security"] = json!([{"auth":["read"]},{"key":[]}]);
+            let doc = document(&value);
+            let op = doc.operation_id("read").unwrap();
+            assert_eq!(op.describe().unwrap_err().code(), Code::ResourceUnavailable);
+        }
+    }
+}
+
 /// `bearerFormat` is a hint, so one of another type changes nothing.
 #[test]
 fn a_bearer_format_that_is_no_string_is_no_hint() {

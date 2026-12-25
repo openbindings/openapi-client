@@ -450,7 +450,8 @@ pub enum SecurityScheme {
     /// Mutual TLS host identity; finite credential input does not implement it.
     MutualTls,
     /// A scheme that lacks what a request needs, such as an API key without its name or
-    /// location. It makes only the alternatives that name it unusable: preparing a request that
+    /// location, or whose reference cannot be resolved; then `declaration` holds the reference
+    /// as its own target. It makes only the alternatives that name it unusable: preparing a request that
     /// elects one refuses with the same diagnostic.
     Malformed {
         /// What is wrong, and where.
@@ -786,6 +787,10 @@ impl<'a> DescriptorWork<'a> {
             LimitKind::DescriptorBytes,
             source,
         )
+    }
+    /// Account for a diagnostic that a description keeps.
+    fn admit_diagnostic(&mut self, source: &Value, error: &Diagnostic) -> Result<(), Diagnostic> {
+        self.admit_text(source, error.location().map_or("", |at| &at.pointer))
     }
     pub(crate) fn text(&mut self, source: &Value, text: &str) -> Result<String, Diagnostic> {
         self.admit_text(source, text)?;
@@ -1806,14 +1811,15 @@ impl Operation {
             {
                 // A name that corresponds to no declared scheme makes only this
                 // alternative unusable; the others are described as declared.
-                let resolved = security_source(&self.store.graph, &root, name, &scopes_source)
-                    .and_then(|source| {
-                        source
-                            .map(|v| {
-                                work.resolve(&self.store.graph, &v, ReferenceKind::SecurityScheme)
-                            })
-                            .transpose()
-                    });
+                let source = security_source(&self.store.graph, &root, name, &scopes_source);
+                // In OpenAPI 3.2 a name can itself be the reference.
+                let written = source.as_ref().ok().cloned().flatten();
+                let written = written.unwrap_or_else(|| scopes_source.clone());
+                let resolved = source.and_then(|source| {
+                    source
+                        .map(|v| work.resolve(&self.store.graph, &v, ReferenceKind::SecurityScheme))
+                        .transpose()
+                });
                 let declared = match (resolved, missing.as_deref_mut()) {
                     (Ok(Some(d)), _) => Some((describe_security(&d.target, edition, work)?, d)),
                     (Ok(None), _) => {
@@ -1825,7 +1831,29 @@ impl Operation {
                         work.step(&scopes_source)?;
                         None
                     }
-                    (Err(error), _) => return Err(error),
+                    // Not a defect of the description: the caller can supply the resource, stop
+                    // the work or raise the limit.
+                    (Err(error), _)
+                        if matches!(
+                            error.code(),
+                            Code::ResourceUnavailable | Code::Cancelled | Code::Limit
+                        ) =>
+                    {
+                        return Err(error);
+                    }
+                    (Err(error), _) => {
+                        work.admit_diagnostic(&written, &error)?;
+                        let declaration = crate::graph::ResolvedReference {
+                            authored: written.clone(),
+                            target: written.clone(),
+                            summary: None,
+                            description: None,
+                            chain: vec![written],
+                            canonical: true,
+                            path_item_conflicts: vec![],
+                        };
+                        Some((SecurityScheme::Malformed { error }, declaration))
+                    }
                 };
                 let mut scopes = vec![];
                 for scope in scopes_source
@@ -2049,14 +2077,10 @@ fn describe_security(
     work: &mut DescriptorWork<'_>,
 ) -> Result<SecurityScheme, Diagnostic> {
     work.entry(scheme)?;
-    let admit = |work: &mut DescriptorWork<'_>, error: &Diagnostic| {
-        let place = error.location().map_or("", |at| &at.pointer);
-        work.admit_text(scheme, place)
-    };
     let mechanism = match security_mechanism(scheme, edition) {
         Ok(mechanism) => mechanism,
         Err(error) => {
-            admit(work, &error)?;
+            work.admit_diagnostic(scheme, &error)?;
             return Ok(SecurityScheme::Malformed { error });
         }
     };
@@ -2083,7 +2107,7 @@ fn describe_security(
                         Ok(flow) => flow,
                         Err(error) => {
                             work.entry(scheme)?;
-                            admit(work, &error)?;
+                            work.admit_diagnostic(scheme, &error)?;
                             unreadable.push(error);
                             return Ok(());
                         }
@@ -2123,7 +2147,7 @@ fn describe_security(
             url: match string_value(scheme, "openIdConnectUrl") {
                 Ok(url) => Ok(work.text(&url, url.as_str().expect("checked string"))?),
                 Err(error) => {
-                    admit(work, &error)?;
+                    work.admit_diagnostic(scheme, &error)?;
                     Err(error)
                 }
             },
