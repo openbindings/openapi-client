@@ -1,5 +1,9 @@
 # Unreleased (0.0.0)
 
+- Admit two OpenAPI 3.2 documents with the same `$self`, or one whose `$self` is the address of
+  another. Only a reference by that URI is refused (`IdentityCollision`). The second document was
+  refused, and with it every operation. Two documents from one address are still refused.
+
 - Read the root of an OpenAPI 3.2 document as the object a reference to the whole document
   expects, such as a Path Item, also through a `$self` with a fragment. It was refused as the
   wrong kind of object. A reference that expects a Callback Object still is.

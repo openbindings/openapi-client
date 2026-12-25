@@ -1038,3 +1038,95 @@ fn a_document_root_is_read_as_the_object_a_reference_expects() {
     assert!(document.operation("/ok", Method::Get).is_ok());
     assert!(document.operation("/items", Method::Get).is_err());
 }
+
+/// Two documents can give one `$self`. Only a reference by that URI is refused, with both
+/// documents named. Each stays usable by the address it came from, and by its own references.
+#[test]
+fn a_self_uri_two_documents_give_stops_only_references_by_it() {
+    let me = "https://docs.example/auth.json";
+    let part = |title: &str| {
+        let more = serde_json::json!({"components":{"parameters":{
+            "p":{"name":title,"in":"query"},"own":{"$ref":"#/components/parameters/p"},
+            "by-uri":{"$ref":"auth.json#/components/parameters/p"}}}});
+        named(me, serde_json::json!({}), more)
+    };
+    let get = |reference: &str| serde_json::json!({"get":{"parameters":[{"$ref":reference}]}});
+    let paths = serde_json::json!({
+        "/one":get("one.json#/components/parameters/own"),
+        "/two":get("two.json#/components/parameters/p"),
+        "/both":get("auth.json#/components/parameters/p"),
+        "/inside":get("one.json#/components/parameters/by-uri"),
+        "/none":{"get":{}}});
+    let entry = serde_json::json!({"openapi":"3.2.1","info":{"title":"Entry","version":"1"},
+        "servers":[{"url":"https://api.example"}],"paths":paths});
+    let (one, two) = (part("one"), part("two"));
+    let documents = [("one.json", one.as_slice()), ("two.json", two.as_slice())];
+    for order in [[0, 1], [1, 0]] {
+        let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+        let id = builder
+            .add(input(
+                "https://docs.example/entry",
+                entry.to_string().as_bytes(),
+            ))
+            .unwrap();
+        for at in order {
+            let (name, bytes) = documents[at];
+            let add = |builder: &mut DocumentBuilder| {
+                builder
+                    .add(input(&format!("https://docs.example/{name}"), bytes))
+                    .unwrap()
+            };
+            // Admitting the same document again changes nothing.
+            assert_eq!(add(&mut builder), add(&mut builder));
+        }
+        let document = builder.build(id).unwrap();
+        let described = |path: &str| {
+            let operation = document.operation(path, Method::Get).unwrap();
+            operation.describe().map(|d| d.parameters.len())
+        };
+        assert_eq!(described("/none").unwrap(), 0);
+        // A call that uses neither document is prepared as if they were not there.
+        let request = document.operation("/none", Method::Get).unwrap().request();
+        assert_eq!(
+            request.prepare().unwrap().target(),
+            "https://api.example/none"
+        );
+        assert_eq!(described("/one").unwrap(), 1);
+        assert_eq!(described("/two").unwrap(), 1);
+        for path in ["/both", "/inside"] {
+            let error = described(path).unwrap_err();
+            assert_eq!(error.code(), Code::IdentityCollision, "{path}: {error}");
+            assert!(error.resource_need().is_none(), "{path}");
+        }
+    }
+}
+
+/// A document obtained from an address is another one than a document whose `$self` is that
+/// address, in either order. Two documents obtained from one address still contradict each other.
+#[test]
+fn a_self_uri_and_an_address_can_be_the_same() {
+    let me = "https://docs.example/auth.json";
+    let claims = named(me, serde_json::json!({}), serde_json::json!({}));
+    let held = br#"{"components":{}}"#;
+    let documents = [
+        ("https://docs.example/claims.json", &claims[..]),
+        (me, &held[..]),
+    ];
+    for order in [[0, 1], [1, 0]] {
+        let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+        let ids = order.map(|at| {
+            builder
+                .add(input(documents[at].0, documents[at].1))
+                .unwrap()
+        });
+        assert_ne!(ids[0], ids[1]);
+        for at in order {
+            let again = builder
+                .add(input(documents[at].0, documents[at].1))
+                .unwrap();
+            assert!(ids.contains(&again));
+        }
+        let error = builder.add(input(me, b"{}")).unwrap_err();
+        assert_eq!(error.code(), Code::IdentityCollision);
+    }
+}

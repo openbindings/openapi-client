@@ -662,8 +662,9 @@ impl DocumentBuilder {
                         id,
                         &resource.json.root(),
                         pending.iter().map(|s| s.as_str()),
+                        std::iter::empty(),
                         &self.admission.aliases,
-                        |id| self.resources[self.admission.indices[&id]].json.root(),
+                        |id| &self.resources[self.admission.indices[&id]],
                         cancellation,
                     )
                     .map_err(fail)?;
@@ -676,7 +677,7 @@ impl DocumentBuilder {
                             reserve_vec(&mut updated.aliases, self.graph_limits.identities);
                             updated.aliases.push(alias.clone());
                         }
-                        self.admission.aliases.extend(identities);
+                        self.admission.identify(identities);
                         self.admission.metadata = self.admission.metadata.plus(extra);
                     }
                     return Ok(id);
@@ -834,14 +835,11 @@ impl DocumentBuilder {
         let identities = stage_aliases(
             id,
             &resource.json.root(),
-            resource
-                .aliases
-                .iter()
-                .map(String::as_str)
-                .chain(resource.canonical.as_deref())
-                .chain(resource.canonical.as_deref().map(without_fragment)),
+            resource.aliases.iter().map(String::as_str),
+            (resource.canonical.as_deref().into_iter())
+                .flat_map(|uri| [uri, without_fragment(uri)]),
             &self.admission.aliases,
-            |id| self.resources[self.admission.indices[&id]].json.root(),
+            |id| &self.resources[self.admission.indices[&id]],
             cancellation,
         )?;
         cancellation.check()?;
@@ -851,7 +849,7 @@ impl DocumentBuilder {
         self.admission.nodes = nodes.saturating_add(resource.json.node_count());
         self.admission.retained_bytes = retained.saturating_add(resource.json.retained_bytes());
         self.admission.metadata = self.admission.metadata.plus(resource.metadata());
-        self.admission.aliases.extend(identities);
+        self.admission.identify(identities);
         self.admission.indices.insert(id, self.resources.len());
         reserve_vec(&mut self.resources, self.graph_limits.resources);
         self.resources.push(Arc::new(resource));
@@ -990,11 +988,28 @@ impl DocumentBuilder {
 #[derive(Clone, Default)]
 struct Admission {
     aliases: HashMap<String, ResourceId>,
+    /// Identities that `$self` gives a second document, with one of its other claimants. Only a
+    /// reference by such a URI fails. An address the host obtained a document from keeps its
+    /// place in `aliases`, where a repeated admission finds it.
+    contested: HashMap<String, ResourceId>,
     indices: HashMap<ResourceId, usize>,
     original_bytes: usize,
     nodes: usize,
     retained_bytes: usize,
     metadata: MetadataUse,
+}
+
+impl Admission {
+    fn identify(&mut self, staged: Staged) {
+        self.aliases.extend(staged.aliases);
+        self.contested.extend(staged.contested);
+    }
+}
+/// The identities one admission adds, before anything is committed.
+#[derive(Default)]
+struct Staged {
+    aliases: HashMap<String, ResourceId>,
+    contested: HashMap<String, ResourceId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1248,31 +1263,56 @@ pub(crate) fn identity_key(uri: &str) -> Result<String, Diagnostic> {
     }
     Ok(String::from_utf8(bytes).expect("URI is UTF-8"))
 }
-fn stage_aliases<'a>(
+/// `addresses` are where the host obtained the document, and `declared` is what its `$self` says.
+/// Two documents obtained from one address contradict each other. Where `$self` is one side, both
+/// are kept and the URI is contested.
+fn stage_aliases<'a, 'r>(
     id: ResourceId,
     source: &Value,
-    aliases: impl Iterator<Item = &'a str>,
+    addresses: impl Iterator<Item = &'a str>,
+    declared: impl Iterator<Item = &'a str>,
     existing: &HashMap<String, ResourceId>,
-    previous_source: impl Fn(ResourceId) -> Value,
+    resource: impl Fn(ResourceId) -> &'r Resource,
     cancellation: &crate::Cancellation,
-) -> Result<HashMap<String, ResourceId>, Diagnostic> {
-    let mut pending = HashMap::new();
-    for alias in aliases {
+) -> Result<Staged, Diagnostic> {
+    let mut staged = Staged::default();
+    for alias in addresses {
         cancellation.check()?;
         let key = identity_key(alias)?;
         match existing.get(&key) {
             Some(previous) if *previous != id => {
-                return Err(
-                    source.locate(Diagnostic::identity_collision(&previous_source(*previous)))
-                );
+                let holder = resource(*previous);
+                let obtained = |uri: &String| identity_key(uri).is_ok_and(|held| held == key);
+                if holder.aliases.iter().any(obtained) {
+                    let collision = Diagnostic::identity_collision(&holder.json.root());
+                    return Err(source.locate(collision));
+                }
+                staged.contested.insert(key.clone(), *previous);
+                staged.aliases.insert(key, id);
             }
             Some(_) => {}
             None => {
-                pending.insert(key, id);
+                staged.aliases.insert(key, id);
             }
         }
     }
-    Ok(pending)
+    for uri in declared {
+        cancellation.check()?;
+        let key = identity_key(uri)?;
+        if staged.aliases.contains_key(&key) {
+            continue;
+        }
+        match existing.get(&key) {
+            Some(previous) if *previous != id => {
+                staged.contested.insert(key, id);
+            }
+            Some(_) => {}
+            None => {
+                staged.aliases.insert(key, id);
+            }
+        }
+    }
+    Ok(staged)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1844,8 +1884,22 @@ impl Graph {
         let uri = resolve_scoped(reference, base).map_err(|e| source.locate(e))?;
         let fragment = decode_fragment(uri.text.split_once('#').map_or("", |(_, f)| f), source)?;
         let normalized = identity_key(&uri.text)?;
+        let own = reference.is_empty() || reference.starts_with('#');
         let lookup = |id: &str| -> Result<_, Diagnostic> {
             self.schemas.check_identity(self, uri.private, id)?;
+            if uri.private.is_none()
+                && let Some(other) = self.admission.contested.get(id)
+                && !self.schemas.identifies(id)
+            {
+                // A reference within its own document needs no identity.
+                if own {
+                    return Ok((!id.contains('#')).then_some(local_root));
+                }
+                let first = self.value((self.admission.aliases[id].0, 0));
+                return Err(self
+                    .value((other.0, 0))
+                    .locate(Diagnostic::identity_collision(&first)));
+            }
             Ok(self.indexed_identity(uri.private, id))
         };
         let exact = lookup(&normalized)?;
@@ -2479,13 +2533,7 @@ mod ownership_tests {
         let mut metadata = MetadataUse::default();
         for (index, resource) in builder.resources.iter().enumerate() {
             assert_eq!(builder.admission.indices.get(&resource.id), Some(&index));
-            for alias in resource
-                .aliases
-                .iter()
-                .map(String::as_str)
-                .chain(resource.canonical.as_deref())
-                .chain(resource.canonical.as_deref().map(without_fragment))
-            {
+            for alias in &resource.aliases {
                 let previous = aliases.insert(identity_key(alias).unwrap(), resource.id);
                 assert!(previous.is_none_or(|id| id == resource.id));
             }
@@ -2495,7 +2543,29 @@ mod ownership_tests {
             metadata = metadata.plus(resource.metadata());
         }
         assert_eq!(builder.admission.indices.len(), builder.resources.len());
+        let mut contested = HashSet::new();
+        for resource in &builder.resources {
+            for uri in resource
+                .canonical
+                .iter()
+                .flat_map(|uri| [uri.as_str(), without_fragment(uri)])
+            {
+                let key = identity_key(uri).unwrap();
+                if *aliases.entry(key.clone()).or_insert(resource.id) != resource.id {
+                    contested.insert(key);
+                }
+            }
+        }
         assert_eq!(builder.admission.aliases, aliases);
+        assert_eq!(
+            builder
+                .admission
+                .contested
+                .keys()
+                .cloned()
+                .collect::<HashSet<_>>(),
+            contested
+        );
         assert_eq!(builder.totals(), totals);
         assert_eq!(builder.metadata_total(), metadata);
     }
@@ -2552,20 +2622,17 @@ mod ownership_tests {
         assert_eq!(builder.resources[0].aliases.len(), 2);
         check_admission(&builder);
 
-        // A new source's canonical collision also rolls back its retrieval key.
-        let failure = builder
-            .add(ResourceInput::at("https://docs.example/uncommitted", bytes.clone()).unwrap())
-            .unwrap_err();
-        assert_eq!(failure.code(), Code::IdentityCollision);
-        assert!(
-            !builder
-                .admission
-                .aliases
-                .contains_key("https://docs.example/uncommitted")
-        );
-        check_admission(&builder);
-
         let doc = builder.build(entry).unwrap();
+        {
+            // A second document with the same `$self` is admitted beside the first.
+            let mut both = DocumentBuilder::from_document(&doc);
+            let second = both
+                .add(ResourceInput::at("https://docs.example/second", bytes.clone()).unwrap())
+                .unwrap();
+            assert_ne!(second, entry);
+            assert_eq!(both.admission.contested.len(), 2);
+            check_admission(&both);
+        }
         let weak = Arc::downgrade(&doc.0);
         let mut fork = DocumentBuilder::from_document(&doc);
         check_admission(&fork);

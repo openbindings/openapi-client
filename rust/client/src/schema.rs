@@ -440,6 +440,10 @@ impl SchemaIndex {
             .get(&private)?
             .get(normalized)
     }
+    /// Whether a schema has the public identity `normalized`.
+    pub(crate) fn identifies(&self, normalized: &str) -> bool {
+        self.claim(None, normalized).is_some()
+    }
     pub(crate) fn check_identity(
         &self,
         graph: &Graph,

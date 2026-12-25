@@ -123,6 +123,9 @@ host, and none can be a retrieval URI. Retrieval aliases remain usable
 and are observable as noncanonical when they differ. Empty `$self` resolves against
 a real retrieval URI; without a base it reports located `MissingResourceBase`.
 API Server URLs use the declaring source's retrieval context independently.
+When `$self` gives two documents one URI, or gives one the address another came from,
+both are admitted. A reference by that URI reports `IdentityCollision`; references by
+another address and references within a document resolve.
 Anonymous sources resolve local fragments. When an anonymous source has no
 description base, its modern Schema Objects use a private base to resolve
 relative identifiers and references within that source. Relative OpenAPI
