@@ -1,5 +1,29 @@
 # Unreleased (0.0.0)
 
+- Accept a JSON Schema `$id` that is the address or the `$self` of an OpenAPI document. A schema
+  reference by that URI finds the schema, and every other reference the document. A fragment
+  that the schema does not have names a schema of the document, as `#/components/schemas/Name` does.
+  Such a document was refused as a whole. Two schemas with one `$id` still contradict each other.
+
+- Send an array inside a Swagger 2.0 array, in a parameter or a `formData` field. Each array is
+  joined by the `collectionFormat` at its own depth, so `[["a","b"],["c"]]` is `a%7Cb,c` under
+  `csv` with `pipes` inside. Such a value was refused. It still is where an inner array of
+  several items has the separator of an array around it.
+
+- **Changed request:** a Swagger 2.0 `formData` array of arrays under `multi` was sent, with each
+  inner array as JSON text. It now follows the inner `collectionFormat`: `[["a","b"]]` is `q=a%2Cb`
+  and was `q=%5B%22a%22%2C%22b%22%5D`. In `multipart/form-data` the part is `text/plain` and was
+  `application/json`. Now refused there: an empty inner array, `null` or an object inside an inner
+  array, and an inner array of several items that has the separator of another array around it.
+
+- Send an OpenAPI 3.2 whole query (`in: querystring`) of `text/plain`, `text/*` or `*/*` with
+  `RequestBuilder::parameter`, percent-encoded once. An operation that declared a whole query
+  under any type but JSON and a URL-encoded form was refused, also without a value for it.
+
+- Add `RequestBuilder::serialized_parameter` for a `content` parameter whose bytes the caller has
+  serialized, under any media type, and `RequestBuilder::encoded_querystring` for a whole query
+  that is already percent-encoded.
+
 - Send the braces of a Swagger 2.0 `basePath` as text of the path (`%7B`, `%7D`). It supports no
   templating. Such a path was refused.
 
@@ -30,6 +54,35 @@
   value of a header its Encoding Object declares, and `FormReason::UndeclaredHeader` refuses
   another. `DiagnosticContext::Part` names the position of a refusal.
 
+- Refuse an OpenAPI 3.2 unnamed part, and an item of an array given to a named field, whose schemas
+  have no type in common (`FormReason::TypeIntersection`), also where the Encoding Object declares
+  the media type and in nested content. The same holds for a schema with an unknown type name, such
+  as `strng`, or another malformed `type` (`InvalidDeclaration`). A named field is refused so
+  already. Such an item, and nested `multipart/mixed` content, was sent. A field with a style is not
+  concerned.
+
+- Take the item schemas of an array in a form only from the `anyOf` and `oneOf` entries that admit an
+  array. One whose schema states them beside `anyOf` with `{"type":"null"}` was refused as conflicting.
+
+  **Changed request**, in OpenAPI 3.0, 3.1 and 3.2: where one entry admits an array, the `items` of an
+  entry that admits none no longer count. An entry admits none also where its own `allOf`, `anyOf` or
+  `oneOf`, or the schema around it, rules out the array that it names. The default media type of the
+  items can change for that reason. Their `contentEncoding` no longer counts either, also under a
+  declared media type. An example is
+  `{"anyOf":[{"type":"string","items":{"contentEncoding":"base64"}},{"type":"array"}]}` under
+  `application/octet-stream`. `["YWI="]` was sent as Base64 text with `Content-Transfer-Encoding`, and
+  is now sent as the two bytes it stands for. `["a"]`, which is no Base64, was sent and is refused.
+
+- Refuse an OpenAPI 3.0 or 3.1 form value without a declared media type also when one of its schemas
+  has a `contentEncoding` or, in 3.0, `format: byte`, and they have no type in common or name an
+  unknown type, such as `{"type":"strng","contentEncoding":"base64"}`. It was sent as
+  `application/octet-stream`.
+
+- Lists reach `schema_fact_work` sooner, because the types are now read for each part or item: in
+  OpenAPI 3.2 also under a declared media type, and in 3.0 and 3.1 also for items with a content
+  coding. With the default limit, 1,000 items whose schema has 20 `allOf` entries were sent and are
+  refused. 1,000 items of a plain or a nullable schema are still sent.
+
 - Let a part or a URL-encoded field hold any nested form or multipart content that its media
   type and Encoding Object describe, one level deep. `Part::multipart`, `Part::form_fields`
   and `Part::form_items` give inner parts metadata of their own, with
@@ -51,11 +104,27 @@
   such as `{"type":"string","anyOf":[{"type":"string","format":"uuid"},{"type":"null"}]}`. It was
   refused in OpenAPI 3.0, 3.1 and 3.2 as soon as one combination of entries had no type in common,
   or held `false`. The types are now those of all the other combinations, and only a schema without
-  any is refused.
+  any is refused. A field declared twice in one body is now read from both declarations where the
+  client used only the first, so its media type can change, or the request can be refused.
+
+- Send a form string of an OpenAPI 3.1.0 or 3.1.1 document whose schemas name several formats, such
+  as `{"anyOf":[{"type":"string","format":"uuid"},{"type":"string","format":"email"}]}`. It was
+  refused. In these versions only `format: binary` decides anything, and it does so wherever it
+  stands among them. In OpenAPI 3.0 `byte` and `binary` select the same media type, so a field that
+  one body declares with each is sent too. Beside another format they do not agree, and it is still
+  refused.
+
+  **Changed request**, in OpenAPI 3.1.0 and 3.1.1: `format: binary` now also counts in an entry that
+  no value satisfies. The string `"YWI="` under
+  `{"anyOf":[{"type":"array","format":"binary","oneOf":[false]},{"type":"string"}]}` was sent as
+  `text/plain`, and is now sent as the `application/octet-stream` bytes it stands for. `"a"` was sent
+  and is refused. A field that one body declares twice can be refused as ambiguous for the same reason.
 
 - Send an OpenAPI 3.2 field with a `style`, `explode` or `allowReserved` in its Encoding Object
-  whatever types its schemas declare. A style writes the value without reading them, in 3.1 too. It
-  was refused when they had no type in common.
+  whatever types its schemas declare. A style writes the value without reading them. It was refused
+  when they had no type in common. The same holds for a styled part of a 3.1
+  `multipart/form-data` body whose field is declared more than once: only its `contentEncoding`
+  must then be the same everywhere.
 
 - Read named fields as an object whatever schema a `multipart/form-data` body has. `itemSchema`,
   `prefixEncoding` and `itemEncoding` refused them unless the schema described an object. OAS 3.2

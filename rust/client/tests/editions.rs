@@ -493,14 +493,16 @@ fn unrelated_unsupported_parameter_does_not_disable_a_healthy_operation() {
             .prepare()
             .is_ok()
     );
+    // The whole query is optional. Only a value that this client cannot write is refused.
+    let advanced = || doc.operation_id("advanced").unwrap().request();
+    assert!(advanced().prepare().is_ok());
     assert_eq!(
-        doc.operation_id("advanced")
-            .unwrap()
-            .request()
+        advanced()
+            .parameter(ParameterLocation::QueryString, "whole", "<a/>")
             .prepare()
             .unwrap_err()
             .code(),
-        Code::UnsupportedMedia
+        Code::UnsupportedParameter
     );
     assert!(
         doc.operation_id("advanced")

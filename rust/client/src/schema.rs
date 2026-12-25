@@ -4,8 +4,8 @@ use crate::document::Store;
 use crate::exact::{Value, ValueKind};
 pub use crate::form_description::SchemaDescription;
 use crate::graph::{
-    Context, Graph, NeedFact, NodeKey, ObjectKind, PRIVATE_ROOT, ScopedUri, bound, identity_key,
-    key, resolve_scoped, without_fragment,
+    Context, Expects, Graph, NeedFact, NodeKey, ObjectKind, PRIVATE_ROOT, ScopedUri, bound,
+    identity_key, key, resolve_scoped, without_fragment,
 };
 use crate::graph::{
     ReferenceKind, ResourceFragment, ResourceHandle, ResourceId, ResourceInterpretation,
@@ -440,10 +440,6 @@ impl SchemaIndex {
             .get(&private)?
             .get(normalized)
     }
-    /// Whether a schema has the public identity `normalized`.
-    pub(crate) fn identifies(&self, normalized: &str) -> bool {
-        self.claim(None, normalized).is_some()
-    }
     pub(crate) fn check_identity(
         &self,
         graph: &Graph,
@@ -540,12 +536,16 @@ impl SchemaIndex {
             }
             return Ok(());
         }
-        let previous = graph.indexed_identity(uri.private, &identity);
-        if let Some(previous) = previous {
-            if previous != key(value) {
-                return Err(value.locate(Diagnostic::identity_collision(&graph.value(previous))));
+        if let Some(previous) = graph.document_identity(uri.private, &identity) {
+            if previous == key(value) {
+                return Ok(());
             }
-            return Ok(());
+            // An OpenAPI document is no schema, so the two do not contradict each other: what a
+            // reference expects tells them apart, see `Expects`.
+            let root = graph.value(previous);
+            if root.get("openapi").is_none() && root.get("swagger").is_none() {
+                return Err(value.locate(Diagnostic::identity_collision(&root)));
+            }
         }
         Self::charge(graph, identity.len(), 1, value)?;
         graph
@@ -723,8 +723,13 @@ impl SchemaIndex {
             let scope = graph.schemas.scope(node).expect("indexed edge").clone();
             let value = graph.value(edge);
             let Some(text) = value.as_str() else { continue };
-            let Ok(address) = graph.address(&value, text, scope.reference_base(), scope.root)
-            else {
+            let Ok(address) = graph.address(
+                &value,
+                text,
+                scope.reference_base(),
+                scope.root,
+                Expects::Schema,
+            ) else {
                 continue;
             };
             if address.fragment != ResourceFragment::Root {
@@ -1205,7 +1210,13 @@ impl Graph {
             .as_str()
             .ok_or_else(|| source.error(Code::InvalidReference))?;
         let scope = self.schemas.scope(node).expect("checked");
-        let address = self.address(&source, reference, scope.reference_base(), scope.root)?;
+        let address = self.address(
+            &source,
+            reference,
+            scope.reference_base(),
+            scope.root,
+            Expects::Schema,
+        )?;
         checkpoint(cancellation)?;
         // A requested-resource string is diagnostic data. Successful traversal
         // needs only the borrowed address and must not allocate this copy.
@@ -1234,6 +1245,17 @@ impl Graph {
                 None,
                 Some(uri),
             )));
+        };
+        // A schema can have the URI of an OpenAPI document. A fragment that the schema does not have
+        // then still names a schema of the document, as `#/components/schemas/Name` does.
+        let holds = |root: NodeKey| match &address.fragment {
+            ResourceFragment::Root => true,
+            ResourceFragment::Pointer(pointer) => self.value(root).pointer(pointer).is_ok(),
+            ResourceFragment::Anchor(name) => self.schemas.anchor(root, name).is_some(),
+        };
+        let root = match address.document {
+            Some(document) if !holds(root) && holds(document) => document,
+            _ => root,
         };
         let resource = self
             .resource(ResourceId(root.0))
@@ -1454,7 +1476,7 @@ mod lazy_index_tests {
             assert!(
                 doc.0
                     .graph
-                    .indexed_identity(None, "https://docs.example/parts")
+                    .document_identity(None, "https://docs.example/parts")
                     .is_some()
             );
             assert!(

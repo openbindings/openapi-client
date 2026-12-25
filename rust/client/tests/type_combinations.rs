@@ -55,7 +55,9 @@ fn within(
     };
     match place {
         Place::Named(media) => content(media, object(schema)),
-        Place::Body(media) => content(media, json!({"schema":schema})),
+        Place::Body(media) => {
+            content(media, json!({"schema":schema,"encoding":{"v":encoding}}));
+        }
         Place::Items(media) => content(media, object(&json!({"type":"array","items":schema}))),
         Place::Position => content(
             "multipart/mixed",
@@ -214,6 +216,39 @@ fn the_rule_holds_wherever_a_field_is_declared() {
     }
 }
 
+/// Both declarations of a field hold at once, also where each alone would give its value the
+/// same media type.
+#[test]
+fn a_field_declared_twice_is_read_from_both_declarations() {
+    let place = Place::Body("multipart/form-data");
+    let twice = |one: Json, other: Json| json!({"allOf":[{"properties":{"v":one}},{"properties":{"v":other}}]});
+    let once = |schema: Json| json!({"properties":{"v":schema}});
+    for edition in EDITIONS {
+        let sent = |schema: &Json, value| send(edition, place, &json!({}), schema, &value);
+        let either = |other: &str| json!({"anyOf":[{"type":"string"},{"type":other}]});
+        let schema = twice(either("object"), either("array"));
+        let text = sent(&once(json!({"type":"string"})), json!("a")).unwrap();
+        assert_eq!(sent(&schema, json!("a")).unwrap(), text, "{edition}");
+        // Only one of the declarations admits an object.
+        sent(&schema, json!({"m":1})).expect_err(edition);
+        // Only `object` is left, whose default is JSON.
+        let schema = twice(
+            json!({"anyOf":[{"type":"object"},{"type":"number"}]}),
+            json!({"oneOf":[{"type":"object"},{"type":"string"}]}),
+        );
+        let object = sent(&once(json!({"type":"object"})), json!(true)).unwrap();
+        assert_eq!(sent(&schema, json!(true)).unwrap(), object, "{edition}");
+    }
+    // `binary` counts wherever it is declared, and this text is no Base64.
+    let binary = json!({"oneOf":[{"type":"string"},{"type":"object","format":"binary"}]});
+    let schema = twice(json!({"type":"string"}), binary);
+    for edition in ["3.1.0", "3.1.1"] {
+        let error = send(edition, place, &json!({}), &schema, &json!("a")).expect_err(edition);
+        let expected = DiagnosticReason::Form(FormReason::ValueShape);
+        assert_eq!(error.reason(), Some(&expected), "{edition}");
+    }
+}
+
 /// `oneOf` says what types its entries admit together, not which entry a value takes.
 #[test]
 fn entries_of_one_of_may_overlap() {
@@ -281,6 +316,49 @@ fn a_nullable_array_or_coded_string_keeps_what_it_declares() {
             }
         }
     }
+}
+
+/// The items of an array are what the combinations that admit an array declare.
+#[test]
+fn a_combination_without_an_array_declares_no_items() {
+    let string = json!({"type":"string"});
+    let array = json!({"type":"array","items":string});
+    let arrays = |place| matches!(place, Place::Named(_) | Place::Query);
+    every(|edition, place, combiner| {
+        if !arrays(place) {
+            return;
+        }
+        let ask = |schema: &Json| send(edition, place, &json!({}), schema, &json!(["v"]));
+        let expected = ask(&array).unwrap();
+        let [none, other] = others(edition);
+        for schema in [
+            json!({"type":"array","items":string,combiner:[array,none]}),
+            json!({"type":"array","items":string,combiner:[other,array]}),
+            json!({"items":string,combiner:[other,array,none]}),
+            json!({"allOf":[array],combiner:[none,array,other]}),
+            // Items beside another type say nothing about an array.
+            json!({"items":string,combiner:[
+                {"type":"string","items":{"type":"object"}},array,
+                {"type":"boolean","items":{"type":"integer"}}]}),
+        ] {
+            let at = format!("{edition} {place:?} {schema}");
+            assert_eq!(ask(&schema).expect(&at), expected, "{at}");
+        }
+        // The entry that admits an array has no items, and the other's do not stand in for them.
+        let beside =
+            json!({combiner:[{"type":"string","items":{"type":"object"}},{"type":"array"}]});
+        let bare = ask(&json!({"type":"array"})).unwrap();
+        assert_eq!(ask(&beside).unwrap(), bare, "{edition} {place:?} {beside}");
+        // Two combinations that admit an array still contradict each other.
+        let two = json!({combiner:[array,{"type":"array","items":{"type":"object"}},none]});
+        assert!(ask(&two).is_err(), "{edition} {place:?} {two}");
+        // A malformed type is a fault of the types alone, which only OpenAPI 3.2 always reads.
+        let malformed = json!({"type":"array","items":string,combiner:[{"type":"arry"}]});
+        assert_eq!(
+            ask(&malformed).ok(),
+            (!edition.starts_with("3.2")).then(|| expected.clone())
+        );
+    });
 }
 
 #[test]
@@ -403,5 +481,179 @@ fn a_style_does_not_read_the_types() {
         );
         // Without the style they decide the media type.
         send(edition, place, &json!({}), &schema, &json!("a")).expect_err(&at);
+    }
+}
+
+/// The declared types are read at every place of OpenAPI 3.2, also where the Encoding Object
+/// names the media type.
+#[test]
+fn a_declared_media_type_does_not_replace_a_type() {
+    let declared = json!({"contentType":"text/plain"});
+    for place in PLACES {
+        for combiner in COMBINERS {
+            let none = json!({"type":"string",combiner:[{"type":"null"},{"type":"integer"}]});
+            let unknown = json!({combiner:[{"type":"string"},{"type":"strng"}]});
+            for (schema, code) in [
+                (none, Code::UnsupportedSchema),
+                (unknown, Code::InvalidDeclaration),
+                (json!({"type":"strng"}), Code::InvalidDeclaration),
+            ] {
+                let at = format!("{place:?} {schema}");
+                let error = send("3.2.1", place, &declared, &schema, &json!("a")).expect_err(&at);
+                assert_eq!(error.code(), code, "{at}");
+            }
+        }
+    }
+}
+
+/// A coding does not replace the types either, and neither does an entry `false`.
+#[test]
+fn a_content_coding_does_not_replace_a_type() {
+    let default = json!({});
+    let declared = json!({"contentType":"text/plain"});
+    every(|edition, place, combiner| {
+        let coded = if edition.starts_with("3.0") {
+            json!({"type":"string","format":"byte"})
+        } else {
+            json!({"type":"string","contentEncoding":"base64"})
+        };
+        send(edition, place, &default, &coded, &json!("YQ==")).unwrap();
+        let mut cases = vec![json!({"type":"integer",combiner:[coded,{"type":"boolean"}]})];
+        if !edition.starts_with("3.0") {
+            cases.push(json!({"type":"null",combiner:[coded,false]}));
+            cases.push(json!({"type":"null",combiner:[{"type":"string"},false]}));
+        }
+        // OpenAPI 3.2 reads the types under a declared media type too.
+        let encodings = [&default, &declared];
+        let read = if edition.starts_with("3.2") { 2 } else { 1 };
+        for schema in cases {
+            for encoding in &encodings[..read] {
+                let at = format!("{edition} {place:?} {encoding} {schema}");
+                let error = send(edition, place, encoding, &schema, &json!("YQ==")).expect_err(&at);
+                assert_eq!(error.code(), Code::UnsupportedSchema, "{at}");
+            }
+        }
+    });
+}
+
+/// The same for a field declared twice. Its declarations need not agree on a media type, but
+/// on the coding that a part of a styled value would take.
+#[test]
+fn a_style_does_not_compare_the_media_types_of_two_declarations() {
+    let place = Place::Body("multipart/form-data");
+    let style = json!({"style":"form"});
+    let field = |schema: Json| json!({"properties":{"v":schema}});
+    for edition in ["3.1.0", "3.1.1", "3.1.2"] {
+        let plain = field(json!({"type":"string"}));
+        let expected = send(edition, place, &style, &plain, &json!("a")).unwrap();
+        for (one, other) in [
+            (json!({"type":"string"}), json!({"type":"object"})),
+            (
+                json!({"type":"string","format":"binary"}),
+                json!({"type":"string","format":"uuid"}),
+            ),
+        ] {
+            for combiner in ["allOf", "anyOf", "oneOf"] {
+                let schema = json!({combiner:[field(one.clone()),field(other.clone())]});
+                let at = format!("{edition} {schema}");
+                let sent = send(edition, place, &style, &schema, &json!("a"));
+                assert_eq!(
+                    sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+                    expected,
+                    "{at}"
+                );
+            }
+            let schema = json!({"allOf":[field(one),field(json!({"type":"object"}))]});
+            send(edition, place, &json!({}), &schema, &json!("a")).expect_err(edition);
+        }
+        // The second declaration stands in one of two readings of the body.
+        let octets = json!({"oneOf":[{"type":"string","format":"binary"},{"type":"object"}]});
+        let schema = json!({"allOf":[
+            field(json!({"type":"string"})),
+            {"oneOf":[field(octets),{"properties":{}}]}]});
+        assert_eq!(
+            send(edition, place, &style, &schema, &json!(true)).unwrap(),
+            send(edition, place, &style, &plain, &json!(true)).unwrap(),
+            "{edition}"
+        );
+        let coded = json!({"allOf":[
+            field(json!({"type":"string","contentEncoding":"base64"})),
+            field(json!({"type":"string","contentEncoding":"hex"}))]});
+        send(edition, place, &style, &coded, &json!("a")).expect_err(edition);
+    }
+}
+
+/// In 3.0 `binary` and `byte` make a string `application/octet-stream`, in 3.1.0 and 3.1.1 only
+/// `binary` does. Any other format is an annotation there.
+#[test]
+fn several_formats_agree_where_they_select_one_media_type() {
+    const OCTETS: Option<&str> = Some("application/octet-stream");
+    const TEXT: Option<&str> = Some("text/plain");
+    let string = |format: &str| json!({"type":"string","format":format});
+    for edition in ["3.0.4", "3.1.0", "3.1.1", "3.1.2"] {
+        let first = match edition {
+            "3.0.4" => 0,
+            "3.1.2" => 2,
+            _ => 1,
+        };
+        for combiner in ["anyOf", "oneOf", "allOf"] {
+            // The media type in 3.0, in 3.1.0 and 3.1.1, and in 3.1.2. None is a refusal.
+            let mut cases = vec![
+                (string("binary"), [OCTETS, OCTETS, TEXT]),
+                (
+                    json!({combiner:[string("uuid"),string("email")]}),
+                    [TEXT; 3],
+                ),
+                (
+                    json!({combiner:[string("uuid"),string("binary")]}),
+                    [None, OCTETS, TEXT],
+                ),
+                (
+                    json!({combiner:[string("binary"),string("uuid")]}),
+                    [None, OCTETS, TEXT],
+                ),
+                (
+                    json!({combiner:[string("byte"),string("binary")]}),
+                    [OCTETS, OCTETS, TEXT],
+                ),
+            ];
+            if combiner != "allOf" {
+                let number = json!({"type":"integer","format":"int64"});
+                cases.push((json!({combiner:[string("uuid"),number]}), [TEXT; 3]));
+                cases.push((
+                    json!({combiner:[string("binary"),number]}),
+                    [None, None, TEXT],
+                ));
+            }
+            let mut cases: Vec<_> = cases
+                .into_iter()
+                .map(|(schema, media)| (json!({"properties":{"v":schema}}), media))
+                .collect();
+            if combiner == "allOf" {
+                let [byte, binary] =
+                    ["byte", "binary"].map(|f| json!({"properties":{"v":string(f)}}));
+                cases.push((json!({"allOf":[byte,binary]}), [OCTETS, OCTETS, TEXT]));
+            }
+            for (schema, media) in cases {
+                let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+                    "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+                        "multipart/form-data":{"schema":schema}}}}}}});
+                let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+                let request = document.operation_id("send").unwrap().request();
+                // Base64 text can be sent under each of the media types.
+                let request = request.form_fields([FormField::exact("v", exact(&json!("YQ==")))]);
+                let at = format!("{edition} {schema}");
+                match (request.prepare(), media[first]) {
+                    (Ok(request), Some(media)) => {
+                        let body = String::from_utf8(request.body().unwrap().to_vec()).unwrap();
+                        let label = format!("\r\nContent-Type: {media}\r\n");
+                        assert!(body.contains(&label), "{at}: {body}");
+                    }
+                    (Err(error), None) => assert_eq!(error.code(), Code::UnsupportedSchema, "{at}"),
+                    (Ok(_), None) => panic!("{at}: sent"),
+                    (Err(error), Some(_)) => panic!("{at}: {error}"),
+                }
+            }
+        }
     }
 }

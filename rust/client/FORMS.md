@@ -32,8 +32,9 @@ sends unnamed `Part`s under any `multipart/*` type but form data, and `form_item
 sends form data as an ordered list whose names may repeat. Each part takes the
 `prefixEncoding` entry at its index or `itemEncoding`, and the schemas at its index in
 `schema` beside `itemSchema`. A list keeps every value: an array is one part, a null is sent
-as JSON or refused, and a style that would split, rename or drop a value refuses. An entry
-without a part says nothing. `form_fields(..)` is always an object, which has no positions.
+as JSON or refused, and a style that would split, rename or drop a value refuses. So do schemas
+that have no type in common. An entry without a part says nothing. `form_fields(..)` is always
+an object, which has no positions.
 
 Named fields are therefore sent whatever schema the body has. OpenAPI 3.2 §4.14.5.2 says that
 a `prefixEncoding` or `itemEncoding` entry without a corresponding item is ignored. For
@@ -66,7 +67,8 @@ says tooling should not distinguish patch versions. This policy resolves the
 internally inconsistent default-content-type prose in 3.1.0 using 3.1.2.
 
 - Swagger 2.0 uses `formData`, `consumes`, primitive/file types and array
-  `collectionFormat` (`csv`, `ssv`, `tsv`, `pipes`, `multi`). Protocol-required
+  `collectionFormat` (`csv`, `ssv`, `tsv`, `pipes`, `multi`), also for an array inside
+  an array. Protocol-required
   fields are enforced. File resources require multipart for this lossless profile;
   arrays of `type: file` are not fabricated as valid Swagger Items Objects.
 - OAS 3.x keeps each media schema/encoding independently. With no applicable

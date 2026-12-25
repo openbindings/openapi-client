@@ -748,3 +748,58 @@ fn metadata_given_twice_and_a_repeated_nested_name_refuse() {
         assert_eq!(reason(&error), Some(expected));
     }
 }
+
+/// Schemas that leave a value no type refuse it at a position as they do under a name, also
+/// where the Encoding Object declares the media type.
+#[test]
+fn schemas_without_a_type_in_common_refuse_a_part_at_any_position() {
+    let text = json!({"contentType":"text/plain"});
+    let none = json!({"allOf":[{"type":"string"},{"type":"object"}]});
+    let string = json!({"type":"string"});
+    for entry in [json!({}), text.clone()] {
+        for schemas in [
+            json!({"itemSchema":none}),
+            json!({"itemSchema":false}),
+            json!({"schema":{"prefixItems":[none]}}),
+            // Each says one type, and both apply.
+            json!({"schema":{"items":string},"itemSchema":{"type":"object"}}),
+        ] {
+            let mut declared = schemas.clone();
+            declared["itemEncoding"] = entry.clone();
+            let error = mixed(declared, json!(["a"])).unwrap_err();
+            assert_eq!(
+                reason(&error),
+                Some(FormReason::TypeIntersection),
+                "{schemas}"
+            );
+        }
+        // A position that no value takes is not read.
+        let declared = json!({"schema":{"prefixItems":[string, none]},"itemEncoding":entry});
+        mixed(declared, json!(["a"])).unwrap();
+    }
+    // The same in content nested in a part, by position and for each item of a named array.
+    for (media, inner, schema, value) in [
+        (
+            "multipart/mixed",
+            json!({"itemEncoding":text}),
+            json!({"items":none}),
+            json!(["a"]),
+        ),
+        (
+            "multipart/form-data",
+            json!({"encoding":{"n":text}}),
+            json!({"properties":{"n":{"items":none}}}),
+            json!({"n":["a"]}),
+        ),
+    ] {
+        let mut entry = inner;
+        entry["contentType"] = json!(media);
+        let declared = json!({"itemSchema":schema,"itemEncoding":entry});
+        let error = mixed(declared, json!([value])).unwrap_err();
+        assert_eq!(
+            reason(&error),
+            Some(FormReason::TypeIntersection),
+            "{media}"
+        );
+    }
+}

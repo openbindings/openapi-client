@@ -20,7 +20,9 @@ pub enum ParameterLocation {
     Path,
     Query,
     /// An OpenAPI 3.2 parameter carrying the entire query. Supply forms with
-    /// [`crate::RequestBuilder::querystring_fields`] and JSON with [`crate::RequestBuilder::parameter`].
+    /// [`crate::RequestBuilder::querystring_fields`], JSON and text with
+    /// [`crate::RequestBuilder::parameter`] and any other type with
+    /// [`crate::RequestBuilder::serialized_parameter`].
     QueryString,
     Header,
     Cookie,
@@ -38,6 +40,16 @@ impl ParameterLocation {
         })
     }
 }
+/// What a caller supplies for a parameter.
+#[derive(Clone, Debug)]
+pub(crate) enum ParameterValue {
+    /// Owned scalar/array/flat-object value.
+    Logical(Value),
+    /// Content already in the declared media type.
+    Serialized(Arc<[u8]>),
+    /// A whole query that is already percent-encoded.
+    Encoded(Arc<[u8]>),
+}
 /// An exact dynamic parameter value.
 #[derive(Clone, Debug)]
 pub(crate) struct ParameterInput {
@@ -46,8 +58,7 @@ pub(crate) struct ParameterInput {
     pub location: ParameterLocation,
     /// Authored name; header lookup is case-insensitive.
     pub name: String,
-    /// Owned scalar/array/flat-object value.
-    pub value: Value,
+    pub value: ParameterValue,
     /// Whether a header parameter's field is sensitive.
     pub sensitive: bool,
 }
@@ -200,6 +211,8 @@ pub struct Parameter {
     only_objects: bool,
     unsupported: Option<&'static DiagnosticReason>,
     content: Option<crate::style::ContentCodec>,
+    /// A `content` declaration that applies, also where `content` holds no codec for it.
+    has_content: bool,
     fixed: bool,
     /// A Swagger 2.0 literal pair of this name has an empty value.
     fixed_empty: bool,
@@ -245,8 +258,10 @@ impl Parameter {
     pub fn supplied_by_key(&self) -> bool {
         self.fixed
     }
-    /// Why this declaration cannot send any value. A supported declaration can
-    /// still refuse a particular value during preparation.
+    /// Why this declaration cannot send any logical value. A supported declaration can
+    /// still refuse a particular value during preparation. A `content` parameter whose
+    /// media type this client does not write still takes
+    /// [`RequestBuilder::serialized_parameter`](crate::RequestBuilder::serialized_parameter).
     pub fn unsupported_reason(&self) -> Option<&DiagnosticReason> {
         self.unsupported
     }
@@ -2191,35 +2206,107 @@ pub(crate) fn collection_delimiter(collection: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn serialize_legacy(
-    v: &Value,
-    loc: ParameterLocation,
-    collection: Option<&str>,
-    name: &str,
-) -> Result<Serialized, Diagnostic> {
+/// What a Swagger 2.0 array is written as, in order.
+pub(crate) enum LegacyPart<'a> {
+    Item(&'a Value),
+    Separator(&'static str),
+}
+type LegacyWrite<'a> = dyn FnMut(LegacyPart<'_>) -> Result<(), Diagnostic> + 'a;
+/// Join an array by its `collectionFormat`, an array inside it by that of the Items Object at
+/// its depth (Swagger 2.0 §§6.4.9, 6.4.10). `outer` holds the separators around it.
+pub(crate) fn join_legacy(
+    array: &Value,
+    declaration: &Value,
+    separator: &'static str,
+    outer: &mut Vec<&'static str>,
+    write: &mut LegacyWrite<'_>,
+) -> Result<(), Diagnostic> {
+    let items = array
+        .elements()
+        .ok_or_else(|| array.error(Code::UnsupportedValue))?;
+    // The two arrays would run together, whatever their items hold.
+    if items.len() > 1 && outer.contains(&separator) {
+        return Err(array
+            .error(Code::UnsupportedValue)
+            .reasoned(DiagnosticReason::AmbiguousStyleDelimiter));
+    }
+    outer.push(separator);
+    for (index, item) in items.enumerate() {
+        if index > 0 {
+            write(LegacyPart::Separator(separator))?;
+        }
+        write_legacy_item(&item, declaration, outer, write)?;
+    }
+    outer.pop();
+    Ok(())
+}
+/// Write one item of an array that `declaration` describes. An array is refused by `write`
+/// unless the declaration's own items are arrays.
+pub(crate) fn write_legacy_item(
+    item: &Value,
+    declaration: &Value,
+    outer: &mut Vec<&'static str>,
+    write: &mut LegacyWrite<'_>,
+) -> Result<(), Diagnostic> {
+    let nested = declaration.get("items").filter(|items| {
+        item.kind() == ValueKind::Array
+            && items
+                .get("type")
+                .is_some_and(|ty| ty.as_str() == Some("array"))
+    });
+    let Some(items) = nested else {
+        return write(LegacyPart::Item(item));
+    };
+    // Only a parameter has the format `multi`.
+    let separator = match items.get("collectionFormat") {
+        None => ",",
+        Some(format) => format
+            .as_str()
+            .filter(|format| *format != "multi")
+            .and_then(collection_delimiter)
+            .ok_or_else(|| items.error(Code::InvalidDeclaration))?,
+    };
+    if item.elements().is_some_and(|items| items.len() == 0) {
+        return Err(item.error(Code::UnsupportedValue));
+    }
+    join_legacy(item, &items, separator, outer, write)
+}
+fn serialize_legacy(v: &Value, parameter: &Parameter) -> Result<Serialized, Diagnostic> {
     let encode = |text: &str| {
-        if loc == ParameterLocation::Header {
+        if parameter.location == ParameterLocation::Header {
             text.to_owned()
         } else {
             uri::encode(text)
         }
     };
-    let name = encode(name);
+    let name = encode(&parameter.name);
     let value = if let Some(items) = v.elements() {
-        let collection = collection.ok_or_else(|| v.error(Code::UnsupportedValue))?;
+        let collection = parameter
+            .collection
+            .as_deref()
+            .ok_or_else(|| v.error(Code::UnsupportedValue))?;
         if items.len() == 0 {
             return Err(v.error(Code::UnsupportedValue));
         }
-        let items = items
-            .map(|item| scalar(&item).map(|s| encode(&s)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let delimiter = collection_delimiter(collection).expect("declared collection format");
-        let delimiter = if delimiter == "," {
-            ",".to_owned()
-        } else {
-            encode(delimiter)
+        let mut text = String::new();
+        let mut write = |part: LegacyPart<'_>| {
+            match part {
+                LegacyPart::Item(item) => text.push_str(&encode(&scalar(item)?)),
+                LegacyPart::Separator(",") => text.push(','),
+                LegacyPart::Separator(separator) => text.push_str(&encode(separator)),
+            }
+            Ok(())
         };
-        items.join(&delimiter)
+        if collection == "multi" {
+            // One item. More are pairs of their own.
+            for item in items {
+                write_legacy_item(&item, &parameter.node, &mut Vec::new(), &mut write)?;
+            }
+        } else {
+            let separator = collection_delimiter(collection).expect("declared collection format");
+            join_legacy(v, &parameter.node, separator, &mut Vec::new(), &mut write)?;
+        }
+        text
     } else {
         encode(&scalar(v)?)
     };
@@ -2300,13 +2387,12 @@ impl Operation {
                     return Err(content.error(Code::InvalidDeclaration));
                 }
                 let (key, value) = entries.next().unwrap();
-                let media = parse_media(key, false)?;
+                // Any other type is read below, as for each parameter with `content`.
+                let media = parse_media(key, true)?;
                 if media.essence == "application/x-www-form-urlencoded" {
                     Some(Box::new(self.media_declaration(key, value, work)?))
-                } else if media.is_json() && !media.essence.contains('*') {
-                    None
                 } else {
-                    return Err(content.error(Code::UnsupportedMedia));
+                    None
                 }
             } else {
                 None
@@ -2535,6 +2621,9 @@ impl Operation {
                     && style_kind == crate::style::Style::DeepObject,
                 unsupported,
                 content: content_codec,
+                has_content: !ignored
+                    && edition != Edition::Swagger20
+                    && p.get("content").is_some(),
                 collection,
                 schema_context,
             };
@@ -2861,7 +2950,7 @@ impl Operation {
         let mut parameter_target_bytes = 0usize;
         let mut parameter_header_bytes = 0usize;
         let mut whole_present = false;
-        let mut whole_json = None;
+        let mut whole_content = None;
         let mut required_length = false;
         let mut content_type = None;
         let mut coding = None;
@@ -3015,7 +3104,8 @@ impl Operation {
             let undefined_value = supplied.is_none_or(|(_, v)| {
                 self.store.edition != Ok(Edition::Swagger20)
                     && p.content.is_none()
-                    && crate::array_format::undefined(&v.value, p.config())
+                    && matches!(&v.value, ParameterValue::Logical(value)
+                        if crate::array_format::undefined(value, p.config()))
             });
             // A required parameter elects no login: only an elected scheme's credential fills it.
             let (index, value) = if undefined_value && key_name.is_some_and(|key| elected(key)) {
@@ -3027,7 +3117,12 @@ impl Operation {
                     name: p.name.clone(),
                     sensitive: true,
                     format: None,
-                    value: crate::serializable::admit(&text, limits.clone(), cancellation, false)?,
+                    value: ParameterValue::Logical(crate::serializable::admit(
+                        &text,
+                        limits.clone(),
+                        cancellation,
+                        false,
+                    )?),
                 };
                 (pi, &fallback)
             } else if let Some(value) = supplied {
@@ -3037,7 +3132,16 @@ impl Operation {
             } else {
                 continue;
             };
-            if let Some(reason) = p.unsupported_reason() {
+            let logical = matches!(value.value, ParameterValue::Logical(_));
+            if !logical && !p.has_content && p.unsupported.is_none() {
+                return Err(p
+                    .node
+                    .error(Code::InvalidSelection)
+                    .contextual(parameter_context(index, value)));
+            }
+            if let Some(reason) = p.unsupported_reason()
+                && (logical || !p.has_content)
+            {
                 return Err(p
                     .node
                     .error(Code::UnsupportedParameter)
@@ -3075,27 +3179,33 @@ impl Operation {
             // Only repeated pairs expand the name. A single pair may be
             // placed under a shorter Paths key alias, so its declared name
             // need not count against the final request target.
-            let repeated = p.collection.as_deref() == Some("multi")
-                && value.value.elements().is_some_and(|items| items.len() > 1);
-            let scalar = if self.store.edition == Ok(Edition::Swagger20) && !repeated {
-                serialize_legacy(&value.value, p.location, p.collection.as_deref(), &p.name)
+            let repeated = |value: &Value| {
+                p.collection.as_deref() == Some("multi")
+                    && value.elements().is_some_and(|items| items.len() > 1)
+            };
+            let bytes = if matches!(
+                p.location,
+                ParameterLocation::Header | ParameterLocation::Cookie
+            ) {
+                &mut parameter_header_bytes
             } else {
-                let header = matches!(
-                    p.location,
-                    ParameterLocation::Header | ParameterLocation::Cookie
-                );
-                serialize_style(
-                    &value.value,
-                    value.format,
-                    p,
-                    &limits,
-                    cancellation,
-                    if header {
-                        &mut parameter_header_bytes
-                    } else {
-                        &mut parameter_target_bytes
-                    },
-                )
+                &mut parameter_target_bytes
+            };
+            let scalar = match &value.value {
+                ParameterValue::Logical(value)
+                    if self.store.edition == Ok(Edition::Swagger20) && !repeated(value) =>
+                {
+                    serialize_legacy(value, p)
+                }
+                ParameterValue::Logical(logical) => {
+                    serialize_style(logical, value.format, p, &limits, cancellation, bytes)
+                }
+                ParameterValue::Serialized(content) => {
+                    serialize_content(content, p, &limits, cancellation, bytes)
+                }
+                ParameterValue::Encoded(query) => {
+                    encoded_query(query, p, &limits, cancellation, bytes)
+                }
             }
             .map_err(|e| e.contextual(parameter_context(index, value)))?;
             // Swagger 2.0 §6.4.9 permits an empty query parameter only when
@@ -3211,12 +3321,7 @@ impl Operation {
                     }
                 }
                 ParameterLocation::Query => query.extend(scalar.pairs),
-                ParameterLocation::QueryString => {
-                    if !matches!(p.content, Some(crate::style::ContentCodec::Json)) {
-                        return Err(p.node.error(Code::UnsupportedMedia));
-                    }
-                    whole_json = Some(scalar.value);
-                }
+                ParameterLocation::QueryString => whole_content = Some(scalar.value),
                 ParameterLocation::Cookie => cookies.extend(scalar.pairs),
             }
         }
@@ -3427,13 +3532,13 @@ impl Operation {
                 Diagnostic::new(Code::InvalidHeader).contextual(DiagnosticContext::PreparedRequest)
             );
         }
-        if let Some(json) = whole_json {
-            // No pair, literal query or credential may be appended to a JSON text.
+        if let Some(content) = whole_content {
+            // No pair, literal query or credential may be appended to the one content.
             if !query.is_empty() || !compiled.query.is_empty() || whole_present {
                 return Err(Diagnostic::new(Code::InvalidSelection)
                     .contextual(DiagnosticContext::PreparedRequest));
             }
-            let size = target.len().saturating_add(1).saturating_add(json.len());
+            let size = target.len().saturating_add(1).saturating_add(content.len());
             if size > limits.target_bytes {
                 return Err(
                     Diagnostic::limited(LimitKind::TargetBytes, limits.target_bytes, size)
@@ -3441,7 +3546,7 @@ impl Operation {
                 );
             }
             target.push('?');
-            target.push_str(&json);
+            target.push_str(&content);
         } else if !query.is_empty() || whole_present {
             let size = pair_bytes(&query, 1, cancellation)?;
             let target_size = target.len().saturating_add(1).saturating_add(size);
@@ -3589,7 +3694,10 @@ fn admit_input(input: &Input, limits: &Limits) -> Result<(), Diagnostic> {
     };
     for p in &input.parameters {
         add(p.name.len())?;
-        add(p.value.raw().len())?;
+        add(match &p.value {
+            ParameterValue::Logical(value) => value.raw().len(),
+            ParameterValue::Serialized(content) | ParameterValue::Encoded(content) => content.len(),
+        })?;
     }
     for h in &input.headers {
         add(h.name().len())?;
@@ -3862,13 +3970,17 @@ fn walk_parameter(
             .elements()
             .ok_or_else(|| value.error(Code::UnsupportedValue))?;
         for item in items {
-            let atom = match item.kind() {
-                ValueKind::String => Atom::Scalar(&item),
-                ValueKind::Number | ValueKind::Boolean => Atom::Json(&item),
-                _ => return Err(item.error(Code::UnsupportedValue)),
-            };
             emit(Event::Begin(Name::Plain(&parameter.name)))?;
-            emit(Event::Atom(atom))?;
+            write_legacy_item(&item, &parameter.node, &mut Vec::new(), &mut |part| {
+                emit(Event::Atom(match part {
+                    LegacyPart::Item(item) => match item.kind() {
+                        ValueKind::String => Atom::Scalar(item),
+                        ValueKind::Number | ValueKind::Boolean => Atom::Json(item),
+                        _ => return Err(item.error(Code::UnsupportedValue)),
+                    },
+                    LegacyPart::Separator(separator) => Atom::Delimiter(separator.as_bytes()),
+                }))
+            })?;
             emit(Event::End)?;
         }
         return Ok(());
@@ -3976,6 +4088,7 @@ pub(crate) fn part_header(
         reserved: false,
         only_objects: false,
         unsupported: None,
+        has_content: content.is_some(),
         content,
         fixed: false,
         fixed_empty: false,
@@ -3997,6 +4110,155 @@ pub(crate) fn part_header(
         return Err(value.error(Code::InvalidHeader));
     }
     Ok(Some(text))
+}
+
+/// Whether content can be a header field's value or a cookie's as it is.
+fn field_content(
+    bytes: &[u8],
+    cookie: bool,
+    cancel: &crate::Cancellation,
+) -> Result<bool, Diagnostic> {
+    // A cookie is sent as it is, so its content must already be a cookie-value.
+    let octets = if cookie { cookie_octets(bytes) } else { bytes };
+    for chunk in octets.chunks(4096) {
+        cancel.check()?;
+        if !chunk.iter().all(|&b| {
+            if cookie {
+                cookie_octet(b)
+            } else {
+                b == b'\t' || b >= 32 && b != 127
+            }
+        }) {
+            return Ok(false);
+        }
+    }
+    let blank = |b: Option<&u8>| b.is_some_and(|b| b" \t".contains(b));
+    Ok(cookie || !blank(bytes.first()) && !blank(bytes.last()))
+}
+
+/// Write content that the caller has serialized, as `serialize_style` writes a content value.
+fn serialize_content(
+    content: &[u8],
+    parameter: &Parameter,
+    limits: &Limits,
+    cancel: &crate::Cancellation,
+    aggregate: &mut usize,
+) -> Result<Serialized, Diagnostic> {
+    use crate::style::{Escape, Protection};
+    let invalid = || parameter.node.error(Code::InvalidHeader);
+    let mut write = |bytes: &[u8], mode| {
+        let mut text = Vec::new();
+        crate::style::encode(bytes, mode, &mut |chunk| {
+            cancel.check()?;
+            charge_parameter(aggregate, chunk.len(), parameter.location, limits)?;
+            text.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        String::from_utf8(text).map_err(|_| invalid())
+    };
+    let pair = |name, value| Serialized {
+        value: String::new(),
+        pairs: vec![(name, value)],
+    };
+    Ok(match parameter.location {
+        ParameterLocation::Query => pair(
+            write(parameter.name.as_bytes(), Escape::FormContent)?,
+            write(content, Escape::FormContent)?,
+        ),
+        ParameterLocation::Header | ParameterLocation::Cookie => {
+            let cookie = parameter.location == ParameterLocation::Cookie;
+            if cookie && !cookie_name(&parameter.name) || !field_content(content, cookie, cancel)? {
+                return Err(invalid());
+            }
+            let value = write(content, Escape::Literal)?;
+            if cookie {
+                pair(parameter.name.clone(), value)
+            } else {
+                Serialized {
+                    value,
+                    pairs: Vec::new(),
+                }
+            }
+        }
+        ParameterLocation::Path | ParameterLocation::QueryString => Serialized {
+            value: write(
+                content,
+                Escape::Style {
+                    reserved: false,
+                    path: parameter.location == ParameterLocation::Path,
+                    cookie: false,
+                    protected: Protection::None,
+                },
+            )?,
+            pairs: Vec::new(),
+        },
+    })
+}
+
+/// A whole query that is already percent-encoded: RFC 3986 §3.4's `query`, as it is except that
+/// an apostrophe is `%27`, as the URL Standard writes it in the query of an http URL.
+fn encoded_query(
+    query: &[u8],
+    parameter: &Parameter,
+    limits: &Limits,
+    cancel: &crate::Cancellation,
+    aggregate: &mut usize,
+) -> Result<Serialized, Diagnostic> {
+    let mut value = String::new();
+    let mut hex = 0;
+    for chunk in query.chunks(4096) {
+        cancel.check()?;
+        let apostrophes = chunk.iter().filter(|&&b| b == b'\'').count();
+        charge_parameter(
+            aggregate,
+            chunk.len() + 2 * apostrophes,
+            parameter.location,
+            limits,
+        )?;
+        for &b in chunk {
+            let valid = if hex > 0 {
+                hex -= 1;
+                b.is_ascii_hexdigit()
+            } else {
+                hex = if b == b'%' { 2 } else { 0 };
+                b.is_ascii_alphanumeric() || b"%-._~!$&'()*+,;=:@/?".contains(&b)
+            };
+            if !valid {
+                return Err(parameter.node.error(Code::UnsupportedValue));
+            }
+            if b == b'\'' {
+                value.push_str("%27");
+            } else {
+                value.push(b.into());
+            }
+        }
+    }
+    if hex > 0 {
+        return Err(parameter.node.error(Code::UnsupportedValue));
+    }
+    Ok(Serialized {
+        value,
+        pairs: Vec::new(),
+    })
+}
+
+fn charge_parameter(
+    aggregate: &mut usize,
+    bytes: usize,
+    location: ParameterLocation,
+    limits: &Limits,
+) -> Result<(), Diagnostic> {
+    let (kind, maximum) = match location {
+        ParameterLocation::Header | ParameterLocation::Cookie => {
+            (LimitKind::InputBytes, limits.document_bytes)
+        }
+        _ => (LimitKind::TargetBytes, limits.target_bytes),
+    };
+    *aggregate = aggregate.saturating_add(bytes);
+    if *aggregate > maximum {
+        return Err(Diagnostic::limited(kind, maximum, *aggregate));
+    }
+    Ok(())
 }
 
 fn serialize_style(
@@ -4071,26 +4333,8 @@ fn serialize_style(
             crate::style::ContentCodec::Json => value.raw().as_bytes(),
             crate::style::ContentCodec::Text => crate::style::bytes(value)?,
         };
-        if cookie {
-            // Content is sent as it is, so it must already be a cookie-value.
-            for chunk in cookie_octets(bytes).chunks(4096) {
-                cancel.check()?;
-                if !chunk.iter().copied().all(cookie_octet) {
-                    return Err(value.error(Code::InvalidHeader));
-                }
-            }
-        } else {
-            for chunk in bytes.chunks(4096) {
-                cancel.check()?;
-                if chunk.iter().any(|b| *b == 127 || *b < 32 && *b != b'\t') {
-                    return Err(value.error(Code::InvalidHeader));
-                }
-            }
-            if bytes.first().is_some_and(|b| b" \t".contains(b))
-                || bytes.last().is_some_and(|b| b" \t".contains(b))
-            {
-                return Err(value.error(Code::InvalidHeader));
-            }
+        if !field_content(bytes, cookie, cancel)? {
+            return Err(value.error(Code::InvalidHeader));
         }
     }
     // Count each output name/value before any encoded strings are allocated.
