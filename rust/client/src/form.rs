@@ -1102,6 +1102,18 @@ fn check_format(
     Ok(())
 }
 /// Plan a field's value or its explicit parts, with the item at which a part refuses.
+/// Form data gives a part no header of its own (RFC 7578 §4.8), and a URL-encoded field has no
+/// place for one. Checked before a value that gives no part is left out.
+fn refuse_headers(content: &ReadyValue<'_>, source: &Value) -> Result<(), Diagnostic> {
+    if content.parts().iter().any(|part| !part.headers.is_empty()) {
+        return Err(located(
+            source,
+            Code::InvalidSelection,
+            FormReason::FramingConflict,
+        ));
+    }
+    Ok(())
+}
 fn plan_content<'a>(
     name: &str,
     content: &ReadyValue<'a>,
@@ -1109,6 +1121,7 @@ fn plan_content<'a>(
     out: &mut Vec<Emission<'a>>,
     work: &mut Work<'_>,
 ) -> Result<(), (Diagnostic, Option<usize>)> {
+    refuse_headers(content, rules.source).map_err(|e| (e, None))?;
     let parts = match content {
         ReadyValue::One(part) => return plan(name, part, rules, out, work).map_err(|e| (e, None)),
         ReadyValue::Many(parts) => parts,

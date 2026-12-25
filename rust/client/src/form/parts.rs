@@ -245,6 +245,7 @@ impl<'s> Positions<'s> {
     ) -> Result<(), Diagnostic> {
         let (entry, roots) = self.at(index)?;
         let source = entry.as_ref().unwrap_or(self.source);
+        refuse_headers(content, source)?;
         let ReadyValue::One(part) = content else {
             return Err(shape(source));
         };

@@ -145,7 +145,7 @@ fn an_unnamed_part_is_never_left_out() {
 
 #[test]
 fn a_part_elects_its_media_type_from_a_list_or_range() {
-    let content = json!({"multipart/related; type=text/html": {
+    let content = json!({r#"multipart/related; type="text/html""#: {
         "prefixEncoding": [{"contentType": "text/html"}],
         "itemEncoding": {"contentType": "text/css,text/javascript"}
     }});
@@ -158,7 +158,7 @@ fn a_part_elects_its_media_type_from_a_list_or_range() {
         ])
     })
     .unwrap();
-    assert_eq!(media, "multipart/related; type=text/html; boundary=B");
+    assert_eq!(media, r#"multipart/related; type="text/html"; boundary=B"#);
     assert_eq!(
         body,
         wire(&[
@@ -460,14 +460,32 @@ fn a_part_header_is_written_as_a_header_parameter() {
 #[test]
 fn form_data_takes_no_header_and_an_unnamed_part_no_file_name() {
     let entry = json!({"headers": {"X-Kind": {"schema": {}}}});
-    let part = Part::value(exact(json!("1"))).header("X-Kind", exact(json!("a")));
-    let list = FormField::part("a", part);
-    let by_name = json!({"multipart/form-data": {"encoding": {"a": entry}}});
-    let by_position = json!({"multipart/form-data": {"itemEncoding": entry}});
-    for error in [
-        send(by_name, |r| r.form_fields([list.clone()])).unwrap_err(),
-        send(by_position, |r| r.form_items([list.clone()])).unwrap_err(),
-    ] {
+    let part = |value| Part::value(exact(value)).header("X-Kind", exact(json!("a")));
+    let (form, url) = ("multipart/form-data", "application/x-www-form-urlencoded");
+    let by_name = |media: &str| json!({media: {"encoding": {"a": entry}}});
+    let by_position = json!({form: {"itemEncoding": entry}});
+    let mut refused = Vec::new();
+    // A null and an empty array give no part, and still lose no header without a word.
+    for value in [json!("1"), json!(null), json!([]), json!([1, 2])] {
+        let field = FormField::part("a", part(value));
+        for media in [form, url] {
+            refused.push(send(by_name(media), |r| r.form_fields([field.clone()])));
+        }
+        refused.push(send(by_position.clone(), |r| r.form_items([field.clone()])));
+        for nested in [
+            Part::form_fields(vec![field.clone()]),
+            Part::form_items(vec![field.clone()]),
+        ] {
+            let outer = json!({"multipart/mixed": {"itemEncoding": {
+                "contentType": form, "encoding": {"a": entry}
+            }}});
+            refused.push(send(outer, |r| r.multipart([nested])));
+        }
+    }
+    let several = FormField::owned_parts("a", vec![Part::value(exact(json!(1))), part(json!(2))]);
+    refused.push(send(by_name(form), |r| r.form_fields([several])));
+    for result in refused {
+        let error = result.unwrap_err();
         assert_eq!(reason(&error), Some(FormReason::FramingConflict));
     }
     let file = Part::bytes(b"a").filename("a.bin");
