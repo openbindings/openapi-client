@@ -443,11 +443,19 @@ pub enum SecurityScheme {
     },
     /// OpenID Connect discovery description; caller supplies bearer token.
     OpenIdConnect {
-        /// Discovery URL.
-        url: String,
+        /// Discovery URL, or the place of a scheme without a readable one; a supplied token
+        /// needs none.
+        url: Result<String, Diagnostic>,
     },
     /// Mutual TLS host identity; finite credential input does not implement it.
     MutualTls,
+    /// A scheme that lacks what a request needs, such as an API key without its name or
+    /// location. It makes only the alternatives that name it unusable: preparing a request that
+    /// elects one refuses with the same diagnostic.
+    Malformed {
+        /// What is wrong, and where.
+        error: Diagnostic,
+    },
     /// Retained mechanism outside this implementation's recognized profile.
     Unsupported {
         /// Original mechanism identifier.
@@ -1993,7 +2001,6 @@ fn security_mechanism(scheme: &Value, edition: Edition) -> Result<SecurityMechan
             if mechanism.as_str().unwrap().eq_ignore_ascii_case("basic") {
                 SecurityMechanism::Basic
             } else if mechanism.as_str().unwrap().eq_ignore_ascii_case("bearer") {
-                optional_string_value(scheme, "bearerFormat")?;
                 SecurityMechanism::Bearer
             } else {
                 SecurityMechanism::Unsupported
@@ -2028,10 +2035,8 @@ fn security_mechanism(scheme: &Value, edition: Edition) -> Result<SecurityMechan
         }
         // The flows say how to obtain a token, and a supplied one needs none of them.
         "oauth2" => SecurityMechanism::OAuth2,
-        "openIdConnect" if edition != Edition::Swagger20 => {
-            string_value(scheme, "openIdConnectUrl")?;
-            SecurityMechanism::OpenIdConnect
-        }
+        // Nor does it need the discovery document.
+        "openIdConnect" if edition != Edition::Swagger20 => SecurityMechanism::OpenIdConnect,
         "mutualTLS" if matches!(edition, Edition::OpenApi31 | Edition::OpenApi32) => {
             SecurityMechanism::MutualTls
         }
@@ -2044,10 +2049,25 @@ fn describe_security(
     work: &mut DescriptorWork<'_>,
 ) -> Result<SecurityScheme, Diagnostic> {
     work.entry(scheme)?;
-    Ok(match security_mechanism(scheme, edition)? {
+    let admit = |work: &mut DescriptorWork<'_>, error: &Diagnostic| {
+        let place = error.location().map_or("", |at| &at.pointer);
+        work.admit_text(scheme, place)
+    };
+    let mechanism = match security_mechanism(scheme, edition) {
+        Ok(mechanism) => mechanism,
+        Err(error) => {
+            admit(work, &error)?;
+            return Ok(SecurityScheme::Malformed { error });
+        }
+    };
+    Ok(match mechanism {
         SecurityMechanism::Basic => SecurityScheme::Basic,
         SecurityMechanism::Bearer => SecurityScheme::Bearer {
-            format: work.optional(scheme, "bearerFormat")?,
+            // A hint, so one of another type is none.
+            format: string_value(scheme, "bearerFormat")
+                .ok()
+                .map(|format| work.text(&format, format.as_str().expect("checked string")))
+                .transpose()?,
         },
         SecurityMechanism::ApiKey => SecurityScheme::ApiKey {
             name: work.required(scheme, "name")?,
@@ -2063,8 +2083,7 @@ fn describe_security(
                         Ok(flow) => flow,
                         Err(error) => {
                             work.entry(scheme)?;
-                            let place = error.location().map_or("", |at| &at.pointer);
-                            work.admit_text(scheme, place)?;
+                            admit(work, &error)?;
                             unreadable.push(error);
                             return Ok(());
                         }
@@ -2101,7 +2120,13 @@ fn describe_security(
             SecurityScheme::OAuth2 { flows, unreadable }
         }
         SecurityMechanism::OpenIdConnect => SecurityScheme::OpenIdConnect {
-            url: work.required(scheme, "openIdConnectUrl")?,
+            url: match string_value(scheme, "openIdConnectUrl") {
+                Ok(url) => Ok(work.text(&url, url.as_str().expect("checked string"))?),
+                Err(error) => {
+                    admit(work, &error)?;
+                    Err(error)
+                }
+            },
         },
         SecurityMechanism::MutualTls => SecurityScheme::MutualTls,
         SecurityMechanism::Unsupported => {

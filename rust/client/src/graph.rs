@@ -1928,7 +1928,8 @@ impl Graph {
             }
         };
         loop {
-            if current.kind() != ValueKind::Object {
+            // What reads a security scheme judges it, see `valid_kind`.
+            if current.kind() != ValueKind::Object && kind != ReferenceKind::SecurityScheme {
                 return Err(current.error(wrong(&chain)));
             }
             let reference = current.get("$ref");
@@ -2147,7 +2148,6 @@ fn valid_kind(value: &Value, kind: ReferenceKind, edition: Edition) -> bool {
                     .get("content")
                     .is_some_and(|v| v.kind() == ValueKind::Object)
         }
-        ReferenceKind::SecurityScheme => value.get("type").is_some_and(|v| v.as_str().is_some()),
         ReferenceKind::Header => {
             edition != Edition::Swagger20
                 && value.get("name").is_none()
@@ -2160,6 +2160,9 @@ fn valid_kind(value: &Value, kind: ReferenceKind, edition: Edition) -> bool {
         // The typed graph establishes the expected role. Unknown members are
         // retained as authored data; they do not disable recognized operations.
         ReferenceKind::PathItem => true,
+        // One without a usable `type` disables only the alternatives that name it, so what reads
+        // the scheme judges it.
+        ReferenceKind::SecurityScheme => true,
     }
 }
 

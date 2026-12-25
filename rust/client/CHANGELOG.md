@@ -10,13 +10,24 @@
   - An API key in a place other than a query or a header. Only its security alternative is refused.
   - `schemes` in capitals, such as `HTTPS`.
 
-- Send a supplied token under an `oauth2` scheme whose sign-in flow cannot be read, in every
-  edition: one without `scopes` or a required URL, or of an unknown name. The flow only says how
-  to obtain a token. It refused every operation that names the scheme. Without a token the
-  request is still refused, with `MissingCredential`.
-  - `describe()` no longer fails for such a scheme. `SecurityScheme::OAuth2` has the new field
-    `unreadable` with a diagnostic at the place of each such flow.
-  - A pattern `SecurityScheme::OAuth2 { flows }` needs the new field or `..`.
+- Use every login that a description declares well enough for a request. `describe()`
+  failed for each operation that names one of these schemes:
+  - An `oauth2` scheme whose sign-in flow cannot be read, in every edition: one without `scopes`
+    or a required URL, or of an unknown name. The same holds for an `openIdConnect` scheme without
+    a readable `openIdConnectUrl`. Both only say how to obtain a token, so a supplied token is
+    now sent. Without one the request is still refused, with `MissingCredential`.
+  - A scheme that lacks what a request needs: a `type`, the `name` or a usable `in` of an
+    `apiKey`, or the `scheme` of an `http` scheme. It disables only the alternatives that name
+    it. Preparing a request that elects one is refused as before, at the same place.
+  - A `bearerFormat` that is no string is no hint, and refuses nothing.
+
+  **Code that reads `SecurityScheme` has to change:**
+  - **`OAuth2 { flows }` needs the new field `unreadable`, or `..`.** It holds a diagnostic at the
+    place of each flow that is missing from `flows`.
+  - **`url` of `OpenIdConnect` is a `Result<String, Diagnostic>` instead of a `String`.** Take the
+    URL from `Ok`. `Err` holds the place of a scheme without one, which still takes a token.
+  - **`Malformed { error }` is new.** A match with a wildcard arm compiles unchanged, and that arm
+    now meets such schemes. An alternative that names one cannot be used.
 
 - Fill a required Swagger 2.0 header parameter named `Content-Type` from the media type of the
   content. The request was refused with `MissingInput`. A value beside content stays refused, with

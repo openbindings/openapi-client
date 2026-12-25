@@ -1353,6 +1353,132 @@ fn a_held_token_of_an_unreadable_flow_chooses_no_alternative() {
     }
 }
 
+/// The fields named `Authorization` or `X-Key` that a request with `input` sends.
+fn sent_logins(op: &Operation, input: &CaseInput) -> Vec<String> {
+    let request = op.prepare_case(input).unwrap();
+    let named =
+        |h: &&Header| ["authorization", "x-key"].contains(&h.name().to_ascii_lowercase().as_str());
+    let text = |h: &Header| String::from_utf8(h.value().to_vec()).unwrap();
+    request.headers().iter().filter(named).map(text).collect()
+}
+
+/// A discovery document says how to obtain a token, and a supplied one needs none.
+#[test]
+fn an_openid_login_without_a_readable_url_takes_a_given_token() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        for url in [
+            None,
+            Some(json!(42)),
+            Some(json!("https://issuer.test/openid")),
+        ] {
+            let mut value = oauth_description_fixture(version, "read", 1);
+            let auth = &mut value["components"]["securitySchemes"]["auth"];
+            *auth = json!({"type":"openIdConnect"});
+            let sound = url.as_ref().is_some_and(|url| url.is_string());
+            if let Some(url) = url {
+                auth["openIdConnectUrl"] = url;
+            }
+            let doc = document(&value);
+            let op = doc.operation_id("read").unwrap();
+            assert_eq!(sent_logins(&op, &oauth_input()), ["Bearer access-token"]);
+            let error = op.prepare_case(&CaseInput::default()).unwrap_err();
+            assert_eq!(error.code(), Code::MissingCredential, "{version}");
+            let description = op.describe().unwrap();
+            let scheme = &description.security[0].requirements[0].scheme;
+            let SecurityScheme::OpenIdConnect { url } = scheme else {
+                panic!("{version}: {scheme:?}")
+            };
+            match url {
+                Ok(url) => assert!(sound && url == "https://issuer.test/openid"),
+                Err(error) => {
+                    assert!(!sound);
+                    assert_eq!(error.code(), Code::InvalidDeclaration);
+                    let place = &error.location().unwrap().pointer;
+                    assert_eq!(place, "/components/securitySchemes/auth");
+                    assert_eq!(error.source_context(), Some(doc.root().source_context()));
+                }
+            }
+        }
+    }
+}
+
+/// A scheme that lacks what a request needs disables the alternatives that name it and no other.
+#[test]
+fn a_malformed_scheme_disables_only_its_alternatives() {
+    let key = json!({"type":"apiKey","in":"header","name":"X-Key"});
+    for version in ["2.0", "3.0.4", "3.1.2", "3.2.1"] {
+        let swagger = version == "2.0";
+        let mut broken = vec![json!({}), json!({"type":42}), json!(42)];
+        for member in ["name", "in"] {
+            let mut absent = key.clone();
+            absent.as_object_mut().unwrap().remove(member);
+            let mut wrong = key.clone();
+            wrong[member] = json!(42);
+            broken.extend([absent, wrong]);
+        }
+        if !swagger {
+            broken.push(json!({"type":"http"}));
+            broken.push(json!({"type":"apiKey","in":"path","name":"X-Key"}));
+        }
+        for scheme in broken {
+            let mut value = oauth_description_fixture(version, "read", 1);
+            value["security"] = json!([{"auth":["read"]},{"key":[]},{"auth":["read"],"key":[]}]);
+            let (schemes, place) = if swagger {
+                (
+                    &mut value["securityDefinitions"],
+                    "/securityDefinitions/key",
+                )
+            } else {
+                (
+                    &mut value["components"]["securitySchemes"],
+                    "/components/securitySchemes/key",
+                )
+            };
+            schemes["key"] = scheme.clone();
+            let doc = document(&value);
+            let op = doc.operation_id("read").unwrap();
+            let case = format!("{version} {scheme}");
+            let mut input = oauth_input();
+            assert_eq!(sent_logins(&op, &input), ["Bearer access-token"], "{case}");
+            input.credentials.insert(
+                "key".into(),
+                Credential::api_key("held-key", vec!["https://api.example".into()]),
+            );
+            for index in [1, 2] {
+                input.selection.security = Some(index);
+                let error = op.prepare_case(&input).unwrap_err();
+                assert_eq!(error.code(), Code::InvalidDeclaration, "{case}");
+                assert_eq!(error.location().unwrap().pointer, place, "{case}");
+            }
+            let description = op.describe().unwrap();
+            assert_eq!(description.security.len(), 3);
+            let described = &description.security[1].requirements[0].scheme;
+            let SecurityScheme::Malformed { error } = described else {
+                panic!("{case}: {described:?}")
+            };
+            assert_eq!(error.code(), Code::InvalidDeclaration, "{case}");
+            assert_eq!(error.location().unwrap().pointer, place, "{case}");
+            assert_eq!(error.source_context(), Some(doc.root().source_context()));
+        }
+    }
+}
+
+/// `bearerFormat` is a hint, so one of another type changes nothing.
+#[test]
+fn a_bearer_format_that_is_no_string_is_no_hint() {
+    for version in ["3.0.4", "3.1.2", "3.2.1"] {
+        let mut value = oauth_description_fixture(version, "read", 1);
+        value["components"]["securitySchemes"]["auth"] =
+            json!({"type":"http","scheme":"bearer","bearerFormat":42});
+        let doc = document(&value);
+        let op = doc.operation_id("read").unwrap();
+        assert_eq!(sent_logins(&op, &oauth_input()), ["Bearer access-token"]);
+        let description = op.describe().unwrap();
+        let scheme = &description.security[0].requirements[0].scheme;
+        assert!(matches!(scheme, SecurityScheme::Bearer { format: None }));
+    }
+}
+
 #[test]
 fn every_unreadable_flow_is_named_beside_the_flows_that_can_be_read() {
     let places = |value: &serde_json::Value| {
