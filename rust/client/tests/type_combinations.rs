@@ -216,6 +216,39 @@ fn the_rule_holds_wherever_a_field_is_declared() {
     }
 }
 
+/// Both declarations of a field hold at once, also where each alone would give its value the
+/// same media type.
+#[test]
+fn a_field_declared_twice_is_read_from_both_declarations() {
+    let place = Place::Body("multipart/form-data");
+    let twice = |one: Json, other: Json| json!({"allOf":[{"properties":{"v":one}},{"properties":{"v":other}}]});
+    let once = |schema: Json| json!({"properties":{"v":schema}});
+    for edition in EDITIONS {
+        let sent = |schema: &Json, value| send(edition, place, &json!({}), schema, &value);
+        let either = |other: &str| json!({"anyOf":[{"type":"string"},{"type":other}]});
+        let schema = twice(either("object"), either("array"));
+        let text = sent(&once(json!({"type":"string"})), json!("a")).unwrap();
+        assert_eq!(sent(&schema, json!("a")).unwrap(), text, "{edition}");
+        // Only one of the declarations admits an object.
+        sent(&schema, json!({"m":1})).expect_err(edition);
+        // Only `object` is left, whose default is JSON.
+        let schema = twice(
+            json!({"anyOf":[{"type":"object"},{"type":"number"}]}),
+            json!({"oneOf":[{"type":"object"},{"type":"string"}]}),
+        );
+        let object = sent(&once(json!({"type":"object"})), json!(true)).unwrap();
+        assert_eq!(sent(&schema, json!(true)).unwrap(), object, "{edition}");
+    }
+    // `binary` counts wherever it is declared, and this text is no Base64.
+    let binary = json!({"oneOf":[{"type":"string"},{"type":"object","format":"binary"}]});
+    let schema = twice(json!({"type":"string"}), binary);
+    for edition in ["3.1.0", "3.1.1"] {
+        let error = send(edition, place, &json!({}), &schema, &json!("a")).expect_err(edition);
+        let expected = DiagnosticReason::Form(FormReason::ValueShape);
+        assert_eq!(error.reason(), Some(&expected), "{edition}");
+    }
+}
+
 /// `oneOf` says what types its entries admit together, not which entry a value takes.
 #[test]
 fn entries_of_one_of_may_overlap() {
@@ -490,6 +523,16 @@ fn a_style_does_not_compare_the_media_types_of_two_declarations() {
             let schema = json!({"allOf":[field(one),field(json!({"type":"object"}))]});
             send(edition, place, &json!({}), &schema, &json!("a")).expect_err(edition);
         }
+        // The second declaration stands in one of two readings of the body.
+        let octets = json!({"oneOf":[{"type":"string","format":"binary"},{"type":"object"}]});
+        let schema = json!({"allOf":[
+            field(json!({"type":"string"})),
+            {"oneOf":[field(octets),{"properties":{}}]}]});
+        assert_eq!(
+            send(edition, place, &style, &schema, &json!(true)).unwrap(),
+            send(edition, place, &style, &plain, &json!(true)).unwrap(),
+            "{edition}"
+        );
         let coded = json!({"allOf":[
             field(json!({"type":"string","contentEncoding":"base64"})),
             field(json!({"type":"string","contentEncoding":"hex"}))]});
