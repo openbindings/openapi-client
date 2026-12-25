@@ -64,7 +64,8 @@
   such as `{"type":"string","anyOf":[{"type":"string","format":"uuid"},{"type":"null"}]}`. It was
   refused in OpenAPI 3.0, 3.1 and 3.2 as soon as one combination of entries had no type in common,
   or held `false`. The types are now those of all the other combinations, and only a schema without
-  any is refused.
+  any is refused. A field declared twice in one body is now read from both declarations where the
+  client used only the first, so its media type can change, or the request can be refused.
 
 - Send an OpenAPI 3.2 field with a `style`, `explode` or `allowReserved` in its Encoding Object
   whatever types its schemas declare. A style writes the value without reading them, in 3.1 too. It
