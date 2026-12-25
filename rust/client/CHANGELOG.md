@@ -10,6 +10,12 @@
   `csv` with `pipes` inside. Such a value was refused. It still is where an inner array of
   several items has the separator of an array around it.
 
+- **Changed request:** a Swagger 2.0 `formData` array of arrays under `multi` was sent, with each
+  inner array as JSON text. It now follows the inner `collectionFormat`: `[["a","b"]]` is `q=a%2Cb`
+  and was `q=%5B%22a%22%2C%22b%22%5D`. In `multipart/form-data` the part is `text/plain` and was
+  `application/json`. Now refused there: an empty inner array, `null` or an object inside an inner
+  array, and an inner array of several items that has the separator of another array around it.
+
 - Send an OpenAPI 3.2 whole query (`in: querystring`) of `text/plain`, `text/*` or `*/*` with
   `RequestBuilder::parameter`, percent-encoded once. An operation that declared a whole query
   under any type but JSON and a URL-encoded form was refused, also without a value for it.
@@ -57,12 +63,25 @@
 
 - Take the item schemas of an array in a form only from the `anyOf` and `oneOf` entries that admit an
   array. One whose schema states them beside `anyOf` with `{"type":"null"}` was refused as conflicting.
-  Items stated beside another type, as in `{"type":"string","items":{}}`, no longer count where another
-  entry admits an array, so the media type of such an item can change.
 
-- Refuse an OpenAPI 3.0 or 3.1 form value without a declared media type whose schemas have no type in
-  common also when one of them has a `contentEncoding` or, in 3.0, `format: byte`. It was sent as
+  **Changed request**, in OpenAPI 3.0, 3.1 and 3.2: where one entry admits an array, the `items` of an
+  entry that admits none no longer count. An entry admits none also where its own `allOf`, `anyOf` or
+  `oneOf`, or the schema around it, rules out the array that it names. The default media type of the
+  items can change for that reason. Their `contentEncoding` no longer counts either, also under a
+  declared media type. An example is
+  `{"anyOf":[{"type":"string","items":{"contentEncoding":"base64"}},{"type":"array"}]}` under
+  `application/octet-stream`. `["YWI="]` was sent as Base64 text with `Content-Transfer-Encoding`, and
+  is now sent as the two bytes it stands for. `["a"]`, which is no Base64, was sent and is refused.
+
+- Refuse an OpenAPI 3.0 or 3.1 form value without a declared media type also when one of its schemas
+  has a `contentEncoding` or, in 3.0, `format: byte`, and they have no type in common or name an
+  unknown type, such as `{"type":"strng","contentEncoding":"base64"}`. It was sent as
   `application/octet-stream`.
+
+- Lists reach `schema_fact_work` sooner, because the types are now read for each part or item: in
+  OpenAPI 3.2 also under a declared media type, and in 3.0 and 3.1 also for items with a content
+  coding. With the default limit, 1,000 items whose schema has 20 `allOf` entries were sent and are
+  refused. 1,000 items of a plain or a nullable schema are still sent.
 
 - Let a part or a URL-encoded field hold any nested form or multipart content that its media
   type and Encoding Object describe, one level deep. `Part::multipart`, `Part::form_fields`
@@ -94,6 +113,12 @@
   stands among them. In OpenAPI 3.0 `byte` and `binary` select the same media type, so a field that
   one body declares with each is sent too. Beside another format they do not agree, and it is still
   refused.
+
+  **Changed request**, in OpenAPI 3.1.0 and 3.1.1: `format: binary` now also counts in an entry that
+  no value satisfies. The string `"YWI="` under
+  `{"anyOf":[{"type":"array","format":"binary","oneOf":[false]},{"type":"string"}]}` was sent as
+  `text/plain`, and is now sent as the `application/octet-stream` bytes it stands for. `"a"` was sent
+  and is refused. A field that one body declares twice can be refused as ambiguous for the same reason.
 
 - Send an OpenAPI 3.2 field with a `style`, `explode` or `allowReserved` in its Encoding Object
   whatever types its schemas declare. A style writes the value without reading them. It was refused
