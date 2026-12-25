@@ -457,3 +457,68 @@ fn a_content_coding_does_not_replace_a_type() {
         }
     });
 }
+
+/// In 3.0 `binary` and `byte` make a string `application/octet-stream`, in 3.1.0 and 3.1.1 only
+/// `binary` does. Any other format is an annotation there.
+#[test]
+fn several_formats_agree_where_they_select_one_media_type() {
+    const OCTETS: Option<&str> = Some("application/octet-stream");
+    const TEXT: Option<&str> = Some("text/plain");
+    let string = |format: &str| json!({"type":"string","format":format});
+    for edition in ["3.0.4", "3.1.0", "3.1.1", "3.1.2"] {
+        let first = match edition {
+            "3.0.4" => 0,
+            "3.1.2" => 2,
+            _ => 1,
+        };
+        for combiner in ["anyOf", "oneOf", "allOf"] {
+            // The media type in 3.0, in 3.1.0 and 3.1.1, and in 3.1.2. None is a refusal.
+            let mut cases = vec![
+                (string("binary"), [OCTETS, OCTETS, TEXT]),
+                (
+                    json!({combiner:[string("uuid"),string("email")]}),
+                    [TEXT; 3],
+                ),
+                (
+                    json!({combiner:[string("uuid"),string("binary")]}),
+                    [None, OCTETS, TEXT],
+                ),
+                (
+                    json!({combiner:[string("binary"),string("uuid")]}),
+                    [None, OCTETS, TEXT],
+                ),
+                (
+                    json!({combiner:[string("byte"),string("binary")]}),
+                    [OCTETS, OCTETS, TEXT],
+                ),
+            ];
+            if combiner != "allOf" {
+                let number = json!({"type":"integer","format":"int64"});
+                cases.push((json!({combiner:[string("uuid"),number]}), [TEXT; 3]));
+                cases.push((
+                    json!({combiner:[string("binary"),number]}),
+                    [None, None, TEXT],
+                ));
+            }
+            for (schema, media) in cases {
+                let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+                    "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+                        "multipart/form-data":{"schema":{"properties":{"v":schema}}}}}}}}});
+                let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+                let request = document.operation_id("send").unwrap().request();
+                let request = request.form_fields([FormField::part("v", Part::bytes(b"a"))]);
+                let at = format!("{edition} {schema}");
+                match (request.prepare(), media[first]) {
+                    (Ok(request), Some(media)) => {
+                        let body = String::from_utf8(request.body().unwrap().to_vec()).unwrap();
+                        let label = format!("\r\nContent-Type: {media}\r\n");
+                        assert!(body.contains(&label), "{at}: {body}");
+                    }
+                    (Err(error), None) => assert_eq!(error.code(), Code::UnsupportedSchema, "{at}"),
+                    (Ok(_), None) => panic!("{at}: sent"),
+                    (Err(error), Some(_)) => panic!("{at}: {error}"),
+                }
+            }
+        }
+    }
+}

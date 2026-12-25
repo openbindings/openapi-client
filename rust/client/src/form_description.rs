@@ -361,6 +361,9 @@ pub(crate) fn default_media(
         return Ok((explicit.then_some("application/octet-stream"), sites));
     };
     let needs_legacy_format = types.contains(&SchemaType::String);
+    let only_string = types
+        .iter()
+        .all(|ty| matches!(ty, SchemaType::String | SchemaType::Null));
     let mut result = None;
     for ty in types {
         let media = match ty {
@@ -383,31 +386,71 @@ pub(crate) fn default_media(
     } else {
         (None, vec![])
     };
-    if binary.is_some() {
-        fact(graph, roots, FactQuery::LegacyFormat, facts, source)?;
+    let conflict = || {
+        crate::schema::schema_error(
+            source,
+            Code::UnsupportedSchema,
+            crate::schema::SchemaReason::ConflictingFacts,
+        )
+    };
+    // Formats that select different media types give a string no default.
+    if binary.is_some()
+        && formats(graph, roots, facts)?
+            .iter()
+            .any(|name| !matches!(name.as_str(), "binary" | "byte"))
+    {
+        return Err(conflict());
     }
-    let early_binary = needs_legacy_format
+    let mut early_binary = false;
+    if needs_legacy_format
         && result == Some("text/plain")
         && graph
             .resource_root(source)?
             .get("openapi")
             .is_some_and(|v| matches!(v.as_str(), Some("3.1.0" | "3.1.1")))
-        && matches!(fact(graph, roots, FactQuery::LegacyFormat, facts, source)?.0,Some(FactValue::Text(s)) if s=="binary");
+    {
+        // `binary` decides for a string, and the other formats are annotations. Beside a second
+        // type it is not known for which of them it stands.
+        let names = formats(graph, roots, facts)?;
+        early_binary = names.contains("binary");
+        if early_binary && names.len() > 1 && !only_string {
+            return Err(conflict());
+        }
+    }
     let media = if binary.is_some() || early_binary {
         "application/octet-stream"
     } else {
         // Only `null` is declared: the default table has no row for it.
-        result.ok_or_else(|| {
-            crate::schema::schema_error(
-                source,
-                Code::UnsupportedSchema,
-                crate::schema::SchemaReason::ConflictingFacts,
-            )
-        })?
+        result.ok_or_else(conflict)?
     };
     facts.charge(legacy_sites.len(), source)?;
     sites.extend(legacy_sites);
     Ok((Some(media), sites))
+}
+/// The formats that the schemas which apply name, those of `anyOf` and `oneOf` entries included.
+fn formats(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    facts: &mut FactWork<'_>,
+) -> Result<std::collections::BTreeSet<String>, Diagnostic> {
+    use schema_facts::composition::{Reading, read};
+    let Reading::Nodes(nodes) = read(graph, roots, None, facts)? else {
+        unreachable!("every entry is read")
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for node in nodes {
+        let schema = graph.value(node);
+        facts.charge(1, &schema)?;
+        if let Some(site) = schema.get("format") {
+            let name = site.as_str().ok_or_else(|| {
+                let reason = crate::schema::SchemaReason::InvalidKeyword;
+                crate::schema::schema_error(&site, Code::InvalidDeclaration, reason)
+            })?;
+            facts.charge(name.len(), &site)?;
+            names.insert(name.to_owned());
+        }
+    }
+    Ok(names)
 }
 impl Operation {
     fn select_form_media(

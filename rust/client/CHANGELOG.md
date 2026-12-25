@@ -78,6 +78,12 @@
   any is refused. A field declared twice in one body is now read from both declarations where the
   client used only the first, so its media type can change, or the request can be refused.
 
+- Send a form string of an OpenAPI 3.1.0 or 3.1.1 document whose schemas name several formats, such
+  as `{"anyOf":[{"type":"string","format":"uuid"},{"type":"string","format":"email"}]}`. It was
+  refused. In these versions only `format: binary` decides anything, and it does so wherever it
+  stands among them. In OpenAPI 3.0 `byte` and `binary` select the same media type, so a string
+  with both is sent too. Beside another format they do not agree, and it is still refused.
+
 - Send an OpenAPI 3.2 field with a `style`, `explode` or `allowReserved` in its Encoding Object
   whatever types its schemas declare. A style writes the value without reading them, in 3.1 too. It
   was refused when they had no type in common.
