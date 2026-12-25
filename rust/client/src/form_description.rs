@@ -164,7 +164,21 @@ pub(crate) fn fact(
         let mut open_types = false;
         let mut read = false;
         let mut refusal = None;
+        let mut conflict = None;
+        let mut arrays = false;
         each(graph, selection, work, |nodes, work| {
+            // Items are asked of an array. Once a reading admits one, only such readings count.
+            if query == FactQuery::Items {
+                let admits = admits_array(graph, nodes, work, source)?;
+                if arrays && !admits {
+                    return Ok(());
+                }
+                if admits && !arrays {
+                    arrays = true;
+                    (combined, conflict) = (None, None);
+                    provenance.clear();
+                }
+            }
             // The answer is what the readings that a value can satisfy say together.
             let (value, sites) = match possible(graph, nodes, query, work, source)? {
                 Ok(facts) => facts,
@@ -186,7 +200,7 @@ pub(crate) fn fact(
                 (None, value) => combined = value,
                 (Some(previous), Some(value)) if *previous == value => {}
                 _ => {
-                    return Err(crate::schema::schema_error(
+                    conflict = Some(crate::schema::schema_error(
                         source,
                         Code::UnsupportedSchema,
                         crate::schema::SchemaReason::ConflictingFacts,
@@ -195,12 +209,29 @@ pub(crate) fn fact(
             }
             Ok(())
         })?;
+        if let Some(conflict) = conflict {
+            return Err(conflict);
+        }
         return match refusal {
             Some(error) if !read => Err(error),
             _ => Ok((if open_types { None } else { combined }, provenance)),
         };
     }
     fact_result(graph, result, source)
+}
+/// Whether an array can satisfy this reading, by its types. A malformed type decides nothing here.
+fn admits_array(
+    graph: &Graph,
+    nodes: &[NodeKey],
+    work: &mut FactWork<'_>,
+    source: &Value,
+) -> Result<bool, Diagnostic> {
+    match schema_facts::composition::possible(graph, nodes, FactQuery::Types, work, source) {
+        Ok(Ok((Some(FactValue::Types(types)), _))) => Ok(types.contains(&SchemaType::Array)),
+        Ok(types) => Ok(types.is_ok()),
+        Err(error) if matches!(error.code(), Code::Cancelled | Code::Limit) => Err(error),
+        Err(_) => Ok(true),
+    }
 }
 pub(crate) fn fact_result(
     graph: &Graph,

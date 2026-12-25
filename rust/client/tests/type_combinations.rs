@@ -318,6 +318,44 @@ fn a_nullable_array_or_coded_string_keeps_what_it_declares() {
     }
 }
 
+/// The items of an array are what the combinations that admit an array declare.
+#[test]
+fn a_combination_without_an_array_declares_no_items() {
+    let string = json!({"type":"string"});
+    let array = json!({"type":"array","items":string});
+    let arrays = |place| matches!(place, Place::Named(_) | Place::Query);
+    every(|edition, place, combiner| {
+        if !arrays(place) {
+            return;
+        }
+        let ask = |schema: &Json| send(edition, place, &json!({}), schema, &json!(["v"]));
+        let expected = ask(&array).unwrap();
+        let [none, other] = others(edition);
+        for schema in [
+            json!({"type":"array","items":string,combiner:[array,none]}),
+            json!({"type":"array","items":string,combiner:[other,array]}),
+            json!({"items":string,combiner:[other,array,none]}),
+            json!({"allOf":[array],combiner:[none,array,other]}),
+            // Items beside another type say nothing about an array.
+            json!({"items":string,combiner:[
+                {"type":"string","items":{"type":"object"}},array,
+                {"type":"boolean","items":{"type":"integer"}}]}),
+        ] {
+            let at = format!("{edition} {place:?} {schema}");
+            assert_eq!(ask(&schema).expect(&at), expected, "{at}");
+        }
+        // Two combinations that admit an array still contradict each other.
+        let two = json!({combiner:[array,{"type":"array","items":{"type":"object"}},none]});
+        assert!(ask(&two).is_err(), "{edition} {place:?} {two}");
+        // A malformed type is a fault of the types alone, which only OpenAPI 3.2 always reads.
+        let malformed = json!({"type":"array","items":string,combiner:[{"type":"arry"}]});
+        assert_eq!(
+            ask(&malformed).ok(),
+            (!edition.starts_with("3.2")).then(|| expected.clone())
+        );
+    });
+}
+
 #[test]
 fn a_schema_whose_every_combination_is_empty_is_refused() {
     every(|edition, place, combiner| {

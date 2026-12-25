@@ -50,6 +50,9 @@
   already. Such an item, and nested `multipart/mixed` content, was sent. A field with a style is not
   concerned.
 
+- Take the item schemas of an array in a form only from the `anyOf` and `oneOf` entries that admit an
+  array. One whose schema states them beside `anyOf` with `{"type":"null"}` was refused as conflicting.
+
 - Refuse an OpenAPI 3.0 or 3.1 form value without a declared media type whose schemas have no type in
   common also when one of them has a `contentEncoding` or, in 3.0, `format: byte`. It was sent as
   `application/octet-stream`.
