@@ -19,6 +19,8 @@
   - A scheme that lacks what a request needs: a `type`, the `name` or a usable `in` of an
     `apiKey`, or the `scheme` of an `http` scheme. It disables only the alternatives that name
     it. Preparing a request that elects one is refused as before, at the same place.
+  - A scheme whose `$ref` leads nowhere, in a circle or to something else, likewise. A `$ref`
+    into a document that was not supplied still fails with `ResourceUnavailable`.
   - A `bearerFormat` that is no string is no hint, and refuses nothing.
 
   **Code that reads `SecurityScheme` has to change:**
