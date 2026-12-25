@@ -83,13 +83,20 @@ struct Candidate {
     branches: Vec<NodeKey>,
 }
 
+/// How a field is written: by a style, which reads no type, or under a media type.
+#[derive(Clone, Copy)]
+pub(crate) struct Writing<'a> {
+    pub styled: bool,
+    pub encoding: Option<&'a Value>,
+}
+
 pub(crate) fn property(
     graph: &Graph,
     roots: &SchemaSelection,
     name: &str,
     facts: &mut FactWork<'_>,
     source: &Value,
-    encoding: Option<&Value>,
+    writing: Writing<'_>,
     input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
 ) -> Result<SchemaSelection, Diagnostic> {
     use crate::schema::SchemaReason;
@@ -101,7 +108,7 @@ pub(crate) fn property(
         return crate::form_description::selected_property(graph, roots, name, facts, source)
             .or_else(|error| {
                 if error.reason() == Some(&DiagnosticReason::Schema(SchemaReason::Composition)) {
-                    composed_property(graph, roots, name, facts, source, encoding, input)
+                    composed_property(graph, roots, name, facts, source, writing, input)
                 } else {
                     Err(error)
                 }
@@ -158,7 +165,7 @@ pub(crate) fn property(
     }
     let selection = SchemaSelection(properties);
     // A style writes the value whatever its declared types are, as it does without a schema.
-    if crate::form::style(encoding, Edition::OpenApi32, false)?.is_some() {
+    if writing.styled {
         return Ok(selection);
     }
     types_in_common(graph, &selection, facts, source)?;
@@ -190,7 +197,7 @@ fn composed_property(
     name: &str,
     facts: &mut FactWork<'_>,
     source: &Value,
-    encoding: Option<&Value>,
+    writing: Writing<'_>,
     input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
 ) -> Result<SchemaSelection, Diagnostic> {
     // Most fields have at most one declaration across the entire schema. This
@@ -261,9 +268,15 @@ fn composed_property(
         }
     }
     let field = input.map(|(f, _)| f);
-    let fixed_media = encoding.and_then(|e| e.get("contentType"));
+    let fixed_media = writing.encoding.and_then(|e| e.get("contentType"));
+    // Under a style only the coding counts, unless a caller asks for the shapes that several
+    // readings declare: those of one of them cannot stand for the others.
+    let readings = candidates.iter().filter(|c| !c.property.0.is_empty());
+    let coding_only =
+        writing.styled && (readings.count() == 1 || field.is_some_and(|f| f.format.is_none()));
     let signature = |s: &SchemaSelection, facts: &mut FactWork<'_>| {
-        wire(graph, s, facts, source, fixed_media.as_ref(), field)
+        let fixed = fixed_media.as_ref();
+        wire(graph, s, facts, source, fixed, coding_only, field)
     };
     // An allOf can split a type and a format across two declarations. Merge
     // them first. If the type intersection is empty, compare the wire forms.
@@ -373,6 +386,7 @@ fn wire(
     facts: &mut FactWork<'_>,
     source: &Value,
     fixed: Option<&Value>,
+    coding_only: bool,
     field: Option<&ReadyField<'_>>,
 ) -> Result<Wire, Diagnostic> {
     let field = field.map(|f| &f.content);
@@ -401,6 +415,10 @@ fn wire(
         });
     }
     let coding = effective_coding(graph, s, facts, source)?.0;
+    if coding_only {
+        let media = Vec::new();
+        return Ok(Wire { media, coding });
+    }
     let declared = match fixed {
         Some(v) => Some(
             v.as_str()

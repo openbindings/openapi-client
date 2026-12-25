@@ -1047,7 +1047,10 @@ pub(crate) fn encode<'a>(
                     &field.name,
                     &mut work.facts,
                     &media.authored,
-                    encoding.as_ref(),
+                    composition::Writing {
+                        styled: styled.is_some(),
+                        encoding: encoding.as_ref(),
+                    },
                     Some((field, fields)),
                 )?)
             } else {

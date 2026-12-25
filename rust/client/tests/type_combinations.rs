@@ -55,7 +55,9 @@ fn within(
     };
     match place {
         Place::Named(media) => content(media, object(schema)),
-        Place::Body(media) => content(media, json!({"schema":schema})),
+        Place::Body(media) => {
+            content(media, json!({"schema":schema,"encoding":{"v":encoding}}));
+        }
         Place::Items(media) => content(media, object(&json!({"type":"array","items":schema}))),
         Place::Position => content(
             "multipart/mixed",
@@ -456,6 +458,43 @@ fn a_content_coding_does_not_replace_a_type() {
             }
         }
     });
+}
+
+/// The same for a field declared twice. Its declarations need not agree on a media type, but
+/// on the coding that a part of a styled value would take.
+#[test]
+fn a_style_does_not_compare_the_media_types_of_two_declarations() {
+    let place = Place::Body("multipart/form-data");
+    let style = json!({"style":"form"});
+    let field = |schema: Json| json!({"properties":{"v":schema}});
+    for edition in ["3.1.0", "3.1.1", "3.1.2"] {
+        let plain = field(json!({"type":"string"}));
+        let expected = send(edition, place, &style, &plain, &json!("a")).unwrap();
+        for (one, other) in [
+            (json!({"type":"string"}), json!({"type":"object"})),
+            (
+                json!({"type":"string","format":"binary"}),
+                json!({"type":"string","format":"uuid"}),
+            ),
+        ] {
+            for combiner in ["allOf", "anyOf", "oneOf"] {
+                let schema = json!({combiner:[field(one.clone()),field(other.clone())]});
+                let at = format!("{edition} {schema}");
+                let sent = send(edition, place, &style, &schema, &json!("a"));
+                assert_eq!(
+                    sent.unwrap_or_else(|e| panic!("{at}: {e}")),
+                    expected,
+                    "{at}"
+                );
+            }
+            let schema = json!({"allOf":[field(one),field(json!({"type":"object"}))]});
+            send(edition, place, &json!({}), &schema, &json!("a")).expect_err(edition);
+        }
+        let coded = json!({"allOf":[
+            field(json!({"type":"string","contentEncoding":"base64"})),
+            field(json!({"type":"string","contentEncoding":"hex"}))]});
+        send(edition, place, &style, &coded, &json!("a")).expect_err(edition);
+    }
 }
 
 /// In 3.0 `binary` and `byte` make a string `application/octet-stream`, in 3.1.0 and 3.1.1 only

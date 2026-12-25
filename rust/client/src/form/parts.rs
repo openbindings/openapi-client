@@ -315,7 +315,10 @@ impl Named<'_> {
             name,
             &mut work.facts,
             self.source,
-            entry,
+            composition::Writing {
+                styled: styled.is_some(),
+                encoding: entry,
+            },
             None,
         )?;
         match (format, styled) {

@@ -524,7 +524,10 @@ impl Operation {
             name,
             facts,
             &media.authored,
-            encoding.as_ref(),
+            crate::form::composition::Writing {
+                styled: true,
+                encoding: encoding.as_ref(),
+            },
             None,
         )?;
         crate::array_format::inspect(
@@ -852,7 +855,10 @@ impl Operation {
                 name,
                 &mut facts,
                 &media.authored,
-                encoding.as_ref(),
+                crate::form::composition::Writing {
+                    styled,
+                    encoding: encoding.as_ref(),
+                },
                 None,
             )?
         };
