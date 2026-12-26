@@ -121,7 +121,7 @@ Schema evaluation is separate. The client reads only facts needed for an
 unambiguous wire representation. A root `allOf` contributes all its member
 declarations. A member's own `allOf` can supply compatible representation
 facts. In OpenAPI 3.2, an `anyOf` or `oneOf` with an entry that gives no type declares no
-content coding. When `anyOf` or `oneOf` declarations disagree, the client uses required
+type, content coding or item schema. When `anyOf` or `oneOf` declarations disagree, the client uses required
 names, closed objects, member and item types, and simple literal values to
 compare the supplied body with the branch combinations. A missing required
 read-only property in OpenAPI 3.0 does not rule a combination out. Supplied

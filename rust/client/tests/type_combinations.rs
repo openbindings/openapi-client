@@ -851,3 +851,127 @@ fn encoded_text_is_sent_under_us_ascii() {
         assert!(send("iso-8859-1", "YWI=").is_err(), "{edition}");
     }
 }
+
+/// The body or target that `value`, an array, gives under `schema`: as a field, as one with a style,
+/// as the parts of a body, and as the parts nested in a part.
+fn lists(edition: &str, schema: &Json, value: &Json) -> Vec<Result<String, Code>> {
+    let mut found = Vec::new();
+    let (default, styled) = (json!({}), json!({"style":"form"}));
+    let (form, url) = ("multipart/form-data", "application/x-www-form-urlencoded");
+    let mut places = vec![
+        (Place::Named(form), &default),
+        (Place::Named(url), &default),
+    ];
+    places.push((Place::Named(form), &styled));
+    if edition.starts_with("3.2") {
+        places.push((Place::Query, &default));
+    }
+    for (place, encoding) in places {
+        let sent = send(edition, place, encoding, schema, value);
+        found.push(
+            sent.map(|(target, _, body)| target + &body)
+                .map_err(|e| e.code()),
+        );
+    }
+    if !edition.starts_with("3.2") {
+        return found;
+    }
+    let mixed = "multipart/mixed";
+    let nested =
+        json!({"itemSchema":schema,"itemEncoding":{"contentType":mixed,"itemEncoding":{}}});
+    for (declared, parts) in [
+        (json!({"schema":schema,"itemEncoding":{}}), value.clone()),
+        (nested, json!([value])),
+    ] {
+        let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+            "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{mixed:declared}}}}}});
+        let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let parts = parts.as_array().unwrap().iter();
+        let request = document.operation_id("send").unwrap().request();
+        let request = request.multipart(parts.map(|part| Part::value(exact(part))));
+        let request = request.prepare().map_err(|e| e.code());
+        found.push(request.map(|r| String::from_utf8(r.body().unwrap().to_vec()).unwrap()));
+    }
+    found
+}
+
+/// The media types and the coding that the description gives the field `v` with `schema`.
+fn described(schema: &Json) -> (Vec<String>, Option<String>) {
+    let form = "multipart/form-data";
+    let spec = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+        "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+            form:{"schema":{"properties":{"v":schema}}}}}}}}});
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let operation = document.operation_id("send").unwrap();
+    let field = operation.describe_form_field(form, "v").unwrap();
+    let representation = field.representation.unwrap();
+    (representation.media_types, representation.content_encoding)
+}
+
+/// An ambiguous keyword gives the items of an array no schema either, whatever its entries say of
+/// them, so each item is written as one that no schema describes.
+#[test]
+fn an_ambiguous_keyword_declares_no_items() {
+    let values = [
+        json!(["YWI="]),
+        json!(["a", "caf"]),
+        json!([1, true]),
+        json!([{"m":1}]),
+    ];
+    for combiner in COMBINERS {
+        for items in [
+            json!({"items":{}}),
+            json!({"items":{"type":"object"}}),
+            json!({"items":{"type":"string","format":"binary"}}),
+            json!({"items":{"type":"integer"}}),
+            json!({"prefixItems":[{"type":"object"}],"items":{"type":"integer"}}),
+        ] {
+            let mut list = items.clone();
+            list["type"] = json!("array");
+            for other in [json!({"maxItems":3}), json!(true)] {
+                let schema = json!({combiner:[list, other]});
+                assert_eq!(described(&schema), described(&json!({})), "{schema}");
+            }
+            for value in &values {
+                for other in [json!({"maxItems":3}), json!(true)] {
+                    for entries in [[&list, &other], [&other, &list]] {
+                        for (schema, plain) in [
+                            (json!({combiner:entries}), json!({})),
+                            (
+                                json!({"type":"array",combiner:entries}),
+                                json!({"type":"array"}),
+                            ),
+                        ] {
+                            let expected = lists("3.2.1", &plain, value);
+                            assert_eq!(expected.len(), 6);
+                            assert_eq!(
+                                lists("3.2.1", &schema, value),
+                                expected,
+                                "{schema} {value}"
+                            );
+                        }
+                    }
+                }
+                // Items beside the keyword count, and those of a keyword whose entries give types.
+                let mut beside = list.clone();
+                beside[combiner] = json!([{"type":"array","items":{"type":"object"}}, true]);
+                let mut schemas = vec![beside];
+                if list.get("prefixItems").is_none() {
+                    schemas.push(json!({combiner:[list, {"type":"string"}]}));
+                }
+                let expected = lists("3.2.1", &list, value);
+                for schema in schemas {
+                    assert_eq!(lists("3.2.1", &schema, value), expected, "{schema} {value}");
+                }
+            }
+        }
+        // OpenAPI 3.1 has no such rule.
+        let objects = json!({"type":"array","items":{"type":"object"}});
+        let schema = json!({combiner:[objects, {"maxItems":3}]});
+        let value = json!(["a"]);
+        assert_eq!(
+            lists("3.1.2", &schema, &value),
+            lists("3.1.2", &objects, &value)
+        );
+    }
+}

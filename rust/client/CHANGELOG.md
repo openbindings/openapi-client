@@ -9,9 +9,16 @@
   JSON string, and under `application/octet-stream`, which is the default without any type, and
   other binary types the bytes that the Base64 stands for. In a URL-encoded form and a whole query
   only JSON differs, with its quotes. A string that is no Base64 is now refused where such bytes are
-  asked for. An array whose items get their `contentEncoding` from such a keyword has no schema for
-  them, so its strings go out as text. Values are now sent that were refused because entries of such
-  a keyword named different codings, or because of a coding that does not apply.
+  asked for. Values are now sent that were refused because entries of such a keyword named different
+  codings, or because of a coding that does not apply.
+
+- **Changed request**, in OpenAPI 3.2: such an ambiguous keyword gives the items of an array no
+  schema either (`items`, `prefixItems`). Each item is written as one that no schema describes, so by
+  its own JSON type where no media type is declared: under
+  `{"anyOf":[{"type":"array","items":{"type":"object"}},{"maxItems":3}]}` the string `"a"` goes out as
+  text. It went out as JSON, and with `"items":{}` as the bytes of its Base64. This holds for an array
+  given to a field, for the parts of a body and for parts nested in a part. Lists are now sent that
+  were refused because of such item schemas, or for a `prefixItems` beside such a keyword.
 
 - Send a string of OpenAPI 3.0 with `format: byte` whatever types its `anyOf` and `oneOf` name, as in
   `{"type":"string","format":"byte","anyOf":[{"type":"integer"}]}`. OpenAPI 3.0 reads neither for the

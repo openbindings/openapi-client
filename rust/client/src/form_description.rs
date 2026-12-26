@@ -293,7 +293,7 @@ pub(crate) fn selected_property(
         _ => unreachable!("property query"),
     }
 }
-/// A coding that `found` holds, or a contradiction between codings, may come from an ambiguous
+/// A coding or item schema that `found` holds, or a contradiction, may come from an ambiguous
 /// `anyOf` or `oneOf`. In OpenAPI 3.2 those say nothing, so the question is asked without them.
 fn without_ambiguous(
     graph: &Graph,
@@ -317,19 +317,11 @@ pub(crate) fn selected_items(
     edition32: bool,
 ) -> Result<SchemaSelection, Diagnostic> {
     let query = FactQuery::Items;
-    let mut found = fact(graph, roots, query, facts, source)?;
-    if edition32 && let Some(FactValue::Items(schema_facts::Items::Homogeneous(items))) = &found.0 {
-        match effective_coding(graph, items, facts, source, edition32) {
-            Ok((None, _)) => {}
-            Err(error) if !contradicts(&error) => {
-                if matches!(error.code(), Code::Cancelled | Code::Limit) {
-                    return Err(error);
-                }
-            }
-            _ => found = without_ambiguous(graph, roots, query, facts, source, Ok(found))?,
-        }
+    let mut found = fact(graph, roots, query, facts, source);
+    if edition32 && !matches!(found, Ok((None, _))) {
+        found = without_ambiguous(graph, roots, query, facts, source, found);
     }
-    match found.0 {
+    match found?.0 {
         Some(FactValue::Items(schema_facts::Items::Homogeneous(s))) => Ok(s),
         None => Ok(SchemaSelection(vec![])),
         Some(_) => Err(source.error(Code::UnsupportedMedia).reasoned(
@@ -372,8 +364,9 @@ pub(crate) fn form_items(
     match selected_items(graph, roots, work, source, edition32) {
         Ok(s) => Ok(ItemSchemas::Uniform(s)),
         Err(e) if edition32 => {
+            let ambiguous = schema_facts::composition::ambiguous(graph, roots, work)?;
             let schema_facts::composition::Reading::Nodes(nodes) =
-                schema_facts::composition::read(graph, roots, Some(&[]), work)?
+                schema_facts::composition::read(graph, roots, Some(&ambiguous), work)?
             else {
                 return Err(e);
             };
