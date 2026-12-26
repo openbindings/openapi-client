@@ -148,6 +148,17 @@ pub(crate) fn fact(
     work: &mut FactWork<'_>,
     source: &Value,
 ) -> Result<(Option<FactValue>, Vec<NodeKey>), Diagnostic> {
+    fact_beside(graph, selection, Vec::new(), query, work, source)
+}
+/// [`fact`], where `chosen` settles some keywords beforehand.
+fn fact_beside(
+    graph: &Graph,
+    selection: &SchemaSelection,
+    chosen: Vec<schema_facts::composition::Choice>,
+    query: FactQuery<'_>,
+    work: &mut FactWork<'_>,
+    source: &Value,
+) -> Result<(Option<FactValue>, Vec<NodeKey>), Diagnostic> {
     let result = schema_facts::query(graph, selection, query, work)?;
     if !matches!(query, FactQuery::Property(_))
         && matches!(
@@ -158,7 +169,7 @@ pub(crate) fn fact(
             }
         )
     {
-        use schema_facts::composition::{each, possible};
+        use schema_facts::composition::{each_beside, possible};
         let mut combined = None;
         let mut provenance = Vec::new();
         let mut open_types = false;
@@ -166,7 +177,7 @@ pub(crate) fn fact(
         let mut refusal = None;
         let mut conflict = None;
         let mut arrays = false;
-        each(graph, selection, work, |nodes, work| {
+        each_beside(graph, selection, chosen, work, |nodes, work| {
             // Items are asked of an array. Once a reading admits one, only such readings count.
             if query == FactQuery::Items {
                 let admits = admits_array(graph, nodes, work, source)?;
@@ -282,13 +293,35 @@ pub(crate) fn selected_property(
         _ => unreachable!("property query"),
     }
 }
+/// A coding or item schema that `found` holds, or a contradiction, may come from an ambiguous
+/// `anyOf` or `oneOf`. In OpenAPI 3.2 those say nothing, so the question is asked without them.
+fn without_ambiguous(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    query: FactQuery<'_>,
+    facts: &mut FactWork<'_>,
+    source: &Value,
+    found: Result<schema_facts::composition::LocalFacts, Diagnostic>,
+) -> Result<schema_facts::composition::LocalFacts, Diagnostic> {
+    let ambiguous = schema_facts::composition::ambiguous(graph, roots, facts)?;
+    if ambiguous.is_empty() {
+        return found;
+    }
+    fact_beside(graph, roots, ambiguous, query, facts, source)
+}
 pub(crate) fn selected_items(
     graph: &Graph,
     roots: &SchemaSelection,
     facts: &mut FactWork<'_>,
     source: &Value,
+    edition32: bool,
 ) -> Result<SchemaSelection, Diagnostic> {
-    match fact(graph, roots, FactQuery::Items, facts, source)?.0 {
+    let query = FactQuery::Items;
+    let mut found = fact(graph, roots, query, facts, source);
+    if edition32 && !matches!(found, Ok((None, _))) {
+        found = without_ambiguous(graph, roots, query, facts, source, found);
+    }
+    match found?.0 {
         Some(FactValue::Items(schema_facts::Items::Homogeneous(s))) => Ok(s),
         None => Ok(SchemaSelection(vec![])),
         Some(_) => Err(source.error(Code::UnsupportedMedia).reasoned(
@@ -327,11 +360,13 @@ pub(crate) fn form_items(
     source: &Value,
     edition: Edition,
 ) -> Result<ItemSchemas, Diagnostic> {
-    match selected_items(graph, roots, work, source) {
+    let edition32 = edition == Edition::OpenApi32;
+    match selected_items(graph, roots, work, source, edition32) {
         Ok(s) => Ok(ItemSchemas::Uniform(s)),
-        Err(e) if edition == Edition::OpenApi32 => {
+        Err(e) if edition32 => {
+            let ambiguous = schema_facts::composition::ambiguous(graph, roots, work)?;
             let schema_facts::composition::Reading::Nodes(nodes) =
-                schema_facts::composition::read(graph, roots, Some(&[]), work)?
+                schema_facts::composition::read(graph, roots, Some(&ambiguous), work)?
             else {
                 return Err(e);
             };
@@ -345,13 +380,23 @@ pub(crate) fn form_items(
         Err(e) => Err(e),
     }
 }
+fn contradicts(error: &Diagnostic) -> bool {
+    let conflict = crate::schema::SchemaReason::ConflictingFacts;
+    error.reason() == Some(&crate::diagnostics::DiagnosticReason::Schema(conflict))
+}
 pub(crate) fn effective_coding(
     graph: &Graph,
     roots: &SchemaSelection,
     facts: &mut FactWork<'_>,
     source: &Value,
+    edition32: bool,
 ) -> Result<(Option<String>, Vec<NodeKey>), Diagnostic> {
-    let (value, sites) = fact(graph, roots, FactQuery::EffectiveEncoding, facts, source)?;
+    let query = FactQuery::EffectiveEncoding;
+    let mut found = fact(graph, roots, query, facts, source);
+    if edition32 && (found.as_ref()).map_or_else(contradicts, |(coding, _)| coding.is_some()) {
+        found = without_ambiguous(graph, roots, query, facts, source, found);
+    }
+    let (value, sites) = found?;
     Ok((
         match value {
             Some(FactValue::Text(s)) => Some(s),
@@ -360,6 +405,33 @@ pub(crate) fn effective_coding(
         },
         sites,
     ))
+}
+/// Refuse a coded value that its schemas leave no type. OpenAPI 3.0 reads neither `anyOf` nor
+/// `oneOf` for a part, so there they refuse none whose coding stands outside them.
+pub(crate) fn coded_types(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    facts: &mut FactWork<'_>,
+    source: &Value,
+    edition: Edition,
+) -> Result<(), Diagnostic> {
+    use schema_facts::composition::{Reading, local, read_branches};
+    let Err(error) = fact(graph, roots, FactQuery::Types, facts, source) else {
+        return Ok(());
+    };
+    if edition != Edition::OpenApi30 || matches!(error.code(), Code::Cancelled | Code::Limit) {
+        return Err(error);
+    }
+    let Reading::Nodes(nodes) = read_branches(graph, roots, None, facts, false)? else {
+        unreachable!("no entry is chosen")
+    };
+    if local(graph, &nodes, FactQuery::EffectiveEncoding, facts, source)?
+        .0
+        .is_none()
+    {
+        return Err(error);
+    }
+    local(graph, &nodes, FactQuery::Types, facts, source).map(drop)
 }
 /// The default media the declared types choose, or None when no type is declared or
 /// the declared types disagree, leaving the choice to the supplied value.

@@ -657,3 +657,321 @@ fn several_formats_agree_where_they_select_one_media_type() {
         }
     }
 }
+
+/// An entry without a type leaves its keyword ambiguous (OAS 3.2.1 §4.24.4.2), so in OpenAPI 3.2 no
+/// entry of it declares a coding.
+#[test]
+fn an_ambiguous_keyword_declares_no_coding() {
+    let coded = json!({"type":"string","contentEncoding":"base64"});
+    let coding = json!({"contentEncoding":"base64"});
+    let (short, string) = (json!({"maxLength":9}), json!({"type":"string"}));
+    let plain = json!({"contentType":"text/plain"});
+    let transfer = "Content-Transfer-Encoding: base64";
+    let value = json!("YWI=");
+    every(|edition, place, combiner| {
+        let label = format!("{edition} {place:?} {combiner}");
+        let sent = |encoding: &Json, schema: Json| {
+            let (target, _, body) = send(edition, place, encoding, &schema, &value)
+                .unwrap_or_else(|error| panic!("{label} {schema}: {error:?}"));
+            format!("{target}\n{body}")
+        };
+        if edition.starts_with("3.0") {
+            return;
+        }
+        let one = |entries: [&Json; 2]| json!({combiner:entries});
+        let ambiguous = [
+            one([&coded, &short]),
+            one([&short, &coded]),
+            one([&coded, &json!(true)]),
+            one([&coded, &json!({"allOf":[short]})]),
+            // The entry's own keyword is ambiguous.
+            one([&coded, &json!({"anyOf":[string,short]})]),
+            json!({"type":"string",combiner:[coded,short]}),
+            json!({"type":"string",combiner:[coding,string]}),
+            json!({"allOf":[{"type":"string"},{combiner:[coded,short]}]}),
+            // Two codings contradict each other only where both are declared.
+            json!({"type":"string",combiner:[coded,{"contentEncoding":"base64url"}]}),
+        ];
+        let text = sent(&plain, string.clone());
+        for schema in ambiguous {
+            if edition.starts_with("3.2") {
+                assert_eq!(sent(&plain, schema.clone()), text, "{label} {schema}");
+            } else if !schema.to_string().contains("base64url") {
+                let sent = sent(&plain, schema.clone());
+                let multipart = !matches!(place, Place::Named(m) | Place::Items(m) if m.ends_with("urlencoded"));
+                assert_eq!(sent.contains(transfer), multipart, "{label} {schema}");
+            }
+        }
+        // Each of these declares the coding as the plain schema does.
+        let expected = sent(&plain, coded.clone());
+        for schema in [
+            one([&coded, &json!({"type":"null"})]),
+            one([&coded, &json!(false)]),
+            one([&coded, &json!({"anyOf":[string,{"type":"null"}]})]),
+            one([&coded, &json!({"$ref":"#/components/schemas/Choice"})]),
+            json!({"type":"string","contentEncoding":"base64",combiner:[short,string]}),
+            json!({"type":"string","allOf":[coding],combiner:[coded,short]}),
+        ] {
+            assert_eq!(sent(&plain, schema.clone()), expected, "{label} {schema}");
+        }
+    });
+}
+
+/// Without a coding, the types and the declared media type decide what the string is.
+#[test]
+fn a_string_without_its_ambiguous_coding_is_written_by_its_media_type() {
+    let ambiguous = json!({"anyOf":[{"type":"string","contentEncoding":"base64"},{"maxLength":9}]});
+    let form = Place::Named("multipart/form-data");
+    let sent = |place, encoding: Json, schema: &Json, value: Json| {
+        send("3.2.1", place, &encoding, schema, &value).map(|(_, _, body)| body)
+    };
+    // Every type is admitted, so the default is application/octet-stream and the string is Base64.
+    let body = sent(form, json!({}), &ambiguous, json!("YWI=")).unwrap();
+    assert!(
+        body.contains("application/octet-stream\r\n\r\nab\r\n"),
+        "{body}"
+    );
+    assert!(sent(form, json!({}), &ambiguous, json!("a")).is_err());
+    let json = json!({"contentType":"application/json"});
+    let body = sent(form, json.clone(), &ambiguous, json!("YWI=")).unwrap();
+    assert!(
+        body.contains("application/json\r\n\r\n\"YWI=\"\r\n"),
+        "{body}"
+    );
+    let url = Place::Named("application/x-www-form-urlencoded");
+    assert_eq!(
+        sent(url, json, &ambiguous, json!("YWI=")).unwrap(),
+        "v=%22YWI%3D%22"
+    );
+    // An ambiguous keyword declares no schema for an array's items either, and without one a
+    // string is text.
+    let coded = json!({"type":"string","contentEncoding":"base64"});
+    for (entry, ambiguous) in [
+        (json!({"maxItems":3}), true),
+        (json!({"type":"null"}), false),
+    ] {
+        let list = json!({"anyOf":[{"type":"array","items":coded},entry]});
+        let body = sent(form, json!({}), &list, json!(["YWI="])).unwrap();
+        let coding = "Content-Transfer-Encoding: base64\r\n\r\nYWI=";
+        assert_eq!(body.contains(coding), !ambiguous, "{body}");
+        let text = "Content-Type: text/plain\r\n\r\nYWI=\r\n";
+        assert_eq!(body.contains(text), ambiguous, "{body}");
+    }
+}
+
+/// A reference back to a schema that is being read says nothing, so it leaves nothing open.
+#[test]
+fn a_cycle_through_an_entry_keeps_the_coding_beside_it() {
+    let spec = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+        "components":{"schemas":{"Again":{"anyOf":[{"$ref":"#/components/schemas/Again"},
+            {"type":"string","contentEncoding":"base64"}]}}},
+        "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{"multipart/form-data":{
+            "schema":{"properties":{"v":{"$ref":"#/components/schemas/Again"}}}}}}}}}});
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let field = FormField::exact("v", exact(&json!("YWI="))).named_properties();
+    let request = document.operation_id("send").unwrap().request();
+    let request = request.form_fields([field]).prepare().unwrap();
+    let body = String::from_utf8(request.body().unwrap().to_vec()).unwrap();
+    assert!(body.contains("Content-Transfer-Encoding: base64"), "{body}");
+}
+
+/// The description of a field names the coding that its part is sent with.
+#[test]
+fn the_description_names_no_coding_of_an_ambiguous_keyword() {
+    let coded = json!({"type":"string","contentEncoding":"base64"});
+    for (edition, other, coding) in [
+        ("3.2.1", json!({"maxLength":9}), None),
+        ("3.2.1", json!({"type":"null"}), Some("base64")),
+        ("3.1.2", json!({"maxLength":9}), Some("base64")),
+    ] {
+        let schema = json!({"properties":{"v":{"anyOf":[coded, other]}}});
+        let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+            "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+                "multipart/form-data":{"schema":schema}}}}}}});
+        let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let operation = document.operation_id("send").unwrap();
+        let field = operation
+            .describe_form_field("multipart/form-data", "v")
+            .unwrap();
+        let described = field.representation.unwrap().content_encoding;
+        assert_eq!(described.as_deref(), coding, "{edition} {other}");
+    }
+}
+
+/// OpenAPI 3.0 reads neither keyword for the type of a part (OAS 3.0.4 §4.7.15.1.1), so what they
+/// say does not refuse a string with `format: byte`.
+#[test]
+fn an_entry_does_not_refuse_an_encoded_string_of_3_0() {
+    let form = "multipart/form-data";
+    let (none, value) = (json!({}), json!("YWI="));
+    let byte = json!({"type":"string","format":"byte"});
+    for place in [Place::Named(form), Place::Items(form)] {
+        let sent = |schema: &Json| send("3.0.4", place, &none, schema, &value);
+        let expected = sent(&byte).unwrap();
+        for combiner in COMBINERS {
+            for entry in [json!({"type":"integer"}), json!({"type":"strng"})] {
+                let mut schema = byte.clone();
+                schema[combiner] = json!([entry]);
+                assert_eq!(sent(&schema).unwrap(), expected, "{place:?} {schema}");
+                let nested = json!({"allOf":[schema]});
+                assert_eq!(sent(&nested).unwrap(), expected, "{place:?} {nested}");
+            }
+        }
+        // `allOf` does count, and so do the keywords in 3.1.
+        let all = json!({"type":"string","format":"byte","allOf":[{"type":"integer"}]});
+        assert!(sent(&all).is_err());
+        let modern =
+            json!({"type":"string","contentEncoding":"base64","anyOf":[{"type":"integer"}]});
+        assert!(send("3.1.2", place, &none, &modern, &value).is_err());
+    }
+}
+
+/// Encoded text is US-ASCII, so a part whose media type names that charset carries it.
+#[test]
+fn encoded_text_is_sent_under_us_ascii() {
+    for edition in EDITIONS {
+        let coded = match edition {
+            "3.0.4" => json!({"type":"string","format":"byte"}),
+            _ => json!({"type":"string","contentEncoding":"base64"}),
+        };
+        let send = |charset: &str, value: &str| {
+            let encoding = json!({"contentType":format!("text/plain; charset={charset}")});
+            let form = Place::Named("multipart/form-data");
+            send(edition, form, &encoding, &coded, &json!(value)).map(|(_, _, body)| body)
+        };
+        let body = send("us-ascii", "YWI=").unwrap();
+        assert!(
+            body.contains(
+                "Content-Type: text/plain; charset=us-ascii\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\nYWI=\r\n"
+            ),
+            "{edition} {body}"
+        );
+        assert!(send("us-ascii", "caf\u{e9}").is_err(), "{edition}");
+        assert!(send("iso-8859-1", "YWI=").is_err(), "{edition}");
+    }
+}
+
+/// The body or target that `value`, an array, gives under `schema`: as a field, as one with a style,
+/// as the parts of a body, and as the parts nested in a part.
+fn lists(edition: &str, schema: &Json, value: &Json) -> Vec<Result<String, Code>> {
+    let mut found = Vec::new();
+    let (default, styled) = (json!({}), json!({"style":"form"}));
+    let (form, url) = ("multipart/form-data", "application/x-www-form-urlencoded");
+    let mut places = vec![
+        (Place::Named(form), &default),
+        (Place::Named(url), &default),
+    ];
+    places.push((Place::Named(form), &styled));
+    if edition.starts_with("3.2") {
+        places.push((Place::Query, &default));
+    }
+    for (place, encoding) in places {
+        let sent = send(edition, place, encoding, schema, value);
+        found.push(
+            sent.map(|(target, _, body)| target + &body)
+                .map_err(|e| e.code()),
+        );
+    }
+    if !edition.starts_with("3.2") {
+        return found;
+    }
+    let mixed = "multipart/mixed";
+    let nested =
+        json!({"itemSchema":schema,"itemEncoding":{"contentType":mixed,"itemEncoding":{}}});
+    for (declared, parts) in [
+        (json!({"schema":schema,"itemEncoding":{}}), value.clone()),
+        (nested, json!([value])),
+    ] {
+        let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+            "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{mixed:declared}}}}}});
+        let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let parts = parts.as_array().unwrap().iter();
+        let request = document.operation_id("send").unwrap().request();
+        let request = request.multipart(parts.map(|part| Part::value(exact(part))));
+        let request = request.prepare().map_err(|e| e.code());
+        found.push(request.map(|r| String::from_utf8(r.body().unwrap().to_vec()).unwrap()));
+    }
+    found
+}
+
+/// The media types and the coding that the description gives the field `v` with `schema`.
+fn described(schema: &Json) -> (Vec<String>, Option<String>) {
+    let form = "multipart/form-data";
+    let spec = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+        "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+            form:{"schema":{"properties":{"v":schema}}}}}}}}});
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let operation = document.operation_id("send").unwrap();
+    let field = operation.describe_form_field(form, "v").unwrap();
+    let representation = field.representation.unwrap();
+    (representation.media_types, representation.content_encoding)
+}
+
+/// An ambiguous keyword gives the items of an array no schema either, whatever its entries say of
+/// them, so each item is written as one that no schema describes.
+#[test]
+fn an_ambiguous_keyword_declares_no_items() {
+    let values = [
+        json!(["YWI="]),
+        json!(["a", "caf"]),
+        json!([1, true]),
+        json!([{"m":1}]),
+    ];
+    for combiner in COMBINERS {
+        for items in [
+            json!({"items":{}}),
+            json!({"items":{"type":"object"}}),
+            json!({"items":{"type":"string","format":"binary"}}),
+            json!({"items":{"type":"integer"}}),
+            json!({"prefixItems":[{"type":"object"}],"items":{"type":"integer"}}),
+        ] {
+            let mut list = items.clone();
+            list["type"] = json!("array");
+            for other in [json!({"maxItems":3}), json!(true)] {
+                let schema = json!({combiner:[list, other]});
+                assert_eq!(described(&schema), described(&json!({})), "{schema}");
+            }
+            for value in &values {
+                for other in [json!({"maxItems":3}), json!(true)] {
+                    for entries in [[&list, &other], [&other, &list]] {
+                        for (schema, plain) in [
+                            (json!({combiner:entries}), json!({})),
+                            (
+                                json!({"type":"array",combiner:entries}),
+                                json!({"type":"array"}),
+                            ),
+                        ] {
+                            let expected = lists("3.2.1", &plain, value);
+                            assert_eq!(expected.len(), 6);
+                            assert_eq!(
+                                lists("3.2.1", &schema, value),
+                                expected,
+                                "{schema} {value}"
+                            );
+                        }
+                    }
+                }
+                // Items beside the keyword count, and those of a keyword whose entries give types.
+                let mut beside = list.clone();
+                beside[combiner] = json!([{"type":"array","items":{"type":"object"}}, true]);
+                let mut schemas = vec![beside];
+                if list.get("prefixItems").is_none() {
+                    schemas.push(json!({combiner:[list, {"type":"string"}]}));
+                }
+                let expected = lists("3.2.1", &list, value);
+                for schema in schemas {
+                    assert_eq!(lists("3.2.1", &schema, value), expected, "{schema} {value}");
+                }
+            }
+        }
+        // OpenAPI 3.1 has no such rule.
+        let objects = json!({"type":"array","items":{"type":"object"}});
+        let schema = json!({combiner:[objects, {"maxItems":3}]});
+        let value = json!(["a"]);
+        assert_eq!(
+            lists("3.1.2", &schema, &value),
+            lists("3.1.2", &objects, &value)
+        );
+    }
+}

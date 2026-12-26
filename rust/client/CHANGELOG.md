@@ -1,5 +1,33 @@
 # Unreleased (0.0.0)
 
+- **Changed request**, in OpenAPI 3.2: a form value or part has no content coding where only an entry
+  of an ambiguous `anyOf` or `oneOf` names one. Such a keyword has an entry that gives the value no
+  type (OAS 3.2.1 §4.24.4.2), as in
+  `{"anyOf":[{"type":"string","contentEncoding":"base64"},{"maxLength":9}]}`. A part went out as
+  encoded text with `Content-Transfer-Encoding: base64`. That field is gone, unless a header of the
+  Encoding Object asks for it, and the media type alone decides: text goes out as it is, JSON as a
+  JSON string, and under `application/octet-stream`, which is the default without any type, and
+  other binary types the bytes that the Base64 stands for. In a URL-encoded form and a whole query
+  only JSON differs, with its quotes. A string that is no Base64 is now refused where such bytes are
+  asked for. Values are now sent that were refused because entries of such a keyword named different
+  codings, or because of a coding that does not apply.
+
+- **Changed request**, in OpenAPI 3.2: such an ambiguous keyword gives the items of an array no
+  schema either (`items`, `prefixItems`). Each item is written as one that no schema describes, so by
+  its own JSON type where no media type is declared: under
+  `{"anyOf":[{"type":"array","items":{"type":"object"}},{"maxItems":3}]}` the string `"a"` goes out as
+  text. It went out as JSON, and with `"items":{}` as the bytes of its Base64. This holds for an array
+  given to a field, for the parts of a body and for parts nested in a part. Lists are now sent that
+  were refused because of such item schemas, or for a `prefixItems` beside such a keyword.
+
+- Send a string of OpenAPI 3.0 with `format: byte` whatever types its `anyOf` and `oneOf` name, as in
+  `{"type":"string","format":"byte","anyOf":[{"type":"integer"}]}`. OpenAPI 3.0 reads neither for the
+  media type of a part. Such a part without a declared media type was refused.
+
+- Send a string with a content coding or, in OpenAPI 3.0, `format: byte` in a multipart part whose
+  `text/*` type names `charset=us-ascii`. Its encoded text is US-ASCII. It was refused, and still is
+  where the string has another character.
+
 - Accept a JSON Schema `$id` that is the address or the `$self` of an OpenAPI document. A schema
   reference by that URI finds the schema, and every other reference the document. A fragment
   that the schema does not have names a schema of the document, as `#/components/schemas/Name` does.
@@ -97,8 +125,7 @@
   This applies to OpenAPI 3.2 only. Requests of 3.0 and 3.1 do not change.
 
 - Send a multipart part whose `text/*` type names `charset=us-ascii` as declared when its text is
-  US-ASCII. It was refused. Text with another character is still refused, as is a part whose
-  `Content-Transfer-Encoding` hides what it holds.
+  US-ASCII. It was refused. Text with another character is still refused.
 
 - Send a form value whose `anyOf` or `oneOf` has an entry of another type than the schema around it,
   such as `{"type":"string","anyOf":[{"type":"string","format":"uuid"},{"type":"null"}]}`. It was

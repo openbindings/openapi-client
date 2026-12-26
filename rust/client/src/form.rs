@@ -1284,6 +1284,7 @@ fn plan<'a>(
                         roots,
                         &mut work.facts,
                         source,
+                        edition == Edition::OpenApi32,
                     )?
                 } else {
                     roots.clone()
@@ -1293,6 +1294,7 @@ fn plan<'a>(
                     &items,
                     &mut work.facts,
                     source,
+                    edition == Edition::OpenApi32,
                 )?
                 .0
                 .is_some()
@@ -1719,6 +1721,7 @@ fn plan_one<'a>(
             selection,
             &mut work.facts,
             source,
+            edition == Edition::OpenApi32,
         )?
         .0;
     }
@@ -1790,12 +1793,11 @@ fn plan_one<'a>(
                 .any(|v| c.eq_ignore_ascii_case(v))
         });
     let charset = parsed.parameter("charset");
-    // US-ASCII text has the same bytes in UTF-8. Encoded text does not show what it holds.
+    // US-ASCII text has the same bytes in UTF-8, and so has encoded text.
     let us_ascii = charset.is_some_and(|v| v == "us-ascii")
         && multipart
         && parsed.essence.starts_with("text/")
-        && !parsed.is_json()
-        && (coding.is_none() || identity);
+        && !parsed.is_json();
     if !us_ascii && charset.is_some_and(|v| v != "utf-8") {
         return Err(located(
             source,
@@ -2005,8 +2007,8 @@ fn choose_part_media(
         if edition != Edition::OpenApi32
             && let Some(selection) = selection
         {
-            let types = crate::schema_facts::FactQuery::Types;
-            crate::form_description::fact(work.graph, selection, types, &mut work.facts, source)?;
+            let (graph, facts) = (work.graph, &mut work.facts);
+            crate::form_description::coded_types(graph, selection, facts, source, edition)?;
         }
         "application/octet-stream"
     } else if let Some(selection) = selection {
@@ -2497,8 +2499,13 @@ pub(crate) fn describe_representation(
     let coding = if edition == Edition::Swagger20 {
         None
     } else {
-        let (coding, sites) =
-            crate::form_description::effective_coding(graph, selection, facts, source)?;
+        let (coding, sites) = crate::form_description::effective_coding(
+            graph,
+            selection,
+            facts,
+            source,
+            edition == Edition::OpenApi32,
+        )?;
         record(sites, work)?;
         coding.map(|s| work.text(source, &s)).transpose()?
     };
