@@ -264,8 +264,10 @@ impl<'s> Positions<'s> {
                 // One joined text cannot carry the coding that each of its items has.
                 let roots = rules.selection.expect("OpenAPI 3.2 selects schemas");
                 let (graph, facts) = (work.graph, &mut work.facts);
-                let items = crate::form_description::selected_items(graph, roots, facts, source)?;
-                if (crate::form_description::effective_coding(graph, &items, facts, source)?.0)
+                let items =
+                    crate::form_description::selected_items(graph, roots, facts, source, true)?;
+                if (crate::form_description::effective_coding(graph, &items, facts, source, true)?
+                    .0)
                     .is_some()
                 {
                     return Err(shape(source));

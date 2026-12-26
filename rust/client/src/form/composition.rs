@@ -90,6 +90,10 @@ pub(crate) struct Writing<'a> {
     pub encoding: Option<&'a Value>,
 }
 
+fn edition32(graph: &Graph, source: &Value) -> bool {
+    (graph.contexts.get(&key(source))).is_some_and(|ctx| ctx.edition == Edition::OpenApi32)
+}
+
 pub(crate) fn property(
     graph: &Graph,
     roots: &SchemaSelection,
@@ -100,10 +104,7 @@ pub(crate) fn property(
     input: Option<(&ReadyField<'_>, &[ReadyField<'_>])>,
 ) -> Result<SchemaSelection, Diagnostic> {
     use crate::schema::SchemaReason;
-    let edition32 = graph
-        .contexts
-        .get(&key(source))
-        .is_some_and(|ctx| ctx.edition == Edition::OpenApi32);
+    let edition32 = edition32(graph, source);
     if !edition32 || input.is_some_and(|(field, _)| !field.named_properties) {
         return crate::form_description::selected_property(graph, roots, name, facts, source)
             .or_else(|error| {
@@ -389,6 +390,7 @@ fn wire(
     coding_only: bool,
     field: Option<&ReadyField<'_>>,
 ) -> Result<Wire, Diagnostic> {
+    let edition32 = edition32(graph, source);
     let field = field.map(|f| &f.content);
     let values = match field {
         Some(ReadyValue::One(part)) => match &part.payload {
@@ -401,7 +403,7 @@ fn wire(
     let array = values.is_some() || matches!(field, Some(ReadyValue::Many(_)));
     let items;
     let s = if array {
-        items = selected_items(graph, s, facts, source)?;
+        items = selected_items(graph, s, facts, source, edition32)?;
         &items
     } else {
         s
@@ -414,7 +416,7 @@ fn wire(
             coding: None,
         });
     }
-    let coding = effective_coding(graph, s, facts, source)?.0;
+    let coding = effective_coding(graph, s, facts, source, edition32)?.0;
     if coding_only {
         let media = Vec::new();
         return Ok(Wire { media, coding });
